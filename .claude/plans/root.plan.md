@@ -17917,3 +17917,107 @@ Leí `orquestador/pr-171-177.md`. Trae los arreglos de la vuelta 107: la 173 con
 
 **El saldo de S2:** cerca de 12,53 USD, sin cambios.
 **Preguntas al usuario:** ninguna nueva. La orden de mezcla la pide el orquestador con el borrador corregido.
+
+## Vuelta del 2026-11-27 (110): el piloto de D3, y dos causas del `sin_veredicto`
+
+**Estado.**
+- **La PR #5 está mezclada** en c1fe606. Z quedó congelado en `d3/z.env`, y su estado es igual al de Y.
+- **El usuario corrió `paso0-d3.sh 0`.** El paquete `d3/s0/paquete.tar.gz` (caa90a8d…) trae 0 archivos con la clave y 0 con el token.
+- **El piloto `serie-d3-0` corrió s2-t1 en Colab.** Costó 1,1667 USD de cupo, con 40 turnos en 7 minutos. La vuelta bajó, se importó en `home-d3` y en el real, y la sesión cerró sin el token.
+- **Los dos avisos están en la fila de `runs.jsonl`.**
+- **El veredicto quedó en `sin_veredicto`,** con Funciona y Estructura sin calibrar. El contrato dio 44 de 44, el oculto 7 de 7, y el global 0,75.
+
+## 1. Por qué el veredicto sale `sin_veredicto`
+
+Leí la fila de `runs.jsonl` del piloto, sus eventos, `calibracion.json` del real, y el código de Z en `src/oracle/calibra.rs` y `src/oracle/informe.rs`. **Hay dos causas distintas.** La primera es un defecto. La segunda es la regla que está escrita.
+
+### Causa 1, un defecto: el paquete no trae los otros `tarea.toml`
+
+- **`Calibraciones::version_en` suma las filas de todas las tareas.** Para la fila de otra tarea, compara su `tarea_hash` con el de `home/oraculos/<tarea>/tarea.toml`. Si el archivo no se lee, la fila no cuenta (`hash_actual`, en `calibra.rs`).
+- **El paquete de `corre` trae solo `oraculos/s2-t1/`.** Lo revisé: es el único `tarea.toml` del paquete.
+- **Funciona:** la fila más reciente de s2-t1 tiene 0 inyecciones. En la laptop calibra gracias a s2-t2 y s2-t3. En Colab no las ve, y queda sin ningún defecto detectado.
+- **Estructura:** en la laptop son 18 de 18, con cota 0,824. En Colab solo ve s2-t1: 6 de 6, con cota 0,61. No llega a 0,8.
+- **Seguridad, Eficiencia, Completitud y Pruebas calibran igual** solo con s2-t1. Fue suerte: no es una garantía.
+- **`motivos_sin_calibrar` viene vacío para Funciona y Estructura,** porque alguna fila sí cuenta. La regla de `motivo_sin_calibrar_en` da un motivo solo cuando no cuenta ninguna.
+
+**Es un defecto de la 172, y es mío:** el brief pedía "ni otra tarea de `oraculos/`", sin ver que la calibración lee el `tarea.toml` de las otras tareas. **El Root de Colab no es el Root de la laptop:** una dimensión calibrada en la laptop queda fuera del global y de los mínimos en Colab.
+
+### Causa 2, la regla escrita: Arquitectura sin veredicto deja `sin_decision`
+
+- **El motivo de la decisión es `dimension_sin_veredicto: arquitectura`.** Arquitectura dio "cobertura 3 de 5 de peso, menor que dos tercios".
+- **La regla está en `sin_decision`, en `informe.rs`:** cualquier dimensión sin veredicto deja `SinDecision`, si no hay evidencia de `Bloqueado` ni de `NoListo`. El test de la regla lo dice: "P103 a: cualquier dimensión sin veredicto deja `SinDecision`, aunque su rúbrica no bloquee".
+- **Diseño no cuenta,** porque quedó inestable, y una dimensión inestable cuenta como medida (P104 b).
+
+**Esto es lo esperado con la regla de hoy.** Pero cambia mucho lo que va a medir D3:
+- **Arquitectura y Diseño quedaron sin calibrar por P127 a,** y su juez se abstiene seguido, por cobertura.
+- **Una abstención de una dimensión sin calibrar frena un `Listo`,** aunque esa dimensión no entra al global ni a los mínimos.
+- **En el piloto,** el producto pasó el contrato y el oculto enteros, y la decisión igual quedó en `sin_decision`.
+
+Si eso se repite, muchas corridas de D3 van a terminar en `sin_decision`. D3 mediría sobre todo las abstenciones del juez de Arquitectura. **La regla es del usuario (P103 a), así que va como pregunta: P135.**
+
+### Un dato que corregir: la API del piloto no fue 0
+
+Los eventos de la vuelta traen una llamada `juez`, por 0,094 USD, y una `informe`, por 0,001 USD. **El juez corrió, y la clave llegó.** El piloto gastó cerca de 0,096 USD de API. El orquestador revisa que el gasto de S2 del real lo cuente: el saldo debería bajar a cerca de 12,43 USD.
+
+## 2. ¿Vale el piloto como prueba del flujo de D3?
+
+**Como prueba del flujo, sí:**
+- el paquete, la subida, el token y la clave por la excepción de P130 a;
+- el builder real en bwrap, con 40 turnos de `claude`;
+- el oráculo en Colab, el juez y el informe;
+- la bajada, la importación en la copia y en el real;
+- el cierre de la sesión, el token borrado, y los dos avisos en `runs.jsonl`.
+
+**Como medición de D3, no:** su veredicto sale de un Root que no calibra como el de la laptop. **Hay que repetir s2-t1** con el paquete de la 178. Antes, el orquestador anula la corrida del piloto en el registro, con el motivo: "contexto de calibración incompleto, vuelta 110".
+
+## 3. ¿Bloquea las sesiones 1 a 3?
+
+**Sí, la causa 1 bloquea.** Con el paquete de hoy, cada sesión de D3 mediría un Root con menos dimensiones calibradas que el de la laptop. Gastar de 21 a 36 USD de lista así no sirve.
+
+**La Tarea 178 la arregla.** Escribí `docs/builds/brief-local-178.md`. Parte de c1fe606, en `claude/root-e7813e`.
+
+| Punto | Qué |
+|---|---|
+| 1 | El paquete trae el `tarea.toml` de todas las tareas de `ROOT_HOME/oraculos/`. De las no pedidas, solo ese archivo |
+| 2 | Antes de empaquetar, Root compara la calibración del paquete con la de la laptop, tarea por tarea y dimensión por dimensión. Si difiere, no arma el paquete |
+| 3 | `colab importar --corre --anular <tarea> --pasada <N> --motivo <texto>` anula una corrida completa del registro, sin borrar nada, y deja entrar otra |
+
+**Z no cambia.** La 178 solo toca lo que hace la laptop: armar e importar. El paquete lleva el binario de Z con `--binario`, como en la 167 y la 168. `paso0-d3.sh` arma con el binario de la 178 y mide con el de Z.
+
+**Costo:** cerca de 1,5 USD de lista, 45 minutos y 0,05 unidades.
+
+**La causa 2 no bloquea las sesiones,** si el usuario elige la (a) o la (c) de P135. Con la (b), sí: hace falta una tarea y un congelamiento nuevo antes de las tandas.
+
+## 4. Pregunta al usuario
+
+**P135. ¿Una dimensión sin calibrar puede frenar un `Listo` cuando su juez se abstiene?** Hoy, por P103 a, cualquier dimensión sin veredicto deja la decisión en `sin_decision`. En el piloto, Arquitectura se abstuvo por cobertura, y un producto que pasó el contrato y el oculto enteros quedó en `sin_decision`. Arquitectura y Diseño no calibran (P127 a), y no entran al global ni a los mínimos.
+
+- **a) Sí, como hoy.** D3 corre con la regla de hoy. Muchas corridas pueden terminar en `sin_decision`, y D3 mide sobre todo esas abstenciones. No cambia nada en Root.
+- **b) No. La abstención de una dimensión sin calibrar no frena la decisión.** Completitud y las rúbricas que bloquean siguen con su regla propia. Pide una tarea de Root y un congelamiento nuevo antes de las tandas: cerca de 1 USD de lista y medio día. Las calibraciones no cambian, porque la regla de decisión no entra a la huella.
+- **c) D3 corre con la regla de hoy, y el análisis calcula también la otra.** La fila de cada corrida guarda los puntajes y los motivos de la decisión. El planner cuenta cuántas `sin_decision` vienen solo de dimensiones sin calibrar, y qué decisión habrían dado sin ellas. La regla se decide antes de la validez, con esos datos. *(recomendada)*
+
+Recomiendo la (c). No frena D3, no abre otro congelamiento, y la decisión de la regla llega con datos de 31 tareas, no de una.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | P135 | Nada | — | — | — | **Sí** |
+| 2 | La Tarea 178 | Nada | Colab, builder | Cerca de 1,5 USD de lista, y 0,05 unidades | Cerca de 45 minutos | No |
+| 3 | La suite con podman de `laptop/tarea-178`, y el release | El paso 2 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 4 | El gasto de S2 del real con la API del piloto | Nada | Laptop, orquestador | 0 USD | Minutos | No |
+| 5 | `paso0-d3.sh` con el binario de la 178 para armar, y el de Z para medir | El paso 3 | Laptop, orquestador y el usuario | 0 USD | Cerca de 15 minutos | **Sí: el paquete lo arma el usuario** |
+| 6 | Anular la corrida del piloto, y repetir s2-t1 | El paso 5 | Laptop y Colab | Cerca de 1,2 USD de lista, 0,1 USD de API y 0,1 unidades | Cerca de 1 hora | No |
+| 7 | Revisar el piloto repetido: Funciona y Estructura calibradas, como en la laptop | El paso 6 | Laptop, orquestador | 0 USD | Minutos | No |
+| 8 | Con P135 b: la tarea de la regla de decisión, y un congelamiento nuevo | Los pasos 1 y 7 | Colab y laptop | Cerca de 1 USD de lista | Medio día | **Sí: la orden de mezcla** |
+| 9 | Los 3 paquetes de las tandas | El paso 7, o el 8 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: la segunda corrida de P132 a** |
+| 10 | Las sesiones 1 a 3 de D3 | El paso 9 | Colab | De 21 a 36 USD de lista, de 2 a 4,5 USD de API, y de 1,5 a 3 unidades | De 12 a 14 horas, en 1,5 a 2 días | No |
+| 11 | Las tareas cortadas, en un paquete extra | El paso 10 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 12 | El análisis de D3, con la decisión contrafáctica si P135 c | Los pasos 10 y 11 | Planner | Cupo | Una vuelta | No |
+| 13 | Si el análisis lo pide: una segunda pasada | El paso 12 | Colab | Lo mismo que los pasos 6 a 11 | De 1,5 a 2 días | **Sí** |
+| 14 | P98 c: abrir el final | El paso 12, o el 13 | Laptop | Según la regla del final | Según el final | No |
+| 15 | La validez sobre el final sellado | El paso 14 | Colab | Según el final | Según el final | No |
+| 16 | El informe de cierre del hito 1 | El paso 15 | Planner | Cupo | Una vuelta | No |
+| 17 | El borrado de memora y brasa, si el dataset calibra | El paso 15 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**El saldo de S2:** cerca de 12,43 USD, con la API del piloto.
