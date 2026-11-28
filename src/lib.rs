@@ -818,6 +818,20 @@ fn colab_importar(json: bool, pedido: colab_calibra::PedidoImportar) -> Result<(
     Ok(())
 }
 
+/// `colab importar --corre --anular`: marca como anulada la corrida completa de la tarea en la pasada, e imprime el resumen.
+fn colab_anular_corre(json: bool, tarea: &str, pasada: u32, motivo: &str) -> Result<(), Error> {
+    let resumen = colab_corre::anular_corre_cli(tarea, pasada, motivo)?;
+    if json {
+        println!("{}", serde_json::to_string(&resumen)?);
+        return Ok(());
+    }
+    println!(
+        "anulada: tarea={} pasada={} id={} motivo={}",
+        resumen.tarea, resumen.pasada, resumen.id, resumen.motivo
+    );
+    Ok(())
+}
+
 /// `colab importar --corre`: revisa la vuelta de una tarea, la importa si entra e imprime el resumen.
 /// El resumen no trae nombres de tests ni nada de `oculto/`.
 fn colab_importar_corre(json: bool, pedido: colab_corre::PedidoImportarCorre) -> Result<(), Error> {
@@ -1146,13 +1160,45 @@ fn ejecutar_sin_codigo(cli: &Cli) -> Result<(), Error> {
         Comando::Colab {
             accion:
                 ColabAccion::Importar {
+                    corre,
+                    anular: Some(tarea),
+                    pasada,
+                    motivo,
+                    ..
+                },
+        } => {
+            // Clap exige `--corre` sin valor, `--pasada` y `--motivo`, y veta el paquete, `--sha` e `--ida`.
+            // Lo que clap no expresa: que `--corre` no lleve una vuelta.
+            let sin_vuelta = corre
+                .as_deref()
+                .is_some_and(|c| c.as_os_str() == std::ffi::OsStr::new(cli::SIN_VUELTA));
+            if !sin_vuelta {
+                return Err(oracle::ErrorOraculo::Uso(
+                    "--anular no va con una vuelta: deja --corre sin valor".into(),
+                )
+                .into());
+            }
+            let (Some(pasada), Some(motivo)) = (pasada, motivo.as_deref()) else {
+                return Err(
+                    oracle::ErrorOraculo::Uso("--anular exige --pasada y --motivo".into()).into(),
+                );
+            };
+            colab_anular_corre(cli.json, tarea, *pasada, motivo)
+        }
+        Comando::Colab {
+            accion:
+                ColabAccion::Importar {
                     archivo,
                     raiz_root,
                     sha,
                     ida,
                     corre,
+                    ..
                 },
         } => match corre {
+            Some(vuelta) if vuelta.as_os_str() == std::ffi::OsStr::new(cli::SIN_VUELTA) => Err(
+                oracle::ErrorOraculo::Uso("--corre sin valor solo va con --anular".into()).into(),
+            ),
             Some(vuelta) => {
                 // Clap exige `--sha` e `--ida` con `--corre`. El `let` solo cubre un caso que no llega.
                 let (Some(sha), Some(ida)) = (sha.clone(), ida.clone()) else {

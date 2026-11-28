@@ -189,6 +189,10 @@ pub enum CorreAccion {
     },
 }
 
+/// Valor que `--corre` toma sin valor, junto a `--anular`. Un NUL no llega desde argv, así que ninguna
+/// vuelta real lo puede traer. Clap no exige `--sha` ni `--ida` cuando `--corre` va sin valor.
+pub const SIN_VUELTA: &str = "\0";
+
 #[derive(Debug, Subcommand)]
 pub enum ColabAccion {
     /// Arma el paquete de calibración para Colab: binario, herramientas, tareas y calibración.
@@ -265,8 +269,18 @@ pub enum ColabAccion {
         #[arg(long, requires = "sha")]
         ida: Option<PathBuf>,
         /// Vuelta de una tarea de `corre` (`vuelta-<tarea>.tar.gz`). Exige `--sha` e `--ida`.
-        #[arg(long, requires_all = ["sha", "ida"])]
+        /// Sin valor, solo con `--anular`.
+        #[arg(long, num_args = 0..=1, default_missing_value = SIN_VUELTA, requires_all = ["sha", "ida"])]
         corre: Option<PathBuf>,
+        /// Anula la corrida completa de esta tarea en `--pasada`. Exige `--corre` sin valor, `--pasada` y `--motivo`.
+        #[arg(long, requires_all = ["corre", "pasada", "motivo"], conflicts_with_all = ["archivo", "sha", "ida"])]
+        anular: Option<String>,
+        /// Pasada de la corrida que se anula. Solo con `--anular`.
+        #[arg(long, requires = "anular")]
+        pasada: Option<u32>,
+        /// Por qué se anula la corrida. Solo con `--anular`.
+        #[arg(long, requires = "anular")]
+        motivo: Option<String>,
     },
     /// Calibra en Colab: corre cada paquete de `colab empaquetar` en su runtime de CPU e importa la vuelta.
     Calibrar {
@@ -1097,6 +1111,63 @@ mod tests {
         ])
         .expect_err("el paquete posicional y --corre no van juntos");
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn colab_importar_anular_parsea_tarea_pasada_y_motivo() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "colab",
+            "importar",
+            "--corre",
+            "--anular",
+            "tarea-a",
+            "--pasada",
+            "2",
+            "--motivo",
+            "rompe el oculto",
+        ])
+        .expect("colab importar --corre --anular parsea");
+        match cli.comando {
+            Comando::Colab {
+                accion:
+                    ColabAccion::Importar {
+                        archivo,
+                        sha,
+                        ida,
+                        anular,
+                        pasada,
+                        motivo,
+                        ..
+                    },
+            } => {
+                assert!(archivo.is_none() && sha.is_none() && ida.is_none());
+                assert_eq!(anular.as_deref(), Some("tarea-a"));
+                assert_eq!(pasada, Some(2));
+                assert_eq!(motivo.as_deref(), Some("rompe el oculto"));
+            }
+            otro => panic!("se esperaba colab importar --anular, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn colab_importar_anular_sin_motivo_falla_en_clap() {
+        let error = Cli::try_parse_from([
+            "r00t", "colab", "importar", "--corre", "--anular", "tarea-a", "--pasada", "2",
+        ])
+        .expect_err("--anular sin --motivo debe fallar");
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(error.to_string().contains("--motivo"), "{error}");
+    }
+
+    #[test]
+    fn colab_importar_anular_sin_pasada_falla() {
+        let error = Cli::try_parse_from([
+            "r00t", "colab", "importar", "--corre", "--anular", "tarea-a", "--motivo", "x",
+        ])
+        .expect_err("--anular sin --pasada debe fallar");
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(error.to_string().contains("--pasada"), "{error}");
     }
 
     #[test]

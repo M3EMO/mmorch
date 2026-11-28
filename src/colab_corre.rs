@@ -804,11 +804,81 @@ const MOTIVO_CUPO: &str = "cupo agotado antes del rol";
 const ORIGEN_COLAB: &str = "colab";
 
 /// Una entrada del registro: la vuelta por su SHA, su clase y el id de su fila (`""` sin fila).
+/// `anulacion` solo existe si alguien anuló la corrida con `colab importar --anular`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct EntradaRegistro {
     sha: String,
     clase: ClaseCorrida,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anulacion: Option<Anulacion>,
+}
+
+/// Quién anuló una corrida completa: la hora (epoch s) y el motivo que dio el humano.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Anulacion {
+    pub ts: f64,
+    pub motivo: String,
+}
+
+/// Lo que devuelve `colab importar --corre --anular`. No borra nada: la fila y los eventos siguen.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResumenAnularCorre {
+    pub tarea: String,
+    pub pasada: u32,
+    /// Id de la fila de la corrida anulada.
+    pub id: String,
+    pub motivo: String,
+}
+
+/// Marca como anulada la corrida completa de `tarea` en `pasada`. Sin motivo o sin corrida completa no anulable, es `Uso`.
+pub fn anular_corre(
+    home: &Path,
+    tarea: &str,
+    pasada: u32,
+    motivo: &str,
+) -> Result<ResumenAnularCorre, ErrorOraculo> {
+    let motivo = motivo.trim();
+    if motivo.is_empty() {
+        return Err(ErrorOraculo::Uso("anular exige --motivo con texto".into()));
+    }
+    let mut registro = leer_registro(&home.join(REGISTRO_CORRE))?;
+    let completa = registro
+        .pasadas
+        .get_mut(&pasada.to_string())
+        .and_then(|tareas| tareas.get_mut(tarea))
+        .and_then(|entradas| {
+            entradas
+                .iter_mut()
+                .find(|e| e.clase == ClaseCorrida::Completa && e.anulacion.is_none())
+        });
+    let Some(entrada) = completa else {
+        return Err(ErrorOraculo::Uso(format!(
+            "no hay corrida completa de {tarea} en la pasada {pasada} para anular"
+        )));
+    };
+    let (ts, _) = crate::observe::ahora();
+    entrada.anulacion = Some(Anulacion {
+        ts,
+        motivo: motivo.to_string(),
+    });
+    let resumen = ResumenAnularCorre {
+        tarea: tarea.to_string(),
+        pasada,
+        id: entrada.id.clone(),
+        motivo: motivo.to_string(),
+    };
+    escribir_registro(home, &registro)?;
+    Ok(resumen)
+}
+
+/// Punto de entrada de `colab importar --corre --anular`. Usa el ROOT_HOME real.
+pub fn anular_corre_cli(
+    tarea: &str,
+    pasada: u32,
+    motivo: &str,
+) -> Result<ResumenAnularCorre, ErrorOraculo> {
+    anular_corre(&root_home(), tarea, pasada, motivo)
 }
 
 /// Registro de `colab-corre.json`: `pasada` -> tarea -> entradas.
@@ -954,7 +1024,11 @@ fn importar_corre_desde(
         resumen.motivo = Some("ya estaba".into());
         return Ok(resumen);
     }
-    if clase == ClaseCorrida::Completa && previas.iter().any(|e| e.clase == ClaseCorrida::Completa)
+    // Una completa anulada no cuenta: otra vuelta completa de la misma tarea y pasada puede entrar.
+    if clase == ClaseCorrida::Completa
+        && previas
+            .iter()
+            .any(|e| e.clase == ClaseCorrida::Completa && e.anulacion.is_none())
     {
         resumen.motivo = Some("ya hay una corrida completa".into());
         return Ok(resumen);
@@ -996,7 +1070,12 @@ fn importar_corre_desde(
         .or_default()
         .entry(meta.tarea.clone())
         .or_default()
-        .push(EntradaRegistro { sha, clase, id });
+        .push(EntradaRegistro {
+            sha,
+            clase,
+            id,
+            anulacion: None,
+        });
     escribir_registro(home, &registro)?;
     resumen.entro = true;
     Ok(resumen)
@@ -2526,6 +2605,196 @@ mod tests {
             otro => panic!("se esperaba Uso, llegó {otro:?}"),
         }
         assert!(instantanea(i.home()).is_empty());
+    }
+
+    /// Importa la vuelta completa de `tarea-a` (fila f1, un gasto, un transcript) y devuelve su ruta.
+    fn importa_completa_f1(i: &Importa) -> PathBuf {
+        let vuelta = vuelta_completa(i, "v1.tar.gz", &[gasto("c1", 10.0, 0.5)]);
+        assert!(i.importa(&i.pedido_de(&vuelta)).expect("la completa").entro);
+        vuelta
+    }
+
+    #[test]
+    fn importar_corre_despues_de_anular_entra_otra_completa_de_la_misma_tarea_y_pasada() {
+        let i = Importa::nuevo();
+        importa_completa_f1(&i);
+        anular_corre(i.home(), "tarea-a", 2, "la vuelta usó el tarea.toml viejo").expect("anula");
+        let v2 = i.vuelta(
+            "v2.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f2", "tarea-a", crate::tipos::Estado::Verde)],
+            &[gasto("c2", 20.0, 0.25)],
+            &[("f2/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&v2)).expect("la nueva completa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.motivo, None);
+        assert_eq!(r.clase, ClaseCorrida::Completa);
+        assert_eq!(
+            ids_de_runs(i.home()),
+            vec!["f1".to_string(), "f2".to_string()]
+        );
+        let entradas = &registro_de(i.home()).pasadas["2"]["tarea-a"];
+        let marcas: Vec<(ClaseCorrida, bool)> = entradas
+            .iter()
+            .map(|e| (e.clase, e.anulacion.is_some()))
+            .collect();
+        assert_eq!(
+            marcas,
+            vec![
+                (ClaseCorrida::Completa, true),
+                (ClaseCorrida::Completa, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn anular_corre_deja_la_entrada_en_el_registro_con_motivo_y_hora() {
+        let i = Importa::nuevo();
+        let vuelta = importa_completa_f1(&i);
+        let filas_antes = ids_de_runs(i.home());
+        let eventos_antes = eventos_de(i.home()).len();
+        let ts_antes = crate::observe::ahora().0;
+        let r = anular_corre(i.home(), "tarea-a", 2, "  tarea.toml viejo  ").expect("anula");
+        let ts_despues = crate::observe::ahora().0;
+        assert_eq!(r.id, "f1");
+        assert_eq!(
+            ids_de_runs(i.home()),
+            filas_antes,
+            "la fila de runs.jsonl sigue"
+        );
+        assert_eq!(
+            eventos_de(i.home()).len(),
+            eventos_antes,
+            "los eventos siguen"
+        );
+        assert!(
+            i.home().join("transcripts/f1/1-construye.jsonl").is_file(),
+            "el transcript sigue"
+        );
+        let entrada = &registro_de(i.home()).pasadas["2"]["tarea-a"][0];
+        assert_eq!(entrada.id, "f1");
+        assert_eq!(entrada.sha, sha_de(&vuelta));
+        assert_eq!(entrada.clase, ClaseCorrida::Completa);
+        let anulacion = entrada
+            .anulacion
+            .as_ref()
+            .expect("la entrada queda anulada");
+        assert_eq!(anulacion.motivo, "tarea.toml viejo");
+        assert!(
+            anulacion.ts >= ts_antes && anulacion.ts <= ts_despues,
+            "{anulacion:?}"
+        );
+    }
+
+    #[test]
+    fn registro_sin_anulacion_se_escribe_como_antes_y_el_viejo_sigue_leyendo() {
+        let viejo = r#"{"pasadas":{"2":{"tarea-a":[{"sha":"abc","clase":"completa","id":"f1"}]}}}"#;
+        let registro: Registro = serde_json::from_str(viejo).expect("el registro viejo se lee");
+        assert_eq!(registro.pasadas["2"]["tarea-a"][0].anulacion, None);
+        let nuevo = serde_json::to_value(&registro).expect("serializa");
+        let esperado: Value = serde_json::from_str(viejo).expect("json");
+        assert_eq!(nuevo, esperado);
+        assert!(
+            !serde_json::to_string(&registro)
+                .expect("texto")
+                .contains("anulacion")
+        );
+    }
+
+    #[test]
+    fn anular_corre_sin_motivo_es_error_de_uso() {
+        let i = Importa::nuevo();
+        importa_completa_f1(&i);
+        let antes = instantanea(i.home());
+        for motivo in ["", "   "] {
+            match anular_corre(i.home(), "tarea-a", 2, motivo) {
+                Err(ErrorOraculo::Uso(_)) => {}
+                otro => panic!("con motivo {motivo:?} se esperaba Uso, llegó {otro:?}"),
+            }
+        }
+        assert_eq!(instantanea(i.home()), antes);
+        // Con el mismo corte y un motivo real, sí anula: el Uso era por el motivo.
+        anular_corre(i.home(), "tarea-a", 2, "motivo real").expect("con motivo sí anula");
+    }
+
+    #[test]
+    fn anular_corre_sin_corrida_completa_es_error_de_uso() {
+        let i = Importa::nuevo();
+        // Sin registro no hay nada que anular.
+        assert!(matches!(
+            anular_corre(i.home(), "tarea-a", 2, "motivo"),
+            Err(ErrorOraculo::Uso(_))
+        ));
+        assert!(instantanea(i.home()).is_empty());
+        // Solo una cortada: tampoco es anulable.
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[],
+            &[gasto("c1", 10.0, 0.5)],
+            &[],
+        );
+        i.importa(&i.pedido_de(&cortada)).expect("la cortada entra");
+        let antes = instantanea(i.home());
+        assert!(matches!(
+            anular_corre(i.home(), "tarea-a", 2, "motivo"),
+            Err(ErrorOraculo::Uso(_))
+        ));
+        assert_eq!(instantanea(i.home()), antes);
+        // Una completa ya anulada no se anula otra vez.
+        let completa = i.vuelta(
+            "v.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f1", "tarea-a", crate::tipos::Estado::Verde)],
+            &[],
+            &[],
+        );
+        i.importa(&i.pedido_de(&completa))
+            .expect("la completa entra");
+        anular_corre(i.home(), "tarea-a", 2, "primera").expect("anula la completa");
+        let antes = instantanea(i.home());
+        assert!(matches!(
+            anular_corre(i.home(), "tarea-a", 2, "segunda"),
+            Err(ErrorOraculo::Uso(_))
+        ));
+        assert_eq!(instantanea(i.home()), antes);
+    }
+
+    #[test]
+    fn anular_corre_dice_tarea_pasada_id_y_motivo() {
+        let i = Importa::nuevo();
+        importa_completa_f1(&i);
+        let r = anular_corre(i.home(), "tarea-a", 2, "rompe el oculto").expect("anula");
+        assert_eq!(
+            r,
+            ResumenAnularCorre {
+                tarea: "tarea-a".into(),
+                pasada: 2,
+                id: "f1".into(),
+                motivo: "rompe el oculto".into(),
+            }
+        );
+        let json = serde_json::to_value(&r).expect("json");
+        assert_eq!(json["tarea"], "tarea-a");
+        assert_eq!(json["pasada"], 2);
+        assert_eq!(json["id"], "f1");
+        assert_eq!(json["motivo"], "rompe el oculto");
+    }
+
+    #[test]
+    fn importar_corre_vuelta_anulada_con_el_mismo_sha_sigue_ya_estaba() {
+        let i = Importa::nuevo();
+        let vuelta = importa_completa_f1(&i);
+        anular_corre(i.home(), "tarea-a", 2, "motivo").expect("anula");
+        let antes = instantanea(i.home());
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("no falla");
+        assert!(!r.entro, "{r:?}");
+        assert_eq!(r.motivo.as_deref(), Some("ya estaba"));
+        assert_eq!(instantanea(i.home()), antes);
     }
 
     /// Vuelta completa de `tarea-a` con la fila f1, un gasto y un transcript. Para los reintentos.
