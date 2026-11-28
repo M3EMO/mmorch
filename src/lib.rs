@@ -656,8 +656,15 @@ fn colab_empaquetar_corre(
     json: bool,
     pedido: colab_corre::PedidoEmpaquetarCorre,
 ) -> Result<(), Error> {
-    let resumen = colab_corre::empaquetar_corre_cli(pedido)?;
+    let (resumen, paridad) = colab_corre::empaquetar_corre_cli(pedido)?;
     imprimir_paquete(json, &resumen);
+    // Con `--json` la salida es un objeto de una línea: no se agrega texto.
+    if !json {
+        println!(
+            "calibración igual a la de la laptop en {} tareas y {} dimensiones",
+            paridad.tareas, paridad.dimensiones
+        );
+    }
     Ok(())
 }
 

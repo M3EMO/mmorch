@@ -20,10 +20,12 @@ use crate::colab_calibra::{
 use crate::config::root_home;
 use crate::corre::ErrorCorre;
 use crate::corre::config::{ConfigCorrida, ruta_de};
+use crate::goal::calcular_hash;
 use crate::observe::ruta_eventos_en;
 use crate::oracle::ErrorOraculo;
+use crate::oracle::calibra::{Calibraciones, tiene_items_de_juez};
 use crate::oracle::pendientes::nombre_de_tarea_valido;
-use crate::tipos::{Estado, Evento, Fila, TipoEvento};
+use crate::tipos::{Estado, Evento, Fila, TODAS_LAS_DIMENSIONES, TipoEvento};
 use crate::track::{agregar_en, es_sin_veredicto};
 use serde_json::Value;
 
@@ -124,7 +126,9 @@ pub struct ManifiestoCorre {
 }
 
 /// Punto de entrada de `colab empaquetar --corre`. Usa ROOT_HOME, git de la raíz y el builder real.
-pub fn empaquetar_corre_cli(pedido: PedidoEmpaquetarCorre) -> Result<Resumen, ErrorOraculo> {
+pub fn empaquetar_corre_cli(
+    pedido: PedidoEmpaquetarCorre,
+) -> Result<(Resumen, ParidadCorre), ErrorOraculo> {
     let raiz_root = match &pedido.raiz_root {
         Some(raiz) => raiz.clone(),
         None => std::env::current_dir()
@@ -134,7 +138,7 @@ pub fn empaquetar_corre_cli(pedido: PedidoEmpaquetarCorre) -> Result<Resumen, Er
     let oraculo = PodmanReal {
         binario: binario_podman(),
     };
-    empaquetar_corre(
+    empaquetar_corre_con_paridad(
         &root_home(),
         &raiz_root,
         &commit,
@@ -144,7 +148,9 @@ pub fn empaquetar_corre_cli(pedido: PedidoEmpaquetarCorre) -> Result<Resumen, Er
     )
 }
 
-/// Arma el paquete de `corre` con los datos dados. Los tests llaman a esta función.
+/// Arma el paquete de `corre` con los datos dados y descarta la paridad. Solo lo usan los tests: el CLI
+/// va por `empaquetar_corre_con_paridad`.
+#[cfg(test)]
 pub fn empaquetar_corre(
     home: &Path,
     raiz_root: &Path,
@@ -153,6 +159,20 @@ pub fn empaquetar_corre(
     imagen: &dyn ImagenBuilder,
     oraculo: &dyn Imagen,
 ) -> Result<Resumen, ErrorOraculo> {
+    empaquetar_corre_con_paridad(home, raiz_root, commit, pedido, imagen, oraculo)
+        .map(|(resumen, _)| resumen)
+}
+
+/// Igual que `empaquetar_corre`, y además devuelve la paridad de la calibración con la laptop. Si la
+/// calibración del paquete no es la de la laptop, da `Uso` y no escribe el tar.
+pub fn empaquetar_corre_con_paridad(
+    home: &Path,
+    raiz_root: &Path,
+    commit: &str,
+    pedido: &PedidoEmpaquetarCorre,
+    imagen: &dyn ImagenBuilder,
+    oraculo: &dyn Imagen,
+) -> Result<(Resumen, ParidadCorre), ErrorOraculo> {
     if !es_sha256_hex(&pedido.rustup_sha256) {
         return Err(ErrorOraculo::Uso(
             "--rustup-sha256 debe tener 64 caracteres hexadecimales".into(),
@@ -217,9 +237,104 @@ pub fn empaquetar_corre(
         oraculo,
     );
     let limpieza = borrado::borrar_dir_dentro(&tmp, &staging);
-    let resumen = resultado?;
+    let (resumen, paridad) = resultado?;
     limpieza.map_err(|e| ErrorOraculo::Infra(format!("borrar la carpeta de trabajo: {e}")))?;
-    Ok(resumen)
+    Ok((resumen, paridad))
+}
+
+/// Paridad de la calibración del paquete con la de la laptop: cuántas tareas y dimensiones se compararon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParidadCorre {
+    pub tareas: usize,
+    pub dimensiones: usize,
+}
+
+/// Compara, por tarea pedida y por dimensión, la calibración de `home_laptop` con la de `home_paquete`.
+/// Cada `version_en` se calcula en su home, con el hash del `tarea.toml` de la tarea en ese home (`""` si no
+/// lo tiene). Si algo difiere, da `Uso` con la tarea, la dimensión y los valores que no coinciden.
+pub fn comparar_calibracion(
+    home_laptop: &Path,
+    home_paquete: &Path,
+    tareas: &[String],
+) -> Result<ParidadCorre, ErrorOraculo> {
+    let cal_laptop = Calibraciones::cargar(home_laptop)?;
+    let cal_paquete = Calibraciones::cargar(home_paquete)?;
+    for tarea in tareas {
+        let hash_laptop = hash_de_tarea_en(home_laptop, tarea)?;
+        let hash_paquete = hash_de_tarea_en(home_paquete, tarea)?;
+        for dimension in TODAS_LAS_DIMENSIONES {
+            let laptop = cal_laptop.version_en(home_laptop, tarea, &hash_laptop, dimension);
+            let paquete = cal_paquete.version_en(home_paquete, tarea, &hash_paquete, dimension);
+            if laptop == paquete {
+                continue;
+            }
+            let juez = tiene_items_de_juez(dimension);
+            let mut difiere = Vec::new();
+            if laptop.tareas != paquete.tareas {
+                difiere.push(format!(
+                    "tareas: laptop={:?} paquete={:?}",
+                    laptop.tareas, paquete.tareas
+                ));
+            }
+            for (nombre, valor_laptop, valor_paquete) in [
+                ("defectos", laptop.defectos, paquete.defectos),
+                ("detectados", laptop.detectados, paquete.detectados),
+                (
+                    "limpios_con_veredicto",
+                    laptop.limpios_con_veredicto,
+                    paquete.limpios_con_veredicto,
+                ),
+                ("limpios_bien", laptop.limpios_bien, paquete.limpios_bien),
+                ("limpios", laptop.limpios, paquete.limpios),
+                (
+                    "limpios_sin_veredicto",
+                    laptop.limpios_sin_veredicto,
+                    paquete.limpios_sin_veredicto,
+                ),
+                (
+                    "defectos_sin_veredicto",
+                    laptop.defectos_sin_veredicto,
+                    paquete.defectos_sin_veredicto,
+                ),
+            ] {
+                if valor_laptop != valor_paquete {
+                    difiere.push(format!(
+                        "{nombre}: laptop={valor_laptop} paquete={valor_paquete}"
+                    ));
+                }
+            }
+            let (calibrada_laptop, calibrada_paquete) =
+                (laptop.calibrada(juez), paquete.calibrada(juez));
+            if calibrada_laptop != calibrada_paquete {
+                difiere.push(format!(
+                    "calibrada: laptop={calibrada_laptop} paquete={calibrada_paquete}"
+                ));
+            }
+            if difiere.is_empty() {
+                // `Version` difiere en algo que no mostramos: no debe pasar, pero no se calla.
+                difiere.push("la versión no coincide".into());
+            }
+            return Err(ErrorOraculo::Uso(format!(
+                "la calibración de {tarea} en {dimension:?} no es igual a la de la laptop: {}",
+                difiere.join("; ")
+            )));
+        }
+    }
+    Ok(ParidadCorre {
+        tareas: tareas.len(),
+        dimensiones: TODAS_LAS_DIMENSIONES.len(),
+    })
+}
+
+/// Hash del `tarea.toml` de `tarea` en `home`. `""` si el archivo no existe: la calibración de esa tarea
+/// queda sin filas que cuenten. Otro error de lectura es de infraestructura.
+fn hash_de_tarea_en(home: &Path, tarea: &str) -> Result<String, ErrorOraculo> {
+    let ruta = home.join("oraculos").join(tarea).join("tarea.toml");
+    match fs::read(&ruta) {
+        Ok(bytes) => Ok(calcular_hash(&bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(ErrorOraculo::Infra(format!("leer {}: {e}", ruta.display()))),
+    }
 }
 
 /// Datos fijos de un armado. Viajan juntos para no alargar las firmas.
@@ -319,7 +434,7 @@ fn armar(
     a: &Armado,
     imagen: &dyn ImagenBuilder,
     oraculo: &dyn Imagen,
-) -> Result<Resumen, ErrorOraculo> {
+) -> Result<(Resumen, ParidadCorre), ErrorOraculo> {
     let staging = a.staging;
     let claude = imagen.version_claude()?;
     let version_claude = claude
@@ -380,6 +495,8 @@ fn armar(
 
     // Antes del manifiesto y del tar: nada con secretos sale del paquete.
     revisar_paquete(staging)?;
+    // Antes del tar: la calibración del paquete tiene que ser la de la laptop.
+    let paridad = comparar_calibracion(a.home, &raiz_home, &a.pedido.tareas)?;
 
     let archivos = archivos_de(staging)?;
     // Cuenta también `manifiesto.json`, que todavía no existe.
@@ -423,12 +540,13 @@ fn armar(
     }
     let tar = fs::read(&salida)
         .map_err(|e| ErrorOraculo::Infra(format!("leer {}: {e}", salida.display())))?;
-    Ok(Resumen {
+    let resumen = Resumen {
         salida,
         archivos: contados,
         trabajos: a.pedido.tareas.len(),
         sha256: sha256_hex(&tar),
-    })
+    };
+    Ok((resumen, paridad))
 }
 
 /// Copia `oraculos/` de la home. Cada carpeta de tarea (en orden alfabético) entra entera si
@@ -1233,6 +1351,9 @@ fn escribir_registro(home: &Path, registro: &Registro) -> Result<(), ErrorOracul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goal::calcular_hash;
+    use crate::oracle::calibra::{self as cal, Calibraciones, Fila as FilaCal};
+    use crate::tipos::{Dimension, TODAS_LAS_DIMENSIONES};
     use std::collections::BTreeSet;
     use std::os::unix::fs::symlink;
 
@@ -2536,6 +2657,193 @@ mod tests {
         assert_eq!(
             fs::read_to_string(i.home().join("transcripts/f1/1-construye.jsonl")).expect("copiado"),
             "{}\n"
+        );
+    }
+
+    // ----- paridad de la calibración de corre con la laptop -----
+
+    /// Fila de calibración de `tarea` en `dimension`, medida con `hash` y la huella actual de la dimensión.
+    fn fila_cal(
+        tarea: &str,
+        dimension: Dimension,
+        hash: &str,
+        inyecciones: u32,
+        sensibilidad: Option<f32>,
+        ts: f64,
+    ) -> FilaCal {
+        serde_json::from_value(serde_json::json!({
+            "tarea": tarea,
+            "dimension": dimension,
+            "n": inyecciones + 16,
+            "defectos": inyecciones,
+            "limpios": 16,
+            "semilla": 42,
+            "ts": ts,
+            "sensibilidad": sensibilidad,
+            "especificidad": 1.0,
+            "huella": cal::huella_de(dimension),
+            "tarea_hash": hash,
+            "inyecciones_distintas": inyecciones,
+        }))
+        .expect("fila de calibración válida")
+    }
+
+    /// Escribe `calibracion.json` en `home`: tres tareas en las 9 dimensiones.
+    /// `tarea-a` tiene una fila vieja con 16 inyecciones y otra más reciente sin inyecciones.
+    /// `tarea-b` y `tarea-c` detectan las 16 inyecciones.
+    fn escribe_calibracion_de_tres(e: &Escenario) {
+        let mut filas = Vec::new();
+        for dimension in TODAS_LAS_DIMENSIONES {
+            let hash_a = hash_de(e.home.path(), "tarea-a");
+            filas.push(fila_cal(
+                "tarea-a",
+                dimension,
+                &hash_a,
+                16,
+                Some(1.0),
+                1000.0,
+            ));
+            filas.push(fila_cal("tarea-a", dimension, &hash_a, 0, None, 2000.0));
+            for tarea in ["tarea-b", "tarea-c"] {
+                let hash = hash_de(e.home.path(), tarea);
+                filas.push(fila_cal(tarea, dimension, &hash, 16, Some(1.0), 1000.0));
+            }
+        }
+        let calibracion = Calibraciones {
+            v: cal::VERSION,
+            filas,
+        };
+        e.escribe(
+            "calibracion.json",
+            &serde_json::to_string(&calibracion).expect("serializa"),
+        );
+    }
+
+    /// Hash del `tarea.toml` de `tarea` en `home`, como lo calcula la calibración.
+    fn hash_de(home: &Path, tarea: &str) -> String {
+        let bytes = fs::read(home.join("oraculos").join(tarea).join("tarea.toml")).expect("toml");
+        calcular_hash(&bytes)
+    }
+
+    /// Escenario con `tarea.toml` en las tres tareas y su calibración. Empaqueta solo `tarea-a`.
+    fn paquete_de_tres(e: &Escenario) -> tempfile::TempDir {
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            e.oraculo(tarea, "tarea.toml", &format!("id = \"{tarea}\"\n"));
+        }
+        escribe_calibracion_de_tres(e);
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        extraer(&resumen.salida)
+    }
+
+    #[test]
+    fn corre_paridad_con_tres_tareas_es_igual_a_la_laptop_en_las_9_dimensiones() {
+        let e = Escenario::nuevo();
+        let extraido = paquete_de_tres(&e);
+        let laptop = e.home.path();
+        let paquete = extraido.path().join("root-home");
+        let cal_laptop = Calibraciones::cargar(laptop).expect("calibración de la laptop");
+        let cal_paquete = Calibraciones::cargar(&paquete).expect("calibración del paquete");
+        let hash_laptop = hash_de(laptop, "tarea-a");
+        let hash_paquete = hash_de(&paquete, "tarea-a");
+        assert_eq!(TODAS_LAS_DIMENSIONES.len(), 9);
+        for dimension in TODAS_LAS_DIMENSIONES {
+            assert_eq!(
+                cal_laptop.version_en(laptop, "tarea-a", &hash_laptop, dimension),
+                cal_paquete.version_en(&paquete, "tarea-a", &hash_paquete, dimension),
+                "dimensión {dimension:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn corre_paridad_falla_si_falta_un_tarea_toml_en_la_carpeta_de_trabajo() {
+        let e = Escenario::nuevo();
+        let extraido = paquete_de_tres(&e);
+        let paquete = extraido.path().join("root-home");
+        fs::remove_file(paquete.join("oraculos/tarea-b/tarea.toml")).expect("borra");
+        let mensaje = match comparar_calibracion(e.home.path(), &paquete, &["tarea-a".to_string()])
+        {
+            Err(ErrorOraculo::Uso(mensaje)) => mensaje,
+            otro => panic!("se esperaba Uso, llegó {otro:?}"),
+        };
+        assert!(mensaje.contains("tarea-a"), "{mensaje}");
+        assert!(mensaje.contains("Funciona"), "{mensaje}");
+    }
+
+    #[test]
+    fn corre_paridad_tarea_con_cero_inyecciones_calibra_en_el_paquete_si_otra_tarea_tiene_un_defecto()
+     {
+        let e = Escenario::nuevo();
+        let extraido = paquete_de_tres(&e);
+        let paquete = extraido.path().join("root-home");
+        let cal_paquete = Calibraciones::cargar(&paquete).expect("calibración del paquete");
+        let hash = hash_de(&paquete, "tarea-a");
+        let version = cal_paquete.version_en(&paquete, "tarea-a", &hash, Dimension::Funciona);
+        assert!(version.defectos >= 1, "{version:?}");
+        let juez = cal::tiene_items_de_juez(Dimension::Funciona);
+        let cal_laptop = Calibraciones::cargar(e.home.path()).expect("calibración de la laptop");
+        let hash_laptop = hash_de(e.home.path(), "tarea-a");
+        let version_laptop =
+            cal_laptop.version_en(e.home.path(), "tarea-a", &hash_laptop, Dimension::Funciona);
+        assert!(version.calibrada(juez), "{version:?}");
+        assert_eq!(version.calibrada(juez), version_laptop.calibrada(juez));
+    }
+
+    #[test]
+    fn corre_paridad_sin_calibracion_json_es_igual() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-a", "tarea.toml", "id = \"tarea-a\"\n");
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        let paridad = comparar_calibracion(
+            e.home.path(),
+            &extraido.path().join("root-home"),
+            &["tarea-a".to_string()],
+        )
+        .expect("paridad");
+        assert_eq!(
+            paridad,
+            ParidadCorre {
+                tareas: 1,
+                dimensiones: 9
+            }
+        );
+    }
+
+    #[test]
+    fn corre_paridad_sin_tarea_toml_usa_hash_vacio_y_no_falla() {
+        let e = Escenario::nuevo();
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        let paridad = comparar_calibracion(
+            e.home.path(),
+            &extraido.path().join("root-home"),
+            &["tarea-a".to_string()],
+        )
+        .expect("paridad");
+        assert_eq!(paridad.tareas, 1);
+    }
+
+    #[test]
+    fn corre_empaquetado_devuelve_la_paridad_con_n_tareas_y_9_dimensiones() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-a", "tarea.toml", "id = \"tarea-a\"\n");
+        let (resumen, paridad) = empaquetar_corre_con_paridad(
+            e.home.path(),
+            e.raiz.path(),
+            "abc123",
+            &e.pedido(&["tarea-a"]),
+            &Falso,
+            &DobleOraculo,
+        )
+        .expect("empaqueta");
+        assert_eq!(resumen.trabajos, 1);
+        assert_eq!(
+            paridad,
+            ParidadCorre {
+                tareas: 1,
+                dimensiones: 9
+            }
         );
     }
 }
