@@ -373,12 +373,7 @@ fn armar(
         copiar_arbol(&calibracion, &raiz_home.join("calibracion"))?;
     }
     copiar_si_existe(&ruta_eventos_en(a.home), &raiz_home.join("eventos.jsonl"))?;
-    for tarea in &a.pedido.tareas {
-        copiar_arbol(
-            &a.home.join("oraculos").join(tarea),
-            &raiz_home.join("oraculos").join(tarea),
-        )?;
-    }
+    copiar_oraculos(a.home, &raiz_home.join("oraculos"), &a.pedido.tareas)?;
     for (origen, relativa) in a.plugins {
         copiar_arbol(origen, &staging.join(relativa))?;
     }
@@ -434,6 +429,49 @@ fn armar(
         trabajos: a.pedido.tareas.len(),
         sha256: sha256_hex(&tar),
     })
+}
+
+/// Copia `oraculos/` de la home. Cada carpeta de tarea (en orden alfabético) entra entera si
+/// es pedida; si no, entra solo su `tarea.toml`, y si no lo tiene, no entra nada de ella.
+/// Los archivos sueltos de `oraculos/` se ignoran. Un `tarea.toml` que sea enlace simbólico
+/// falla con `Uso`, igual que en `copiar_arbol`.
+fn copiar_oraculos(home: &Path, destino: &Path, pedidas: &[String]) -> Result<(), ErrorOraculo> {
+    let oraculos = home.join("oraculos");
+    if !oraculos.is_dir() {
+        return Ok(());
+    }
+    let error = |e: io::Error| ErrorOraculo::Infra(format!("leer {}: {e}", oraculos.display()));
+    let mut tareas = Vec::new();
+    for entrada in fs::read_dir(&oraculos).map_err(error)? {
+        let entrada = entrada.map_err(error)?;
+        if entrada.file_type().map_err(error)?.is_dir() {
+            tareas.push(entrada.file_name().to_string_lossy().into_owned());
+        }
+    }
+    tareas.sort();
+    for tarea in &tareas {
+        let origen = oraculos.join(tarea);
+        let destino_tarea = destino.join(tarea);
+        if pedidas.contains(tarea) {
+            copiar_arbol(&origen, &destino_tarea)?;
+            continue;
+        }
+        let toml = origen.join("tarea.toml");
+        let es_enlace = fs::symlink_metadata(&toml).is_ok_and(|m| m.file_type().is_symlink());
+        if es_enlace {
+            return Err(ErrorOraculo::Uso(format!(
+                "{} es un enlace simbólico; no se empaqueta, quítalo",
+                toml.display()
+            )));
+        }
+        if toml.is_file() {
+            fs::create_dir_all(&destino_tarea).map_err(|e| {
+                ErrorOraculo::Infra(format!("crear {}: {e}", destino_tarea.display()))
+            })?;
+            copiar_archivo(&toml, &destino_tarea.join("tarea.toml"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Revisión final del paquete armado. Falla con `Uso` que nombra la ruta, nunca el valor.
@@ -1450,8 +1488,11 @@ mod tests {
     }
 
     #[test]
-    fn corre_paquete_trae_oraculos_de_las_tareas_pedidas_y_de_ninguna_otra() {
+    fn corre_paquete_trae_oraculos_de_las_pedidas_y_solo_el_tarea_toml_de_las_demas() {
         let e = Escenario::nuevo();
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            e.oraculo(tarea, "tarea.toml", "id = \"x\"\n");
+        }
         let resumen = e
             .empaqueta(&e.pedido(&["tarea-a", "tarea-b"]))
             .expect("empaqueta");
@@ -1469,11 +1510,111 @@ mod tests {
                 .join("root-home/oraculos/tarea-b/docs/SPEC.md")
                 .is_file()
         );
-        assert!(!extraido.path().join("root-home/oraculos/tarea-c").exists());
+        assert!(
+            extraido
+                .path()
+                .join("root-home/oraculos/tarea-c/tarea.toml")
+                .is_file()
+        );
+        assert!(
+            !extraido
+                .path()
+                .join("root-home/oraculos/tarea-c/docs")
+                .exists()
+        );
+        assert!(
+            listar(&resumen.salida)
+                .iter()
+                .filter(|r| r.contains("tarea-c"))
+                .all(|r| r == "root-home/oraculos/tarea-c/tarea.toml")
+        );
+    }
+
+    #[test]
+    fn corre_paquete_trae_tarea_toml_de_todas_las_tareas() {
+        let e = Escenario::nuevo();
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            e.oraculo(tarea, "tarea.toml", "id = \"x\"\n");
+        }
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            assert!(
+                extraido
+                    .path()
+                    .join(format!("root-home/oraculos/{tarea}/tarea.toml"))
+                    .is_file(),
+                "falta el tarea.toml de {tarea}"
+            );
+        }
+        assert!(
+            extraido
+                .path()
+                .join("root-home/oraculos/tarea-a/docs/SPEC.md")
+                .is_file()
+        );
+        assert!(
+            !extraido
+                .path()
+                .join("root-home/oraculos/tarea-b/docs")
+                .exists()
+        );
+        assert!(
+            !extraido
+                .path()
+                .join("root-home/oraculos/tarea-c/docs")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn corre_paquete_no_pedida_no_trae_oculto_ni_bootstrap() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-c", "tarea.toml", "id = \"x\"\n");
+        e.oraculo("tarea-c", "oculto/x.txt", "secreto de oraculo\n");
+        e.oraculo("tarea-c", "bootstrap/y.txt", "bootstrap\n");
+        e.oraculo("tarea-c", "contrato/z.txt", "contrato\n");
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        assert_eq!(
+            archivos_bajo(&extraido.path().join("root-home/oraculos/tarea-c")),
+            vec!["tarea.toml".to_string()]
+        );
+        assert!(
+            listar(&resumen.salida)
+                .iter()
+                .filter(|r| r.contains("tarea-c"))
+                .all(|r| r == "root-home/oraculos/tarea-c/tarea.toml")
+        );
+    }
+
+    #[test]
+    fn corre_paquete_no_pedida_sin_tarea_toml_no_trae_nada() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-c", "oculto/x.txt", "oculto\n");
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
         assert!(
             listar(&resumen.salida)
                 .iter()
                 .all(|r| !r.contains("tarea-c"))
+        );
+        let extraido = extraer(&resumen.salida);
+        assert!(!extraido.path().join("root-home/oraculos/tarea-c").exists());
+    }
+
+    #[test]
+    fn corre_paquete_frena_con_clave_sk_en_el_tarea_toml_de_una_no_pedida() {
+        let e = Escenario::nuevo();
+        e.oraculo(
+            "tarea-c",
+            "tarea.toml",
+            "clave = \"sk-abcdefghijklmnopqrstuvwxyz0123\"\n",
+        );
+        let mensaje = uso(e.empaqueta(&e.pedido(&["tarea-a"])));
+        assert!(mensaje.contains("oraculos/tarea-c/tarea.toml"), "{mensaje}");
+        assert!(
+            !mensaje.contains("sk-abcdefghijklmnopqrstuvwxyz0123"),
+            "{mensaje}"
         );
     }
 
