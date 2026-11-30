@@ -795,6 +795,8 @@ pub struct ResumenImportarCorre {
     /// Pasan y total del oculto.
     pub oculto: Option<(u32, u32)>,
     pub minutos: Option<f64>,
+    /// Gasto de API de la vuelta. Una cortada nunca usa `usd_api` de la fila: suma sus eventos
+    /// de gasto (llamadas y reservas), con fila o sin ella. Una completa usa `usd_api` de su fila.
     pub gasto_usd: f64,
 }
 
@@ -987,12 +989,15 @@ fn importar_corre_desde(
     } else {
         ClaseCorrida::Cortada
     };
-    let gasto_usd = match &fila {
-        Some(f) => f.resumen.usd_api,
-        None => eventos
-            .iter()
-            .filter(|ev| es_gasto(ev.tipo))
-            .fold(0.0, |total, ev| total + ev.cost_usd),
+    // Una cortada nunca usa `usd_api` de la fila: su gasto son los eventos de gasto de la vuelta.
+    // Una completa usa `usd_api` de su fila.
+    let gasto_de_eventos = eventos
+        .iter()
+        .filter(|ev| es_gasto(ev.tipo))
+        .fold(0.0, |total, ev| total + ev.cost_usd);
+    let gasto_usd = match (clase, &fila) {
+        (ClaseCorrida::Completa, Some(f)) => f.resumen.usd_api,
+        _ => gasto_de_eventos,
     };
     let mut resumen = ResumenImportarCorre {
         tarea: meta.tarea.clone(),
@@ -2101,6 +2106,11 @@ mod tests {
 
     /// Fila de la vuelta, con contrato 3/4, oculto 5/6, 12.5 minutos y 0.25 USD de API.
     fn fila(id: &str, tarea: &str, estado: crate::tipos::Estado) -> Fila {
+        fila_con_usd_api(id, tarea, estado, 0.25)
+    }
+
+    /// Como `fila`, con `usd_api` dado en el resumen de la fila.
+    fn fila_con_usd_api(id: &str, tarea: &str, estado: crate::tipos::Estado, usd_api: f64) -> Fila {
         Fila {
             id: id.into(),
             tarea: tarea.into(),
@@ -2112,7 +2122,7 @@ mod tests {
                 ..crate::tipos::Veredicto::default()
             },
             resumen: crate::tipos::Resumen {
-                usd_api: 0.25,
+                usd_api,
                 minutos: 12.5,
                 ..Default::default()
             },
@@ -2459,6 +2469,36 @@ mod tests {
             "{despues:?}"
         );
         assert!((despues.total_usd - antes.total_usd - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn importar_corre_cortada_con_fila_usa_el_gasto_de_los_eventos_no_usd_api() {
+        let i = Importa::nuevo();
+        let antes = crate::colab_calibra::gasto_s2(i.home()).expect("gasto antes");
+        // La fila trae usd_api 0: el gasto real está en los eventos de la vuelta.
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[fila_con_usd_api(
+                "c1",
+                "tarea-a",
+                crate::tipos::Estado::SinVeredicto,
+                0.0,
+            )],
+            &[gasto("c1", 10.0, 0.094), gasto("c1", 20.0, 0.001)],
+            &[],
+        );
+        let r = i.importa(&i.pedido_de(&cortada)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert!((r.gasto_usd - 0.095).abs() < 1e-9, "{}", r.gasto_usd);
+        let despues = crate::colab_calibra::gasto_s2(i.home()).expect("gasto después");
+        assert!(
+            (despues.desde_corte_usd - antes.desde_corte_usd - 0.095).abs() < 1e-9,
+            "{despues:?}"
+        );
+        assert!((despues.total_usd - antes.total_usd - 0.095).abs() < 1e-9);
     }
 
     #[test]
