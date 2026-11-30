@@ -18021,3 +18021,113 @@ Recomiendo la (c). No frena D3, no abre otro congelamiento, y la decisión de la
 | 17 | El borrado de memora y brasa, si el dataset calibra | El paso 15 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
 
 **El saldo de S2:** cerca de 12,43 USD, con la API del piloto.
+
+## Vuelta del 2026-11-30 (111): las preguntas de la 178, `paso0-d3.sh`, y la anulación del piloto
+
+**Estado.**
+- **La vuelta 110 está en 7ea513a7,** con el brief de la 178 y P135.
+- **El builder 178 terminó** en Colab con 1,3081 USD, 25 turnos y 32,3 minutos. Su rama es `laptop/tarea-178` (0fd7195b), con 4 commits. Tocó solo archivos de la tabla, más `docs/interfaces.md`, que el brief permitía.
+- **La suite con podman de `laptop/cadena-178`** dio 4307/0/5. El binario es `colab-pruebas/v178/r00t`, con SHA 037aa062….
+- **P135 sigue abierta.** El usuario pidió investigar modelos de decisión, y el orquestador corre esa investigación aparte. No la decido en esta vuelta.
+- **El gasto de S2 con la API del piloto todavía no se revisó.**
+
+## 1. Las preguntas de la 178
+
+Leí `docs/builds/informe-local-178.md` en `laptop/cadena-178`.
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | `--corre` acepta un valor vacío, con un centinela NUL, solo junto a `--anular` | **Queda por ahora.** Funciona, y clap frena las mezclas raras: `--anular` choca con `--archivo`, `--sha` e `--ida`. Pero un centinela NUL es una forma rara de decir "sin valor". **Después de la validez,** `--anular` pasa a ir solo, sin `--corre`. Lo sumo a los arreglos chicos. El error de fondo fue mío: el brief escribió `--corre --anular` sin ver que `--corre` ya llevaba un valor |
+| 2 | La fila de `runs.jsonl` de una corrida anulada queda, y nadie la ignora | **Queda.** La calibración no lee `runs.jsonl`: lee `calibracion.json`. La fila del piloto es una corrida real, con su costo y sus turnos reales. Lo único malo fue el contexto de calibración del veredicto. **El análisis de D3 cuenta solo las corridas completas del registro `colab-corre.json`, y deja afuera las anuladas** |
+| 3 | Una tarea sin `tarea.toml` usa un hash vacío en los dos lados | **Queda.** Esa tarea queda sin filas que cuenten, igual en la laptop y en el paquete. Es la misma regla de `hash_actual` |
+| 4 | Una vuelta con el SHA de una corrida anulada sigue dando "ya estaba" | **Queda.** Una vuelta idéntica no es una corrida nueva. El piloto repetido trae otro SHA |
+
+**Ninguna pide una tarea antes del piloto repetido.**
+
+**Dos huecos del informe que cubre el orquestador:**
+- **La impresión de `--anular`, y su brazo de `lib.rs`, no tienen test que los ejecute.** El orquestador los prueba primero sobre la copia `d3/home-d3`, y después sobre el real. Ver la sección 4.
+- **El fallo del empaquetado por paridad no tiene test de punta a punta.** Lo cubre la línea de paridad en la salida real de `paso0-d3.sh`. Ver la sección 3.
+
+## 2. ¿La 178 se mezcla ahora?
+
+**No: espera al piloto repetido.**
+- **La 178 no cambia lo que mide.** Z, c1fe606, sigue siendo el binario que mide. La 178 solo arma e importa en la laptop, como la 167 y la 168. El piloto puede usar el release de `laptop/cadena-178`, que ya pasó su suite con podman.
+- **El piloto repetido es la primera prueba real de la 178:** la línea de paridad, los 33 `tarea.toml`, `--anular`, y la importación.
+- **Si el piloto encuentra un defecto de la 178,** el arreglo entra en la cadena antes de la PR, sin una mezcla de más.
+
+**La PR va después del piloto repetido,** con su resultado. No escribo el borrador en esta vuelta.
+
+## 3. Los cambios de `paso0-d3.sh`
+
+**Los aplica el orquestador.** `paso0-d3.sh` es un guion de la laptop, no código de Root. Lo sigue corriendo el usuario.
+
+1. **Antes del guion,** el orquestador aparta el paquete del piloto viejo: `d3/s0/paquete.tar.gz` pasa a `d3/s0/paquete.tar.gz.z`, y `d3/s0/` guarda las salidas viejas con el sufijo `.z`. Si no, el guion frena con "ya existe".
+2. **Dos binarios, con papeles distintos,** después de la línea que carga `d3/z.env`:
+   ```
+   ARMA=$HOME/.cache/root-wt/colab-pruebas/v178/r00t
+   SHA_ARMA=<el SHA-256 entero de v178/r00t, de registro.md; empieza con 037aa062>
+   [ "$(sha256sum "$ARMA" | cut -d' ' -f1)" = "$SHA_ARMA" ] || { echo "el binario que arma no es el de la 178"; exit 1; }
+   ```
+   `ZR` sigue siendo el binario que mide, con su chequeo de SHA de hoy.
+3. **La línea que empaqueta** cambia el primer binario: `"$ARMA" colab empaquetar --corre …`, y deja `--binario "$ZR"` igual. La salida va también a un archivo: `2>&1 | tee $D/s$N/empaquetar.out`.
+4. **Tres chequeos nuevos después de empaquetar:**
+   ```
+   grep -q "calibración igual a la de la laptop" $D/s$N/empaquetar.out || { echo "falta la línea de paridad"; exit 1; }
+   echo "tarea.toml en el paquete: $(find "$X/root-home/oraculos" -mindepth 2 -maxdepth 2 -name tarea.toml | wc -l) de $(ls -d $HOME/.local/share/root/oraculos/*/ | wc -l)"
+   echo "tareas enteras en el paquete: $(find "$X/root-home/oraculos" -mindepth 2 -maxdepth 2 -name bootstrap -type d | wc -l) de $(wc -l < $D/tareas-$N.txt)"
+   ```
+   Los dos números de cada línea deben ser iguales.
+5. **El resto no cambia:** el worktree en Z, los chequeos de secretos, `--pasada 1`, y `--config ecc-haiku`.
+
+**Una nota para `d3-colab.sh`:** la importación de cada vuelta usa el binario de la 178, no el de Z. El commit del paquete sigue siendo Z, porque `--raiz-root` es el worktree en Z.
+
+## 4. La anulación del piloto
+
+**Va antes de importar el piloto repetido.** Si no, la vuelta nueva no entra: "ya hay una corrida completa".
+
+**El motivo:** "Piloto de la vuelta 110: el paquete no traía los tarea.toml de las otras tareas. Funciona y Estructura no calibraron como en la laptop. Se repite con el paquete de la Tarea 178."
+
+**Primero, en la copia,** para probar la impresión y el brazo de `lib.rs`:
+```
+ROOT_HOME=$HOME/.cache/root-wt/d3/home-d3 $HOME/.cache/root-wt/colab-pruebas/v178/r00t colab importar --corre --anular s2-t1 --pasada 1 --motivo "Piloto de la vuelta 110: el paquete no traía los tarea.toml de las otras tareas. Funciona y Estructura no calibraron como en la laptop. Se repite con el paquete de la Tarea 178."
+```
+
+**Lo que revisa el orquestador:**
+- la salida nombra s2-t1, la pasada 1, el id de la corrida del piloto y el motivo;
+- `colab-corre.json` de la copia marca esa corrida como `anulada`, con el motivo y la hora;
+- la fila de `runs.jsonl` y los eventos del piloto siguen en la copia.
+
+**Después, en el real,** con un respaldo antes:
+```
+cp ~/.local/share/root/colab-corre.json ~/.cache/root-wt/colab-pruebas/respaldo-colab-corre-antes-de-anular.json
+env -u ROOT_HOME $HOME/.cache/root-wt/colab-pruebas/v178/r00t colab importar --corre --anular s2-t1 --pasada 1 --motivo "Piloto de la vuelta 110: el paquete no traía los tarea.toml de las otras tareas. Funciona y Estructura no calibraron como en la laptop. Se repite con el paquete de la Tarea 178."
+```
+Antes de cada comando, el orquestador revisa el SHA de `v178/r00t`, como en el paso 2 de la sección 3.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | P135, con la investigación de modelos de decisión | La investigación del orquestador | — | — | — | **Sí** |
+| 2 | El gasto de S2 del real con la API del piloto: cerca de 0,096 USD | Nada | Laptop, orquestador | 0 USD | Minutos | No |
+| 3 | Los cambios de `paso0-d3.sh`, y apartar el paquete viejo | Nada | Laptop, orquestador | 0 USD | Cerca de 15 minutos | No |
+| 4 | La anulación del piloto, en la copia y en el real | Nada | Laptop, orquestador | 0 USD | Minutos | No |
+| 5 | `paso0-d3.sh 0`, con la línea de paridad y los dos conteos | El paso 3 | Laptop, el usuario | 0 USD | Cerca de 10 minutos | **Sí: lo corre el usuario** |
+| 6 | El piloto repetido: s2-t1, con la excepción de P130 a | Los pasos 4 y 5 | Colab | Cerca de 1,2 USD de lista, 0,1 USD de API y 0,1 unidades | Cerca de 1 hora | No |
+| 7 | Revisar el piloto: Funciona y Estructura calibradas, los dos avisos, y la decisión con su motivo | El paso 6 | Laptop, orquestador | 0 USD | Minutos | No |
+| 8 | La PR de la 178, con el resultado del piloto | El paso 7 | — | — | — | **Sí: la orden de mezcla** |
+| 9 | Con P135 b: la tarea de la regla de decisión, y un congelamiento nuevo | Los pasos 1 y 7 | Colab y laptop | Cerca de 1 USD de lista | Medio día | **Sí: la orden de mezcla** |
+| 10 | Los 3 paquetes de las tandas | El paso 7, o el 9 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: la segunda corrida de P132 a** |
+| 11 | Las sesiones 1 a 3 de D3 | El paso 10 | Colab | De 21 a 36 USD de lista, de 2 a 4,5 USD de API, y de 1,5 a 3 unidades | De 12 a 14 horas, en 1,5 a 2 días | No |
+| 12 | Las tareas cortadas, en un paquete extra | El paso 11 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 13 | El análisis de D3, sin las corridas anuladas, y con la decisión contrafáctica si P135 c | Los pasos 11 y 12 | Planner | Cupo | Una vuelta | No |
+| 14 | Si el análisis lo pide: una segunda pasada | El paso 13 | Colab | Lo mismo que los pasos 6 a 12 | De 1,5 a 2 días | **Sí** |
+| 15 | P98 c: abrir el final | El paso 13, o el 14 | Laptop | Según la regla del final | Según el final | No |
+| 16 | La validez sobre el final sellado | El paso 15 | Colab | Según el final | Según el final | No |
+| 17 | El informe de cierre del hito 1 | El paso 16 | Planner | Cupo | Una vuelta | No |
+| 18 | El borrado de memora y brasa, si el dataset calibra | El paso 16 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Los pasos 2, 3 y 4 corren en paralelo.** El paso 8 no frena las tandas: Z sigue siendo el binario que mide.
+**Después del hito 1,** la lista de arreglos chicos suma uno: `--anular` sin `--corre`.
+**El saldo de S2:** cerca de 12,43 USD, cuando el paso 2 sume la API del piloto.
+**Preguntas al usuario:** ninguna nueva. P135 sigue abierta.
