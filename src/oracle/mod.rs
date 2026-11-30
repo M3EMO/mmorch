@@ -1108,6 +1108,7 @@ fn evaluar_con(
         Ok(archivos) => perfiles::rust::modulos_presentes(&archivos),
         Err(_) => BTreeSet::new(),
     };
+    informe::sumar_avisos_de_abstencion(&mut veredicto, deps.rubricas);
     let informe = informe::informar_con(
         &veredicto,
         tarea,
@@ -2292,6 +2293,7 @@ fn veredicto_de_corte(
     rubricas: &[Rubrica],
 ) -> Result<Veredicto, ErrorOraculo> {
     v.no_compila = corte.no_compila();
+    informe::sumar_avisos_de_abstencion(&mut v, rubricas);
     let informe = informe::informar_con(&v, tarea, reglas, rubricas, &BTreeSet::new(), None)?;
     v.estado = informe::estado_de(Some(&informe));
     v.informe = Some(informe);
