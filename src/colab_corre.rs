@@ -25,7 +25,7 @@ use crate::observe::ruta_eventos_en;
 use crate::oracle::ErrorOraculo;
 use crate::oracle::calibra::{Calibraciones, tiene_items_de_juez};
 use crate::oracle::pendientes::nombre_de_tarea_valido;
-use crate::tipos::{Estado, Evento, Fila, TODAS_LAS_DIMENSIONES, TipoEvento};
+use crate::tipos::{Estado, Evento, Fila, TODAS_LAS_DIMENSIONES, TipoEvento, Via};
 use crate::track::agregar_en;
 use serde_json::Value;
 
@@ -795,8 +795,8 @@ pub struct ResumenImportarCorre {
     /// Pasan y total del oculto.
     pub oculto: Option<(u32, u32)>,
     pub minutos: Option<f64>,
-    /// Gasto de API de la vuelta. Una cortada nunca usa `usd_api` de la fila: suma sus eventos
-    /// de gasto (llamadas y reservas), con fila o sin ella. Una completa usa `usd_api` de su fila.
+    /// Gasto de API de la vuelta: suma de `cost_usd` de sus llamadas con `via == Api`, en
+    /// completa y cortada. No suma reservas y no usa `usd_api` de la fila.
     pub gasto_usd: f64,
 }
 
@@ -989,16 +989,11 @@ fn importar_corre_desde(
     } else {
         ClaseCorrida::Cortada
     };
-    // Una cortada nunca usa `usd_api` de la fila: su gasto son los eventos de gasto de la vuelta.
-    // Una completa usa `usd_api` de su fila.
-    let gasto_de_eventos = eventos
+    // Gasto impreso: llamadas de API de los eventos de la vuelta, sin reservas ni `usd_api`.
+    let gasto_usd = eventos
         .iter()
-        .filter(|ev| es_gasto(ev.tipo))
+        .filter(|ev| ev.tipo == TipoEvento::Llamada && ev.via == Some(Via::Api))
         .fold(0.0, |total, ev| total + ev.cost_usd);
-    let gasto_usd = match (clase, &fila) {
-        (ClaseCorrida::Completa, Some(f)) => f.resumen.usd_api,
-        _ => gasto_de_eventos,
-    };
     let mut resumen = ResumenImportarCorre {
         tarea: meta.tarea.clone(),
         pasada: manifiesto.pasada,
@@ -2142,6 +2137,17 @@ mod tests {
         }
     }
 
+    /// Reserva de `costo` USD, en la corrida `corrida`, `desfase` segundos después del corte.
+    fn reserva(corrida: &str, desfase: f64, costo: f64) -> Evento {
+        Evento {
+            ts: ts_de_prueba() + desfase,
+            corrida: corrida.into(),
+            tipo: crate::tipos::TipoEvento::Reserva,
+            cost_usd: costo,
+            ..Evento::default()
+        }
+    }
+
     /// Evento que no es gasto.
     fn sesion(corrida: &str, desfase: f64) -> Evento {
         Evento {
@@ -2499,6 +2505,100 @@ mod tests {
             "{despues:?}"
         );
         assert!((despues.total_usd - antes.total_usd - 0.095).abs() < 1e-9);
+    }
+
+    #[test]
+    fn importar_corre_completa_imprime_el_gasto_de_las_llamadas_de_api_no_usd_api() {
+        let i = Importa::nuevo();
+        // La fila dice usd_api 0: el gasto impreso son las llamadas de API de la vuelta.
+        let completa = i.vuelta(
+            "f.tar.gz",
+            "tarea-a",
+            None,
+            &[fila_con_usd_api(
+                "f1",
+                "tarea-a",
+                crate::tipos::Estado::Verde,
+                0.0,
+            )],
+            &[gasto("f1", 10.0, 0.0802)],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&completa)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Completa);
+        assert!((r.gasto_usd - 0.0802).abs() < 1e-9, "{}", r.gasto_usd);
+    }
+
+    #[test]
+    fn importar_corre_cortada_con_reserva_y_su_llamada_imprime_solo_la_llamada() {
+        let i = Importa::nuevo();
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[],
+            &[reserva("c1", 9.0, 0.22), gasto("c1", 10.0, 0.094)],
+            &[],
+        );
+        let r = i.importa(&i.pedido_de(&cortada)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert!((r.gasto_usd - 0.094).abs() < 1e-9, "{}", r.gasto_usd);
+    }
+
+    #[test]
+    fn importar_corre_el_gasto_impreso_no_cambia_lo_que_entra_al_real() {
+        let i = Importa::nuevo();
+        // Completa en tarea-a: entran sus tres eventos, la sesión incluida.
+        let completa = i.vuelta(
+            "f.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f1", "tarea-a", crate::tipos::Estado::Verde)],
+            &[
+                reserva("f1", 9.0, 0.03),
+                gasto("f1", 10.0, 0.25),
+                sesion("f1", 11.0),
+            ],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r1 = i.importa(&i.pedido_de(&completa)).expect("la completa");
+        assert!(r1.entro, "{r1:?}");
+        assert_eq!(r1.clase, ClaseCorrida::Completa);
+        let cuenta = |home: &Path, tipo: crate::tipos::TipoEvento| {
+            eventos_de(home).iter().filter(|e| e.tipo == tipo).count()
+        };
+        let total = |home: &Path| eventos_de(home).len();
+        use crate::tipos::TipoEvento::{Llamada, Reserva, Sesion};
+        assert_eq!(total(i.home()), 3, "la completa entra con sus tres eventos");
+        assert_eq!(cuenta(i.home(), Llamada), 1);
+        assert_eq!(cuenta(i.home(), Reserva), 1);
+        assert_eq!(cuenta(i.home(), Sesion), 1);
+        // Cortada en tarea-b: entran solo su llamada y su reserva, sin la sesión.
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-b",
+            Some("plazo"),
+            &[],
+            &[
+                gasto("c1", 10.0, 0.094),
+                reserva("c1", 9.0, 0.22),
+                sesion("c1", 11.0),
+            ],
+            &[],
+        );
+        let r2 = i.importa(&i.pedido_de(&cortada)).expect("la cortada");
+        assert!(r2.entro, "{r2:?}");
+        assert_eq!(r2.clase, ClaseCorrida::Cortada);
+        assert_eq!(total(i.home()), 5, "la cortada suma dos: llamada y reserva");
+        assert_eq!(cuenta(i.home(), Llamada), 2);
+        assert_eq!(cuenta(i.home(), Reserva), 2);
+        assert_eq!(
+            cuenta(i.home(), Sesion),
+            1,
+            "la sesión de la cortada no entra"
+        );
     }
 
     #[test]
