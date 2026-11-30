@@ -26,7 +26,7 @@ use crate::oracle::ErrorOraculo;
 use crate::oracle::calibra::{Calibraciones, tiene_items_de_juez};
 use crate::oracle::pendientes::nombre_de_tarea_valido;
 use crate::tipos::{Estado, Evento, Fila, TODAS_LAS_DIMENSIONES, TipoEvento};
-use crate::track::{agregar_en, es_sin_veredicto};
+use crate::track::agregar_en;
 use serde_json::Value;
 
 /// Imagen con `claude` y `rustc` que lee el paquete.
@@ -767,8 +767,10 @@ pub struct PedidoImportarCorre {
     pub raiz_root: Option<PathBuf>,
 }
 
-/// Clase de una corrida de la vuelta. `Completa` tiene fila y entra a `runs.jsonl`.
-/// `Cortada` no tiene fila: solo suma su gasto.
+/// Clase de una corrida de la vuelta. `Completa` tiene fila, sin plazo vencido y sin cupo agotado,
+/// y entra a `runs.jsonl`. Su veredicto puede ser `Verde`, `Rojo` o `SinVeredicto`: `SinVeredicto`
+/// es una respuesta de Root (una abstención que hay que medir), no un corte.
+/// `Cortada` no trae fila, venció el plazo o tuvo cupo agotado: solo suma su gasto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClaseCorrida {
@@ -978,9 +980,8 @@ fn importar_corre_desde(
     let fila = de_la_tarea.first().map(|f| (*f).clone());
     let eventos: Vec<Evento> = lineas_de_vuelta(&vuelta_dir.join(VUELTA_EVENTOS))?;
 
-    let completa = fila.as_ref().is_some_and(|f| !es_sin_veredicto(f))
-        && meta.cortada.is_none()
-        && !cupo_agotado(&eventos);
+    // Completa: trae fila, sin plazo vencido y sin cupo agotado. El veredicto no cuenta.
+    let completa = fila.is_some() && meta.cortada.is_none() && !cupo_agotado(&eventos);
     let clase = if completa {
         ClaseCorrida::Completa
     } else {
@@ -2582,6 +2583,65 @@ mod tests {
         assert!(r.entro, "{r:?}");
         assert_eq!(r.clase, ClaseCorrida::Cortada);
         assert_eq!(r.veredicto.as_deref(), Some("verde"));
+        assert!(ids_de_runs(i.home()).is_empty());
+        assert!(!i.home().join("transcripts").exists());
+    }
+
+    /// `SinVeredicto` es una respuesta de Root: la vuelta con fila, sin plazo ni cupo agotado, es completa.
+    #[test]
+    fn importar_corre_sin_veredicto_con_fila_entra_como_completa() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "sv.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f1", "tarea-a", crate::tipos::Estado::SinVeredicto)],
+            &[gasto("c1", 10.0, 0.5)],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Completa);
+        assert_eq!(r.veredicto.as_deref(), Some("sin_veredicto"));
+        assert_eq!(ids_de_runs(i.home()), vec!["f1".to_string()]);
+        assert!(i.home().join("transcripts/f1/1-construye.jsonl").is_file());
+    }
+
+    /// Sin fila, la vuelta es cortada aunque no tenga plazo ni cupo agotado.
+    #[test]
+    fn importar_corre_sin_fila_entra_como_cortada() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "sf.tar.gz",
+            "tarea-a",
+            None,
+            &[],
+            &[gasto("c1", 10.0, 0.5)],
+            &[],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert_eq!(r.veredicto, None);
+        assert!(ids_de_runs(i.home()).is_empty());
+        assert!(!i.home().join("transcripts").exists());
+    }
+
+    /// Plazo vencido: cortada aunque la fila sea verde.
+    #[test]
+    fn importar_corre_plazo_vencido_con_fila_verde_entra_como_cortada() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "pv.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[fila("f1", "tarea-a", crate::tipos::Estado::Verde)],
+            &[gasto("c1", 10.0, 0.5)],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
         assert!(ids_de_runs(i.home()).is_empty());
         assert!(!i.home().join("transcripts").exists());
     }
