@@ -18254,3 +18254,126 @@ Escribí `docs/builds/brief-local-179.md`. **Parte de `laptop/cadena-178`,** par
 
 **El saldo de S2:** cerca de 12,43 USD, con la API del piloto anotada a mano.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-11-30 (113): la 179, el gasto que imprime la importación, y los pasos de Z2
+
+**Estado.**
+- **La vuelta 112 está en 1c9cec70.**
+- **El piloto repetido `serie-d3-0b` corrió con Z** y el paquete de la 178. Costó 1,0696 USD de cupo, con 33 turnos en 7,6 minutos. Entró como completa en el real.
+  - El veredicto salió verde, con decisión `listo` y global 0,818. El contrato dio 44 de 44, y el oculto 7 de 7.
+  - Funciona y Estructura salieron calibradas. `sin_calibrar` trae solo Arquitectura, que esta vez dio veredicto, 0,93, sin abstención.
+  - Los dos avisos están en la fila. La clave, el token y `sk-` dieron 0.
+- **Un hallazgo del gasto en las completas:** la fila trae `resumen.usd_api` en 0, pero sus eventos traen llamadas de API por 0,0802 USD.
+- **El builder 179** falló una vez al subir el bundle, con un 500. **El 179b terminó** con 0,7948 USD, en `laptop/tarea-179` (6f2c5827), con 5 commits.
+- **La suite con podman de `laptop/cadena-179`** dio 4325/0/5. El binario es `colab-pruebas/v179/r00t` (4f2344f3…).
+- **El estado con v179** calibra las mismas seis dimensiones que Z. Su código de salida es 0. El de Z era 3, por la regla vieja.
+
+**El primer piloto de Z2 ya pasó, en los hechos.** El piloto repetido probó la 178 en Colab: la paridad, la importación, Funciona y Estructura calibradas, y una decisión `listo`. La regla de la 179 no se probó ahí, porque Arquitectura no se abstuvo.
+
+## 1. Las preguntas de la 179
+
+Leí `docs/builds/informe-local-179.md` en `laptop/cadena-179`. El builder revisó el orden que pedía el brief: `calibrada` ya está puesta cuando corre `decidir`.
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | La dimensión abstenida va en una frase aparte del resumen, y no en "Sin medir" | **Queda.** "Sin medir" nombra lo que frena. Mezclarlas confundiría al lector |
+| 2 | El aviso entra también en `veredicto_de_corte` | **Queda.** Es la misma función, y es idempotente |
+| 3 | El gasto de una completa sigue en `resumen.usd_api` | **No queda: lo arregla la 179c.** Ver la sección 2 |
+| 4 | Con rúbricas vacías, Seguridad sin calibrar contaría como abstenida | **Queda.** En producción, Root pasa las rúbricas embebidas. Solo algunos tests pasan rúbricas vacías |
+
+**Un dato del informe:** un subagente dejó un log en `/tmp`, y el builder lo borró con `rm`. No es un archivo de Root, así que no pasa por `src/borrado.rs`. Pero la regla de los temporales dice que ningún subagente deja carpetas fuera de su worktree. Es un desvío chico, sin daño.
+
+## 2. El gasto de API de las completas
+
+Leí la importación de `laptop/cadena-179` y `gasto_api_desde`, en `src/observe/uso.rs`.
+
+**El gasto de S2 está bien.**
+- Una completa importa todos sus eventos al real, con `origen` igual a `colab`.
+- El gasto de S2 suma las llamadas con `via` igual a `api`, y las reservas solo mientras están abiertas.
+- Así, los 0,0802 USD del piloto repetido ya entraron al gasto de S2.
+
+**Lo que está mal es el número que imprime la importación:**
+- **En una completa,** imprime `resumen.usd_api`, que cuenta solo la API del builder. El builder va por cupo, así que da 0. Falta el juez y el informe.
+- **En una cortada,** desde la 179, suma las llamadas y también las reservas. Una reserva es el peor caso que Root aparta antes de llamar. Sumarla con su llamada cuenta dos veces. En el primer piloto, imprimiría cerca de 0,32 USD en lugar de 0,095.
+
+**No cambia lo que mide Root, ni el saldo.** Pero el orquestador anota ese número en `registro.md`, y el análisis de D3 lo usa para el costo por corrida. Conviene arreglarlo antes de las tandas.
+
+**Entra como un brief corto del orquestador, la 179c.** Cumple las cuatro condiciones de la vuelta 106:
+1. es un defecto visto al verificar la 179;
+2. toca solo `src/colab_corre.rs`, que está en la tabla de la 179;
+3. no cambia ninguna conducta pedida: alinea el número impreso con la regla del gasto de S2, que ya existe;
+4. lo reviso en esta vuelta, antes de la PR.
+
+**Lo que pide la 179c, para que el orquestador lo copie:**
+1. **El gasto que imprime la importación** es la suma de los eventos de la vuelta con tipo `llamada` y `via` igual a `api`. Vale igual para una completa y para una cortada. No suma las reservas, y no usa `resumen.usd_api`.
+2. **Lo que entra al real no cambia:** la completa entra con todos sus eventos, y la cortada con sus llamadas y sus reservas.
+3. **Tests en rojo primero:**
+   - una completa con `resumen.usd_api` en 0, y llamadas de API por 0,0802 USD, imprime 0,0802. Hoy imprime 0;
+   - una cortada con una reserva de 0,22 USD y su llamada de 0,094 USD imprime 0,094. Hoy imprime 0,314;
+   - guarda: lo que entra al real es lo mismo que hoy.
+4. **Base:** `laptop/cadena-179`. **Rama:** `laptop/tarea-179c`. **Archivos:** `src/colab_corre.rs` y el informe.
+
+**Costo:** cerca de 0,3 USD de lista y 20 minutos.
+
+**`resumen.usd_api` queda como está.** Es el resumen de la corrida de `corre`, y cuenta la API del builder. El costo del oráculo vive en los eventos. Lo nombro como límite en la PR.
+
+## 3. La PR de la 178 y la 179
+
+**Todavía no se abre: espera a la 179c.** Así, Z2 trae el número de gasto bien desde la primera tanda, sin otra mezcla.
+
+**El borrador ya está** en `orquestador/pr-178-179.md`, con el título en `pr-178-179.titulo`. Tiene tres PENDIENTE: el commit de la 179c, la punta de la cadena, y su suite. Revisé el diff de `laptop/cadena-179` contra c1fe606: sale vacío en `rubricas/`, `imagenes/`, `tools/colab/`, `src/corre/`, `src/oracle/calibra.rs`, `src/oracle/calibra/` y `src/oracle/juez.rs`. La 179 toca `src/oracle/informe.rs` y 2 líneas de `src/oracle/mod.rs`.
+
+## 4. Los pasos de Z2, después de la mezcla
+
+**Antes de la mezcla:** la 179c, su suite con podman en `laptop/cadena-179c`, y el borrador completo.
+
+**Después de la orden del usuario,** el orquestador sigue estos pasos en orden:
+
+1. **El árbol.** `git rev-parse <Z2>^{tree}` es igual a `git rev-parse laptop/cadena-179c^{tree}`. Si no, frena y va al planner.
+2. **El diff.** `git diff c1fe606 <Z2>` sale vacío en las carpetas de la sección 3.
+3. **El binario.** El release de `laptop/cadena-179c` se copia a `colab-pruebas/congelado-<Z2>/r00t`. Su SHA va a `registro.md`.
+4. **El worktree.** `~/.cache/root-wt/reparto/wt` pasa a Z2, sin cambios.
+5. **El estado.** Con el binario de Z2, sobre una copia del real: las seis dimensiones calibradas, como Z, y la imagen 3c6ea283….
+6. **`d3/z.env`.** El viejo pasa a `d3/z.env.c1fe606`. El nuevo dice:
+   ```
+   Z=<el hash entero de Z2>
+   ZR=/home/mpera/.cache/root-wt/colab-pruebas/congelado-<Z2>/r00t
+   ZSHA=<el SHA-256 entero del binario de Z2>
+   ```
+7. **`paso0-d3.sh`.** `ARMA` pasa a ser `"$ZR"`, y `SHA_ARMA` pasa a ser `"$ZSHA"`. Así, Z2 arma y mide. El resto queda: la línea de paridad, los dos conteos y los chequeos de secretos. El respaldo queda como `paso0-d3.sh.178`.
+8. **`d3-colab.sh`.** El binario que importa pasa de `v178/r00t` a `"$ZR"`, leído de `d3/z.env`. El respaldo queda como `d3-colab.sh.178`.
+9. **Las listas.** `tareas-1.txt` suma `s2-t1` en la primera línea. Así, la sesión 1 empieza con el piloto de Z2. `tareas-0.txt` ya no se usa.
+10. **La anulación del piloto repetido,** que entró como completa. Primero en la copia, después en el real, con un respaldo de `colab-corre.json` antes:
+    ```
+    ROOT_HOME=$HOME/.cache/root-wt/d3/home-d3 "$ZR" colab importar --corre --anular s2-t1 --pasada 1 --motivo "La regla de decisión cambió por P135 b. Z2 reemplaza a Z. El piloto se repite como primera tarea de la sesión 1."
+    env -u ROOT_HOME "$ZR" colab importar --corre --anular s2-t1 --pasada 1 --motivo "La regla de decisión cambió por P135 b. Z2 reemplaza a Z. El piloto se repite como primera tarea de la sesión 1."
+    ```
+    El orquestador revisa la salida y la marca `anulada` en cada registro.
+11. **`registro.md`:** Z2, el SHA, el estado, los dos respaldos y la anulación.
+
+**Después,** el usuario corre `paso0-d3.sh 1 2 3`, la segunda corrida de P132 a.
+
+**En la sesión 1,** el orquestador mira la primera vuelta, la de s2-t1, antes de dejar seguir la sesión. Si falla por la infraestructura, corta la sesión y va al planner.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La 179c, con el brief corto del orquestador | Nada | Colab, builder | Cerca de 0,3 USD de lista | Cerca de 20 minutos | No |
+| 2 | La suite con podman de `laptop/cadena-179c`, y el release | El paso 1 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 3 | Completar el borrador de la PR | El paso 2 | Laptop, orquestador | 0 USD | Minutos | No |
+| 4 | La PR con la 178, la 179 y la 179c | El paso 3 | — | — | — | **Sí: la orden de mezcla** |
+| 5 | Los pasos de Z2 de la sección 4, con la anulación del piloto | El paso 4 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 6 | Los 3 paquetes de las tandas, con s2-t1 primero | El paso 5 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: la segunda corrida de P132 a** |
+| 7 | Las sesiones 1 a 3 de D3, con Z2 | El paso 6 | Colab | De 22 a 37 USD de lista, de 2 a 4,6 USD de API, y de 1,5 a 3 unidades | De 12 a 14 horas, en 1,5 a 2 días | No |
+| 8 | Las tareas cortadas, en un paquete extra | El paso 7 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 9 | El análisis de D3, con la medición de c de la vuelta 112 | Los pasos 7 y 8 | Planner | Cupo | Una vuelta | No |
+| 10 | Si la abstención predice defectos, o hay un `Listo` falso con A: una pregunta al usuario | El paso 9 | — | — | — | **Sí** |
+| 11 | Si el análisis lo pide: una segunda pasada | El paso 9 | Colab | Lo mismo que los pasos 6 a 8 | De 1,5 a 2 días | **Sí** |
+| 12 | P98 c: abrir el final | El paso 9, o el 11 | Laptop | Según la regla del final | Según el final | No |
+| 13 | La validez sobre el final sellado | El paso 12 | Colab | Según el final | Según el final | No |
+| 14 | El informe de cierre del hito 1 | El paso 13 | Planner | Cupo | Una vuelta | No |
+| 15 | El borrado de memora y brasa, si el dataset calibra | El paso 13 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**El saldo de S2:** cerca de 12,35 USD: 12,43 menos los 0,08 del piloto repetido, que ya entraron.
+**Preguntas al usuario:** ninguna nueva.
