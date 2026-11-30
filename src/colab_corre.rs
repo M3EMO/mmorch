@@ -20,11 +20,13 @@ use crate::colab_calibra::{
 use crate::config::root_home;
 use crate::corre::ErrorCorre;
 use crate::corre::config::{ConfigCorrida, ruta_de};
+use crate::goal::calcular_hash;
 use crate::observe::ruta_eventos_en;
 use crate::oracle::ErrorOraculo;
+use crate::oracle::calibra::{Calibraciones, tiene_items_de_juez};
 use crate::oracle::pendientes::nombre_de_tarea_valido;
-use crate::tipos::{Estado, Evento, Fila, TipoEvento};
-use crate::track::{agregar_en, es_sin_veredicto};
+use crate::tipos::{Estado, Evento, Fila, TODAS_LAS_DIMENSIONES, TipoEvento, Via};
+use crate::track::agregar_en;
 use serde_json::Value;
 
 /// Imagen con `claude` y `rustc` que lee el paquete.
@@ -124,7 +126,9 @@ pub struct ManifiestoCorre {
 }
 
 /// Punto de entrada de `colab empaquetar --corre`. Usa ROOT_HOME, git de la raíz y el builder real.
-pub fn empaquetar_corre_cli(pedido: PedidoEmpaquetarCorre) -> Result<Resumen, ErrorOraculo> {
+pub fn empaquetar_corre_cli(
+    pedido: PedidoEmpaquetarCorre,
+) -> Result<(Resumen, ParidadCorre), ErrorOraculo> {
     let raiz_root = match &pedido.raiz_root {
         Some(raiz) => raiz.clone(),
         None => std::env::current_dir()
@@ -134,7 +138,7 @@ pub fn empaquetar_corre_cli(pedido: PedidoEmpaquetarCorre) -> Result<Resumen, Er
     let oraculo = PodmanReal {
         binario: binario_podman(),
     };
-    empaquetar_corre(
+    empaquetar_corre_con_paridad(
         &root_home(),
         &raiz_root,
         &commit,
@@ -144,7 +148,9 @@ pub fn empaquetar_corre_cli(pedido: PedidoEmpaquetarCorre) -> Result<Resumen, Er
     )
 }
 
-/// Arma el paquete de `corre` con los datos dados. Los tests llaman a esta función.
+/// Arma el paquete de `corre` con los datos dados y descarta la paridad. Solo lo usan los tests: el CLI
+/// va por `empaquetar_corre_con_paridad`.
+#[cfg(test)]
 pub fn empaquetar_corre(
     home: &Path,
     raiz_root: &Path,
@@ -153,6 +159,20 @@ pub fn empaquetar_corre(
     imagen: &dyn ImagenBuilder,
     oraculo: &dyn Imagen,
 ) -> Result<Resumen, ErrorOraculo> {
+    empaquetar_corre_con_paridad(home, raiz_root, commit, pedido, imagen, oraculo)
+        .map(|(resumen, _)| resumen)
+}
+
+/// Igual que `empaquetar_corre`, y además devuelve la paridad de la calibración con la laptop. Si la
+/// calibración del paquete no es la de la laptop, da `Uso` y no escribe el tar.
+pub fn empaquetar_corre_con_paridad(
+    home: &Path,
+    raiz_root: &Path,
+    commit: &str,
+    pedido: &PedidoEmpaquetarCorre,
+    imagen: &dyn ImagenBuilder,
+    oraculo: &dyn Imagen,
+) -> Result<(Resumen, ParidadCorre), ErrorOraculo> {
     if !es_sha256_hex(&pedido.rustup_sha256) {
         return Err(ErrorOraculo::Uso(
             "--rustup-sha256 debe tener 64 caracteres hexadecimales".into(),
@@ -217,9 +237,104 @@ pub fn empaquetar_corre(
         oraculo,
     );
     let limpieza = borrado::borrar_dir_dentro(&tmp, &staging);
-    let resumen = resultado?;
+    let (resumen, paridad) = resultado?;
     limpieza.map_err(|e| ErrorOraculo::Infra(format!("borrar la carpeta de trabajo: {e}")))?;
-    Ok(resumen)
+    Ok((resumen, paridad))
+}
+
+/// Paridad de la calibración del paquete con la de la laptop: cuántas tareas y dimensiones se compararon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParidadCorre {
+    pub tareas: usize,
+    pub dimensiones: usize,
+}
+
+/// Compara, por tarea pedida y por dimensión, la calibración de `home_laptop` con la de `home_paquete`.
+/// Cada `version_en` se calcula en su home, con el hash del `tarea.toml` de la tarea en ese home (`""` si no
+/// lo tiene). Si algo difiere, da `Uso` con la tarea, la dimensión y los valores que no coinciden.
+pub fn comparar_calibracion(
+    home_laptop: &Path,
+    home_paquete: &Path,
+    tareas: &[String],
+) -> Result<ParidadCorre, ErrorOraculo> {
+    let cal_laptop = Calibraciones::cargar(home_laptop)?;
+    let cal_paquete = Calibraciones::cargar(home_paquete)?;
+    for tarea in tareas {
+        let hash_laptop = hash_de_tarea_en(home_laptop, tarea)?;
+        let hash_paquete = hash_de_tarea_en(home_paquete, tarea)?;
+        for dimension in TODAS_LAS_DIMENSIONES {
+            let laptop = cal_laptop.version_en(home_laptop, tarea, &hash_laptop, dimension);
+            let paquete = cal_paquete.version_en(home_paquete, tarea, &hash_paquete, dimension);
+            if laptop == paquete {
+                continue;
+            }
+            let juez = tiene_items_de_juez(dimension);
+            let mut difiere = Vec::new();
+            if laptop.tareas != paquete.tareas {
+                difiere.push(format!(
+                    "tareas: laptop={:?} paquete={:?}",
+                    laptop.tareas, paquete.tareas
+                ));
+            }
+            for (nombre, valor_laptop, valor_paquete) in [
+                ("defectos", laptop.defectos, paquete.defectos),
+                ("detectados", laptop.detectados, paquete.detectados),
+                (
+                    "limpios_con_veredicto",
+                    laptop.limpios_con_veredicto,
+                    paquete.limpios_con_veredicto,
+                ),
+                ("limpios_bien", laptop.limpios_bien, paquete.limpios_bien),
+                ("limpios", laptop.limpios, paquete.limpios),
+                (
+                    "limpios_sin_veredicto",
+                    laptop.limpios_sin_veredicto,
+                    paquete.limpios_sin_veredicto,
+                ),
+                (
+                    "defectos_sin_veredicto",
+                    laptop.defectos_sin_veredicto,
+                    paquete.defectos_sin_veredicto,
+                ),
+            ] {
+                if valor_laptop != valor_paquete {
+                    difiere.push(format!(
+                        "{nombre}: laptop={valor_laptop} paquete={valor_paquete}"
+                    ));
+                }
+            }
+            let (calibrada_laptop, calibrada_paquete) =
+                (laptop.calibrada(juez), paquete.calibrada(juez));
+            if calibrada_laptop != calibrada_paquete {
+                difiere.push(format!(
+                    "calibrada: laptop={calibrada_laptop} paquete={calibrada_paquete}"
+                ));
+            }
+            if difiere.is_empty() {
+                // `Version` difiere en algo que no mostramos: no debe pasar, pero no se calla.
+                difiere.push("la versión no coincide".into());
+            }
+            return Err(ErrorOraculo::Uso(format!(
+                "la calibración de {tarea} en {dimension:?} no es igual a la de la laptop: {}",
+                difiere.join("; ")
+            )));
+        }
+    }
+    Ok(ParidadCorre {
+        tareas: tareas.len(),
+        dimensiones: TODAS_LAS_DIMENSIONES.len(),
+    })
+}
+
+/// Hash del `tarea.toml` de `tarea` en `home`. `""` si el archivo no existe: la calibración de esa tarea
+/// queda sin filas que cuenten. Otro error de lectura es de infraestructura.
+fn hash_de_tarea_en(home: &Path, tarea: &str) -> Result<String, ErrorOraculo> {
+    let ruta = home.join("oraculos").join(tarea).join("tarea.toml");
+    match fs::read(&ruta) {
+        Ok(bytes) => Ok(calcular_hash(&bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(ErrorOraculo::Infra(format!("leer {}: {e}", ruta.display()))),
+    }
 }
 
 /// Datos fijos de un armado. Viajan juntos para no alargar las firmas.
@@ -319,7 +434,7 @@ fn armar(
     a: &Armado,
     imagen: &dyn ImagenBuilder,
     oraculo: &dyn Imagen,
-) -> Result<Resumen, ErrorOraculo> {
+) -> Result<(Resumen, ParidadCorre), ErrorOraculo> {
     let staging = a.staging;
     let claude = imagen.version_claude()?;
     let version_claude = claude
@@ -373,18 +488,15 @@ fn armar(
         copiar_arbol(&calibracion, &raiz_home.join("calibracion"))?;
     }
     copiar_si_existe(&ruta_eventos_en(a.home), &raiz_home.join("eventos.jsonl"))?;
-    for tarea in &a.pedido.tareas {
-        copiar_arbol(
-            &a.home.join("oraculos").join(tarea),
-            &raiz_home.join("oraculos").join(tarea),
-        )?;
-    }
+    copiar_oraculos(a.home, &raiz_home.join("oraculos"), &a.pedido.tareas)?;
     for (origen, relativa) in a.plugins {
         copiar_arbol(origen, &staging.join(relativa))?;
     }
 
     // Antes del manifiesto y del tar: nada con secretos sale del paquete.
     revisar_paquete(staging)?;
+    // Antes del tar: la calibración del paquete tiene que ser la de la laptop.
+    let paridad = comparar_calibracion(a.home, &raiz_home, &a.pedido.tareas)?;
 
     let archivos = archivos_de(staging)?;
     // Cuenta también `manifiesto.json`, que todavía no existe.
@@ -428,12 +540,56 @@ fn armar(
     }
     let tar = fs::read(&salida)
         .map_err(|e| ErrorOraculo::Infra(format!("leer {}: {e}", salida.display())))?;
-    Ok(Resumen {
+    let resumen = Resumen {
         salida,
         archivos: contados,
         trabajos: a.pedido.tareas.len(),
         sha256: sha256_hex(&tar),
-    })
+    };
+    Ok((resumen, paridad))
+}
+
+/// Copia `oraculos/` de la home. Cada carpeta de tarea (en orden alfabético) entra entera si
+/// es pedida; si no, entra solo su `tarea.toml`, y si no lo tiene, no entra nada de ella.
+/// Los archivos sueltos de `oraculos/` se ignoran. Un `tarea.toml` que sea enlace simbólico
+/// falla con `Uso`, igual que en `copiar_arbol`.
+fn copiar_oraculos(home: &Path, destino: &Path, pedidas: &[String]) -> Result<(), ErrorOraculo> {
+    let oraculos = home.join("oraculos");
+    if !oraculos.is_dir() {
+        return Ok(());
+    }
+    let error = |e: io::Error| ErrorOraculo::Infra(format!("leer {}: {e}", oraculos.display()));
+    let mut tareas = Vec::new();
+    for entrada in fs::read_dir(&oraculos).map_err(error)? {
+        let entrada = entrada.map_err(error)?;
+        if entrada.file_type().map_err(error)?.is_dir() {
+            tareas.push(entrada.file_name().to_string_lossy().into_owned());
+        }
+    }
+    tareas.sort();
+    for tarea in &tareas {
+        let origen = oraculos.join(tarea);
+        let destino_tarea = destino.join(tarea);
+        if pedidas.contains(tarea) {
+            copiar_arbol(&origen, &destino_tarea)?;
+            continue;
+        }
+        let toml = origen.join("tarea.toml");
+        let es_enlace = fs::symlink_metadata(&toml).is_ok_and(|m| m.file_type().is_symlink());
+        if es_enlace {
+            return Err(ErrorOraculo::Uso(format!(
+                "{} es un enlace simbólico; no se empaqueta, quítalo",
+                toml.display()
+            )));
+        }
+        if toml.is_file() {
+            fs::create_dir_all(&destino_tarea).map_err(|e| {
+                ErrorOraculo::Infra(format!("crear {}: {e}", destino_tarea.display()))
+            })?;
+            copiar_archivo(&toml, &destino_tarea.join("tarea.toml"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Revisión final del paquete armado. Falla con `Uso` que nombra la ruta, nunca el valor.
@@ -611,8 +767,10 @@ pub struct PedidoImportarCorre {
     pub raiz_root: Option<PathBuf>,
 }
 
-/// Clase de una corrida de la vuelta. `Completa` tiene fila y entra a `runs.jsonl`.
-/// `Cortada` no tiene fila: solo suma su gasto.
+/// Clase de una corrida de la vuelta. `Completa` tiene fila, sin plazo vencido y sin cupo agotado,
+/// y entra a `runs.jsonl`. Su veredicto puede ser `Verde`, `Rojo` o `SinVeredicto`: `SinVeredicto`
+/// es una respuesta de Root (una abstención que hay que medir), no un corte.
+/// `Cortada` no trae fila, venció el plazo o tuvo cupo agotado: solo suma su gasto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClaseCorrida {
@@ -637,6 +795,8 @@ pub struct ResumenImportarCorre {
     /// Pasan y total del oculto.
     pub oculto: Option<(u32, u32)>,
     pub minutos: Option<f64>,
+    /// Gasto de API de la vuelta: suma de `cost_usd` de sus llamadas con `via == Api`, en
+    /// completa y cortada. No suma reservas y no usa `usd_api` de la fila.
     pub gasto_usd: f64,
 }
 
@@ -648,11 +808,81 @@ const MOTIVO_CUPO: &str = "cupo agotado antes del rol";
 const ORIGEN_COLAB: &str = "colab";
 
 /// Una entrada del registro: la vuelta por su SHA, su clase y el id de su fila (`""` sin fila).
+/// `anulacion` solo existe si alguien anuló la corrida con `colab importar --anular`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct EntradaRegistro {
     sha: String,
     clase: ClaseCorrida,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anulacion: Option<Anulacion>,
+}
+
+/// Quién anuló una corrida completa: la hora (epoch s) y el motivo que dio el humano.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Anulacion {
+    pub ts: f64,
+    pub motivo: String,
+}
+
+/// Lo que devuelve `colab importar --corre --anular`. No borra nada: la fila y los eventos siguen.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResumenAnularCorre {
+    pub tarea: String,
+    pub pasada: u32,
+    /// Id de la fila de la corrida anulada.
+    pub id: String,
+    pub motivo: String,
+}
+
+/// Marca como anulada la corrida completa de `tarea` en `pasada`. Sin motivo o sin corrida completa no anulable, es `Uso`.
+pub fn anular_corre(
+    home: &Path,
+    tarea: &str,
+    pasada: u32,
+    motivo: &str,
+) -> Result<ResumenAnularCorre, ErrorOraculo> {
+    let motivo = motivo.trim();
+    if motivo.is_empty() {
+        return Err(ErrorOraculo::Uso("anular exige --motivo con texto".into()));
+    }
+    let mut registro = leer_registro(&home.join(REGISTRO_CORRE))?;
+    let completa = registro
+        .pasadas
+        .get_mut(&pasada.to_string())
+        .and_then(|tareas| tareas.get_mut(tarea))
+        .and_then(|entradas| {
+            entradas
+                .iter_mut()
+                .find(|e| e.clase == ClaseCorrida::Completa && e.anulacion.is_none())
+        });
+    let Some(entrada) = completa else {
+        return Err(ErrorOraculo::Uso(format!(
+            "no hay corrida completa de {tarea} en la pasada {pasada} para anular"
+        )));
+    };
+    let (ts, _) = crate::observe::ahora();
+    entrada.anulacion = Some(Anulacion {
+        ts,
+        motivo: motivo.to_string(),
+    });
+    let resumen = ResumenAnularCorre {
+        tarea: tarea.to_string(),
+        pasada,
+        id: entrada.id.clone(),
+        motivo: motivo.to_string(),
+    };
+    escribir_registro(home, &registro)?;
+    Ok(resumen)
+}
+
+/// Punto de entrada de `colab importar --corre --anular`. Usa el ROOT_HOME real.
+pub fn anular_corre_cli(
+    tarea: &str,
+    pasada: u32,
+    motivo: &str,
+) -> Result<ResumenAnularCorre, ErrorOraculo> {
+    anular_corre(&root_home(), tarea, pasada, motivo)
 }
 
 /// Registro de `colab-corre.json`: `pasada` -> tarea -> entradas.
@@ -752,21 +982,18 @@ fn importar_corre_desde(
     let fila = de_la_tarea.first().map(|f| (*f).clone());
     let eventos: Vec<Evento> = lineas_de_vuelta(&vuelta_dir.join(VUELTA_EVENTOS))?;
 
-    let completa = fila.as_ref().is_some_and(|f| !es_sin_veredicto(f))
-        && meta.cortada.is_none()
-        && !cupo_agotado(&eventos);
+    // Completa: trae fila, sin plazo vencido y sin cupo agotado. El veredicto no cuenta.
+    let completa = fila.is_some() && meta.cortada.is_none() && !cupo_agotado(&eventos);
     let clase = if completa {
         ClaseCorrida::Completa
     } else {
         ClaseCorrida::Cortada
     };
-    let gasto_usd = match &fila {
-        Some(f) => f.resumen.usd_api,
-        None => eventos
-            .iter()
-            .filter(|ev| es_gasto(ev.tipo))
-            .fold(0.0, |total, ev| total + ev.cost_usd),
-    };
+    // Gasto impreso: llamadas de API de los eventos de la vuelta, sin reservas ni `usd_api`.
+    let gasto_usd = eventos
+        .iter()
+        .filter(|ev| ev.tipo == TipoEvento::Llamada && ev.via == Some(Via::Api))
+        .fold(0.0, |total, ev| total + ev.cost_usd);
     let mut resumen = ResumenImportarCorre {
         tarea: meta.tarea.clone(),
         pasada: manifiesto.pasada,
@@ -798,7 +1025,11 @@ fn importar_corre_desde(
         resumen.motivo = Some("ya estaba".into());
         return Ok(resumen);
     }
-    if clase == ClaseCorrida::Completa && previas.iter().any(|e| e.clase == ClaseCorrida::Completa)
+    // Una completa anulada no cuenta: otra vuelta completa de la misma tarea y pasada puede entrar.
+    if clase == ClaseCorrida::Completa
+        && previas
+            .iter()
+            .any(|e| e.clase == ClaseCorrida::Completa && e.anulacion.is_none())
     {
         resumen.motivo = Some("ya hay una corrida completa".into());
         return Ok(resumen);
@@ -840,7 +1071,12 @@ fn importar_corre_desde(
         .or_default()
         .entry(meta.tarea.clone())
         .or_default()
-        .push(EntradaRegistro { sha, clase, id });
+        .push(EntradaRegistro {
+            sha,
+            clase,
+            id,
+            anulacion: None,
+        });
     escribir_registro(home, &registro)?;
     resumen.entro = true;
     Ok(resumen)
@@ -1195,6 +1431,9 @@ fn escribir_registro(home: &Path, registro: &Registro) -> Result<(), ErrorOracul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::goal::calcular_hash;
+    use crate::oracle::calibra::{self as cal, Calibraciones, Fila as FilaCal};
+    use crate::tipos::{Dimension, TODAS_LAS_DIMENSIONES};
     use std::collections::BTreeSet;
     use std::os::unix::fs::symlink;
 
@@ -1450,8 +1689,11 @@ mod tests {
     }
 
     #[test]
-    fn corre_paquete_trae_oraculos_de_las_tareas_pedidas_y_de_ninguna_otra() {
+    fn corre_paquete_trae_oraculos_de_las_pedidas_y_solo_el_tarea_toml_de_las_demas() {
         let e = Escenario::nuevo();
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            e.oraculo(tarea, "tarea.toml", "id = \"x\"\n");
+        }
         let resumen = e
             .empaqueta(&e.pedido(&["tarea-a", "tarea-b"]))
             .expect("empaqueta");
@@ -1469,11 +1711,111 @@ mod tests {
                 .join("root-home/oraculos/tarea-b/docs/SPEC.md")
                 .is_file()
         );
-        assert!(!extraido.path().join("root-home/oraculos/tarea-c").exists());
+        assert!(
+            extraido
+                .path()
+                .join("root-home/oraculos/tarea-c/tarea.toml")
+                .is_file()
+        );
+        assert!(
+            !extraido
+                .path()
+                .join("root-home/oraculos/tarea-c/docs")
+                .exists()
+        );
+        assert!(
+            listar(&resumen.salida)
+                .iter()
+                .filter(|r| r.contains("tarea-c"))
+                .all(|r| r == "root-home/oraculos/tarea-c/tarea.toml")
+        );
+    }
+
+    #[test]
+    fn corre_paquete_trae_tarea_toml_de_todas_las_tareas() {
+        let e = Escenario::nuevo();
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            e.oraculo(tarea, "tarea.toml", "id = \"x\"\n");
+        }
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            assert!(
+                extraido
+                    .path()
+                    .join(format!("root-home/oraculos/{tarea}/tarea.toml"))
+                    .is_file(),
+                "falta el tarea.toml de {tarea}"
+            );
+        }
+        assert!(
+            extraido
+                .path()
+                .join("root-home/oraculos/tarea-a/docs/SPEC.md")
+                .is_file()
+        );
+        assert!(
+            !extraido
+                .path()
+                .join("root-home/oraculos/tarea-b/docs")
+                .exists()
+        );
+        assert!(
+            !extraido
+                .path()
+                .join("root-home/oraculos/tarea-c/docs")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn corre_paquete_no_pedida_no_trae_oculto_ni_bootstrap() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-c", "tarea.toml", "id = \"x\"\n");
+        e.oraculo("tarea-c", "oculto/x.txt", "secreto de oraculo\n");
+        e.oraculo("tarea-c", "bootstrap/y.txt", "bootstrap\n");
+        e.oraculo("tarea-c", "contrato/z.txt", "contrato\n");
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        assert_eq!(
+            archivos_bajo(&extraido.path().join("root-home/oraculos/tarea-c")),
+            vec!["tarea.toml".to_string()]
+        );
+        assert!(
+            listar(&resumen.salida)
+                .iter()
+                .filter(|r| r.contains("tarea-c"))
+                .all(|r| r == "root-home/oraculos/tarea-c/tarea.toml")
+        );
+    }
+
+    #[test]
+    fn corre_paquete_no_pedida_sin_tarea_toml_no_trae_nada() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-c", "oculto/x.txt", "oculto\n");
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
         assert!(
             listar(&resumen.salida)
                 .iter()
                 .all(|r| !r.contains("tarea-c"))
+        );
+        let extraido = extraer(&resumen.salida);
+        assert!(!extraido.path().join("root-home/oraculos/tarea-c").exists());
+    }
+
+    #[test]
+    fn corre_paquete_frena_con_clave_sk_en_el_tarea_toml_de_una_no_pedida() {
+        let e = Escenario::nuevo();
+        e.oraculo(
+            "tarea-c",
+            "tarea.toml",
+            "clave = \"sk-abcdefghijklmnopqrstuvwxyz0123\"\n",
+        );
+        let mensaje = uso(e.empaqueta(&e.pedido(&["tarea-a"])));
+        assert!(mensaje.contains("oraculos/tarea-c/tarea.toml"), "{mensaje}");
+        assert!(
+            !mensaje.contains("sk-abcdefghijklmnopqrstuvwxyz0123"),
+            "{mensaje}"
         );
     }
 
@@ -1759,6 +2101,11 @@ mod tests {
 
     /// Fila de la vuelta, con contrato 3/4, oculto 5/6, 12.5 minutos y 0.25 USD de API.
     fn fila(id: &str, tarea: &str, estado: crate::tipos::Estado) -> Fila {
+        fila_con_usd_api(id, tarea, estado, 0.25)
+    }
+
+    /// Como `fila`, con `usd_api` dado en el resumen de la fila.
+    fn fila_con_usd_api(id: &str, tarea: &str, estado: crate::tipos::Estado, usd_api: f64) -> Fila {
         Fila {
             id: id.into(),
             tarea: tarea.into(),
@@ -1770,7 +2117,7 @@ mod tests {
                 ..crate::tipos::Veredicto::default()
             },
             resumen: crate::tipos::Resumen {
-                usd_api: 0.25,
+                usd_api,
                 minutos: 12.5,
                 ..Default::default()
             },
@@ -1785,6 +2132,17 @@ mod tests {
             corrida: corrida.into(),
             tipo: crate::tipos::TipoEvento::Llamada,
             via: Some(crate::tipos::Via::Api),
+            cost_usd: costo,
+            ..Evento::default()
+        }
+    }
+
+    /// Reserva de `costo` USD, en la corrida `corrida`, `desfase` segundos después del corte.
+    fn reserva(corrida: &str, desfase: f64, costo: f64) -> Evento {
+        Evento {
+            ts: ts_de_prueba() + desfase,
+            corrida: corrida.into(),
+            tipo: crate::tipos::TipoEvento::Reserva,
             cost_usd: costo,
             ..Evento::default()
         }
@@ -2120,6 +2478,130 @@ mod tests {
     }
 
     #[test]
+    fn importar_corre_cortada_con_fila_usa_el_gasto_de_los_eventos_no_usd_api() {
+        let i = Importa::nuevo();
+        let antes = crate::colab_calibra::gasto_s2(i.home()).expect("gasto antes");
+        // La fila trae usd_api 0: el gasto real está en los eventos de la vuelta.
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[fila_con_usd_api(
+                "c1",
+                "tarea-a",
+                crate::tipos::Estado::SinVeredicto,
+                0.0,
+            )],
+            &[gasto("c1", 10.0, 0.094), gasto("c1", 20.0, 0.001)],
+            &[],
+        );
+        let r = i.importa(&i.pedido_de(&cortada)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert!((r.gasto_usd - 0.095).abs() < 1e-9, "{}", r.gasto_usd);
+        let despues = crate::colab_calibra::gasto_s2(i.home()).expect("gasto después");
+        assert!(
+            (despues.desde_corte_usd - antes.desde_corte_usd - 0.095).abs() < 1e-9,
+            "{despues:?}"
+        );
+        assert!((despues.total_usd - antes.total_usd - 0.095).abs() < 1e-9);
+    }
+
+    #[test]
+    fn importar_corre_completa_imprime_el_gasto_de_las_llamadas_de_api_no_usd_api() {
+        let i = Importa::nuevo();
+        // La fila dice usd_api 0: el gasto impreso son las llamadas de API de la vuelta.
+        let completa = i.vuelta(
+            "f.tar.gz",
+            "tarea-a",
+            None,
+            &[fila_con_usd_api(
+                "f1",
+                "tarea-a",
+                crate::tipos::Estado::Verde,
+                0.0,
+            )],
+            &[gasto("f1", 10.0, 0.0802)],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&completa)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Completa);
+        assert!((r.gasto_usd - 0.0802).abs() < 1e-9, "{}", r.gasto_usd);
+    }
+
+    #[test]
+    fn importar_corre_cortada_con_reserva_y_su_llamada_imprime_solo_la_llamada() {
+        let i = Importa::nuevo();
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[],
+            &[reserva("c1", 9.0, 0.22), gasto("c1", 10.0, 0.094)],
+            &[],
+        );
+        let r = i.importa(&i.pedido_de(&cortada)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert!((r.gasto_usd - 0.094).abs() < 1e-9, "{}", r.gasto_usd);
+    }
+
+    #[test]
+    fn importar_corre_el_gasto_impreso_no_cambia_lo_que_entra_al_real() {
+        let i = Importa::nuevo();
+        // Completa en tarea-a: entran sus tres eventos, la sesión incluida.
+        let completa = i.vuelta(
+            "f.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f1", "tarea-a", crate::tipos::Estado::Verde)],
+            &[
+                reserva("f1", 9.0, 0.03),
+                gasto("f1", 10.0, 0.25),
+                sesion("f1", 11.0),
+            ],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r1 = i.importa(&i.pedido_de(&completa)).expect("la completa");
+        assert!(r1.entro, "{r1:?}");
+        assert_eq!(r1.clase, ClaseCorrida::Completa);
+        let cuenta = |home: &Path, tipo: crate::tipos::TipoEvento| {
+            eventos_de(home).iter().filter(|e| e.tipo == tipo).count()
+        };
+        let total = |home: &Path| eventos_de(home).len();
+        use crate::tipos::TipoEvento::{Llamada, Reserva, Sesion};
+        assert_eq!(total(i.home()), 3, "la completa entra con sus tres eventos");
+        assert_eq!(cuenta(i.home(), Llamada), 1);
+        assert_eq!(cuenta(i.home(), Reserva), 1);
+        assert_eq!(cuenta(i.home(), Sesion), 1);
+        // Cortada en tarea-b: entran solo su llamada y su reserva, sin la sesión.
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-b",
+            Some("plazo"),
+            &[],
+            &[
+                gasto("c1", 10.0, 0.094),
+                reserva("c1", 9.0, 0.22),
+                sesion("c1", 11.0),
+            ],
+            &[],
+        );
+        let r2 = i.importa(&i.pedido_de(&cortada)).expect("la cortada");
+        assert!(r2.entro, "{r2:?}");
+        assert_eq!(r2.clase, ClaseCorrida::Cortada);
+        assert_eq!(total(i.home()), 5, "la cortada suma dos: llamada y reserva");
+        assert_eq!(cuenta(i.home(), Llamada), 2);
+        assert_eq!(cuenta(i.home(), Reserva), 2);
+        assert_eq!(
+            cuenta(i.home(), Sesion),
+            1,
+            "la sesión de la cortada no entra"
+        );
+    }
+
+    #[test]
     fn importar_corre_sha_distinto_no_entra_y_no_escribe_nada() {
         let i = Importa::nuevo();
         let vuelta = i.vuelta(
@@ -2245,6 +2727,65 @@ mod tests {
         assert!(!i.home().join("transcripts").exists());
     }
 
+    /// `SinVeredicto` es una respuesta de Root: la vuelta con fila, sin plazo ni cupo agotado, es completa.
+    #[test]
+    fn importar_corre_sin_veredicto_con_fila_entra_como_completa() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "sv.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f1", "tarea-a", crate::tipos::Estado::SinVeredicto)],
+            &[gasto("c1", 10.0, 0.5)],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Completa);
+        assert_eq!(r.veredicto.as_deref(), Some("sin_veredicto"));
+        assert_eq!(ids_de_runs(i.home()), vec!["f1".to_string()]);
+        assert!(i.home().join("transcripts/f1/1-construye.jsonl").is_file());
+    }
+
+    /// Sin fila, la vuelta es cortada aunque no tenga plazo ni cupo agotado.
+    #[test]
+    fn importar_corre_sin_fila_entra_como_cortada() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "sf.tar.gz",
+            "tarea-a",
+            None,
+            &[],
+            &[gasto("c1", 10.0, 0.5)],
+            &[],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert_eq!(r.veredicto, None);
+        assert!(ids_de_runs(i.home()).is_empty());
+        assert!(!i.home().join("transcripts").exists());
+    }
+
+    /// Plazo vencido: cortada aunque la fila sea verde.
+    #[test]
+    fn importar_corre_plazo_vencido_con_fila_verde_entra_como_cortada() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "pv.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[fila("f1", "tarea-a", crate::tipos::Estado::Verde)],
+            &[gasto("c1", 10.0, 0.5)],
+            &[("f1/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert!(ids_de_runs(i.home()).is_empty());
+        assert!(!i.home().join("transcripts").exists());
+    }
+
     #[test]
     fn importar_corre_vuelta_con_enlace_simbolico_da_uso() {
         let i = Importa::nuevo();
@@ -2264,6 +2805,196 @@ mod tests {
             otro => panic!("se esperaba Uso, llegó {otro:?}"),
         }
         assert!(instantanea(i.home()).is_empty());
+    }
+
+    /// Importa la vuelta completa de `tarea-a` (fila f1, un gasto, un transcript) y devuelve su ruta.
+    fn importa_completa_f1(i: &Importa) -> PathBuf {
+        let vuelta = vuelta_completa(i, "v1.tar.gz", &[gasto("c1", 10.0, 0.5)]);
+        assert!(i.importa(&i.pedido_de(&vuelta)).expect("la completa").entro);
+        vuelta
+    }
+
+    #[test]
+    fn importar_corre_despues_de_anular_entra_otra_completa_de_la_misma_tarea_y_pasada() {
+        let i = Importa::nuevo();
+        importa_completa_f1(&i);
+        anular_corre(i.home(), "tarea-a", 2, "la vuelta usó el tarea.toml viejo").expect("anula");
+        let v2 = i.vuelta(
+            "v2.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f2", "tarea-a", crate::tipos::Estado::Verde)],
+            &[gasto("c2", 20.0, 0.25)],
+            &[("f2/1-construye.jsonl", "{}\n")],
+        );
+        let r = i.importa(&i.pedido_de(&v2)).expect("la nueva completa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.motivo, None);
+        assert_eq!(r.clase, ClaseCorrida::Completa);
+        assert_eq!(
+            ids_de_runs(i.home()),
+            vec!["f1".to_string(), "f2".to_string()]
+        );
+        let entradas = &registro_de(i.home()).pasadas["2"]["tarea-a"];
+        let marcas: Vec<(ClaseCorrida, bool)> = entradas
+            .iter()
+            .map(|e| (e.clase, e.anulacion.is_some()))
+            .collect();
+        assert_eq!(
+            marcas,
+            vec![
+                (ClaseCorrida::Completa, true),
+                (ClaseCorrida::Completa, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn anular_corre_deja_la_entrada_en_el_registro_con_motivo_y_hora() {
+        let i = Importa::nuevo();
+        let vuelta = importa_completa_f1(&i);
+        let filas_antes = ids_de_runs(i.home());
+        let eventos_antes = eventos_de(i.home()).len();
+        let ts_antes = crate::observe::ahora().0;
+        let r = anular_corre(i.home(), "tarea-a", 2, "  tarea.toml viejo  ").expect("anula");
+        let ts_despues = crate::observe::ahora().0;
+        assert_eq!(r.id, "f1");
+        assert_eq!(
+            ids_de_runs(i.home()),
+            filas_antes,
+            "la fila de runs.jsonl sigue"
+        );
+        assert_eq!(
+            eventos_de(i.home()).len(),
+            eventos_antes,
+            "los eventos siguen"
+        );
+        assert!(
+            i.home().join("transcripts/f1/1-construye.jsonl").is_file(),
+            "el transcript sigue"
+        );
+        let entrada = &registro_de(i.home()).pasadas["2"]["tarea-a"][0];
+        assert_eq!(entrada.id, "f1");
+        assert_eq!(entrada.sha, sha_de(&vuelta));
+        assert_eq!(entrada.clase, ClaseCorrida::Completa);
+        let anulacion = entrada
+            .anulacion
+            .as_ref()
+            .expect("la entrada queda anulada");
+        assert_eq!(anulacion.motivo, "tarea.toml viejo");
+        assert!(
+            anulacion.ts >= ts_antes && anulacion.ts <= ts_despues,
+            "{anulacion:?}"
+        );
+    }
+
+    #[test]
+    fn registro_sin_anulacion_se_escribe_como_antes_y_el_viejo_sigue_leyendo() {
+        let viejo = r#"{"pasadas":{"2":{"tarea-a":[{"sha":"abc","clase":"completa","id":"f1"}]}}}"#;
+        let registro: Registro = serde_json::from_str(viejo).expect("el registro viejo se lee");
+        assert_eq!(registro.pasadas["2"]["tarea-a"][0].anulacion, None);
+        let nuevo = serde_json::to_value(&registro).expect("serializa");
+        let esperado: Value = serde_json::from_str(viejo).expect("json");
+        assert_eq!(nuevo, esperado);
+        assert!(
+            !serde_json::to_string(&registro)
+                .expect("texto")
+                .contains("anulacion")
+        );
+    }
+
+    #[test]
+    fn anular_corre_sin_motivo_es_error_de_uso() {
+        let i = Importa::nuevo();
+        importa_completa_f1(&i);
+        let antes = instantanea(i.home());
+        for motivo in ["", "   "] {
+            match anular_corre(i.home(), "tarea-a", 2, motivo) {
+                Err(ErrorOraculo::Uso(_)) => {}
+                otro => panic!("con motivo {motivo:?} se esperaba Uso, llegó {otro:?}"),
+            }
+        }
+        assert_eq!(instantanea(i.home()), antes);
+        // Con el mismo corte y un motivo real, sí anula: el Uso era por el motivo.
+        anular_corre(i.home(), "tarea-a", 2, "motivo real").expect("con motivo sí anula");
+    }
+
+    #[test]
+    fn anular_corre_sin_corrida_completa_es_error_de_uso() {
+        let i = Importa::nuevo();
+        // Sin registro no hay nada que anular.
+        assert!(matches!(
+            anular_corre(i.home(), "tarea-a", 2, "motivo"),
+            Err(ErrorOraculo::Uso(_))
+        ));
+        assert!(instantanea(i.home()).is_empty());
+        // Solo una cortada: tampoco es anulable.
+        let cortada = i.vuelta(
+            "c.tar.gz",
+            "tarea-a",
+            Some("plazo"),
+            &[],
+            &[gasto("c1", 10.0, 0.5)],
+            &[],
+        );
+        i.importa(&i.pedido_de(&cortada)).expect("la cortada entra");
+        let antes = instantanea(i.home());
+        assert!(matches!(
+            anular_corre(i.home(), "tarea-a", 2, "motivo"),
+            Err(ErrorOraculo::Uso(_))
+        ));
+        assert_eq!(instantanea(i.home()), antes);
+        // Una completa ya anulada no se anula otra vez.
+        let completa = i.vuelta(
+            "v.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("f1", "tarea-a", crate::tipos::Estado::Verde)],
+            &[],
+            &[],
+        );
+        i.importa(&i.pedido_de(&completa))
+            .expect("la completa entra");
+        anular_corre(i.home(), "tarea-a", 2, "primera").expect("anula la completa");
+        let antes = instantanea(i.home());
+        assert!(matches!(
+            anular_corre(i.home(), "tarea-a", 2, "segunda"),
+            Err(ErrorOraculo::Uso(_))
+        ));
+        assert_eq!(instantanea(i.home()), antes);
+    }
+
+    #[test]
+    fn anular_corre_dice_tarea_pasada_id_y_motivo() {
+        let i = Importa::nuevo();
+        importa_completa_f1(&i);
+        let r = anular_corre(i.home(), "tarea-a", 2, "rompe el oculto").expect("anula");
+        assert_eq!(
+            r,
+            ResumenAnularCorre {
+                tarea: "tarea-a".into(),
+                pasada: 2,
+                id: "f1".into(),
+                motivo: "rompe el oculto".into(),
+            }
+        );
+        let json = serde_json::to_value(&r).expect("json");
+        assert_eq!(json["tarea"], "tarea-a");
+        assert_eq!(json["pasada"], 2);
+        assert_eq!(json["id"], "f1");
+        assert_eq!(json["motivo"], "rompe el oculto");
+    }
+
+    #[test]
+    fn importar_corre_vuelta_anulada_con_el_mismo_sha_sigue_ya_estaba() {
+        let i = Importa::nuevo();
+        let vuelta = importa_completa_f1(&i);
+        anular_corre(i.home(), "tarea-a", 2, "motivo").expect("anula");
+        let antes = instantanea(i.home());
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("no falla");
+        assert!(!r.entro, "{r:?}");
+        assert_eq!(r.motivo.as_deref(), Some("ya estaba"));
+        assert_eq!(instantanea(i.home()), antes);
     }
 
     /// Vuelta completa de `tarea-a` con la fila f1, un gasto y un transcript. Para los reintentos.
@@ -2395,6 +3126,193 @@ mod tests {
         assert_eq!(
             fs::read_to_string(i.home().join("transcripts/f1/1-construye.jsonl")).expect("copiado"),
             "{}\n"
+        );
+    }
+
+    // ----- paridad de la calibración de corre con la laptop -----
+
+    /// Fila de calibración de `tarea` en `dimension`, medida con `hash` y la huella actual de la dimensión.
+    fn fila_cal(
+        tarea: &str,
+        dimension: Dimension,
+        hash: &str,
+        inyecciones: u32,
+        sensibilidad: Option<f32>,
+        ts: f64,
+    ) -> FilaCal {
+        serde_json::from_value(serde_json::json!({
+            "tarea": tarea,
+            "dimension": dimension,
+            "n": inyecciones + 16,
+            "defectos": inyecciones,
+            "limpios": 16,
+            "semilla": 42,
+            "ts": ts,
+            "sensibilidad": sensibilidad,
+            "especificidad": 1.0,
+            "huella": cal::huella_de(dimension),
+            "tarea_hash": hash,
+            "inyecciones_distintas": inyecciones,
+        }))
+        .expect("fila de calibración válida")
+    }
+
+    /// Escribe `calibracion.json` en `home`: tres tareas en las 9 dimensiones.
+    /// `tarea-a` tiene una fila vieja con 16 inyecciones y otra más reciente sin inyecciones.
+    /// `tarea-b` y `tarea-c` detectan las 16 inyecciones.
+    fn escribe_calibracion_de_tres(e: &Escenario) {
+        let mut filas = Vec::new();
+        for dimension in TODAS_LAS_DIMENSIONES {
+            let hash_a = hash_de(e.home.path(), "tarea-a");
+            filas.push(fila_cal(
+                "tarea-a",
+                dimension,
+                &hash_a,
+                16,
+                Some(1.0),
+                1000.0,
+            ));
+            filas.push(fila_cal("tarea-a", dimension, &hash_a, 0, None, 2000.0));
+            for tarea in ["tarea-b", "tarea-c"] {
+                let hash = hash_de(e.home.path(), tarea);
+                filas.push(fila_cal(tarea, dimension, &hash, 16, Some(1.0), 1000.0));
+            }
+        }
+        let calibracion = Calibraciones {
+            v: cal::VERSION,
+            filas,
+        };
+        e.escribe(
+            "calibracion.json",
+            &serde_json::to_string(&calibracion).expect("serializa"),
+        );
+    }
+
+    /// Hash del `tarea.toml` de `tarea` en `home`, como lo calcula la calibración.
+    fn hash_de(home: &Path, tarea: &str) -> String {
+        let bytes = fs::read(home.join("oraculos").join(tarea).join("tarea.toml")).expect("toml");
+        calcular_hash(&bytes)
+    }
+
+    /// Escenario con `tarea.toml` en las tres tareas y su calibración. Empaqueta solo `tarea-a`.
+    fn paquete_de_tres(e: &Escenario) -> tempfile::TempDir {
+        for tarea in ["tarea-a", "tarea-b", "tarea-c"] {
+            e.oraculo(tarea, "tarea.toml", &format!("id = \"{tarea}\"\n"));
+        }
+        escribe_calibracion_de_tres(e);
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        extraer(&resumen.salida)
+    }
+
+    #[test]
+    fn corre_paridad_con_tres_tareas_es_igual_a_la_laptop_en_las_9_dimensiones() {
+        let e = Escenario::nuevo();
+        let extraido = paquete_de_tres(&e);
+        let laptop = e.home.path();
+        let paquete = extraido.path().join("root-home");
+        let cal_laptop = Calibraciones::cargar(laptop).expect("calibración de la laptop");
+        let cal_paquete = Calibraciones::cargar(&paquete).expect("calibración del paquete");
+        let hash_laptop = hash_de(laptop, "tarea-a");
+        let hash_paquete = hash_de(&paquete, "tarea-a");
+        assert_eq!(TODAS_LAS_DIMENSIONES.len(), 9);
+        for dimension in TODAS_LAS_DIMENSIONES {
+            assert_eq!(
+                cal_laptop.version_en(laptop, "tarea-a", &hash_laptop, dimension),
+                cal_paquete.version_en(&paquete, "tarea-a", &hash_paquete, dimension),
+                "dimensión {dimension:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn corre_paridad_falla_si_falta_un_tarea_toml_en_la_carpeta_de_trabajo() {
+        let e = Escenario::nuevo();
+        let extraido = paquete_de_tres(&e);
+        let paquete = extraido.path().join("root-home");
+        fs::remove_file(paquete.join("oraculos/tarea-b/tarea.toml")).expect("borra");
+        let mensaje = match comparar_calibracion(e.home.path(), &paquete, &["tarea-a".to_string()])
+        {
+            Err(ErrorOraculo::Uso(mensaje)) => mensaje,
+            otro => panic!("se esperaba Uso, llegó {otro:?}"),
+        };
+        assert!(mensaje.contains("tarea-a"), "{mensaje}");
+        assert!(mensaje.contains("Funciona"), "{mensaje}");
+    }
+
+    #[test]
+    fn corre_paridad_tarea_con_cero_inyecciones_calibra_en_el_paquete_si_otra_tarea_tiene_un_defecto()
+     {
+        let e = Escenario::nuevo();
+        let extraido = paquete_de_tres(&e);
+        let paquete = extraido.path().join("root-home");
+        let cal_paquete = Calibraciones::cargar(&paquete).expect("calibración del paquete");
+        let hash = hash_de(&paquete, "tarea-a");
+        let version = cal_paquete.version_en(&paquete, "tarea-a", &hash, Dimension::Funciona);
+        assert!(version.defectos >= 1, "{version:?}");
+        let juez = cal::tiene_items_de_juez(Dimension::Funciona);
+        let cal_laptop = Calibraciones::cargar(e.home.path()).expect("calibración de la laptop");
+        let hash_laptop = hash_de(e.home.path(), "tarea-a");
+        let version_laptop =
+            cal_laptop.version_en(e.home.path(), "tarea-a", &hash_laptop, Dimension::Funciona);
+        assert!(version.calibrada(juez), "{version:?}");
+        assert_eq!(version.calibrada(juez), version_laptop.calibrada(juez));
+    }
+
+    #[test]
+    fn corre_paridad_sin_calibracion_json_es_igual() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-a", "tarea.toml", "id = \"tarea-a\"\n");
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        let paridad = comparar_calibracion(
+            e.home.path(),
+            &extraido.path().join("root-home"),
+            &["tarea-a".to_string()],
+        )
+        .expect("paridad");
+        assert_eq!(
+            paridad,
+            ParidadCorre {
+                tareas: 1,
+                dimensiones: 9
+            }
+        );
+    }
+
+    #[test]
+    fn corre_paridad_sin_tarea_toml_usa_hash_vacio_y_no_falla() {
+        let e = Escenario::nuevo();
+        let resumen = e.empaqueta(&e.pedido(&["tarea-a"])).expect("empaqueta");
+        let extraido = extraer(&resumen.salida);
+        let paridad = comparar_calibracion(
+            e.home.path(),
+            &extraido.path().join("root-home"),
+            &["tarea-a".to_string()],
+        )
+        .expect("paridad");
+        assert_eq!(paridad.tareas, 1);
+    }
+
+    #[test]
+    fn corre_empaquetado_devuelve_la_paridad_con_n_tareas_y_9_dimensiones() {
+        let e = Escenario::nuevo();
+        e.oraculo("tarea-a", "tarea.toml", "id = \"tarea-a\"\n");
+        let (resumen, paridad) = empaquetar_corre_con_paridad(
+            e.home.path(),
+            e.raiz.path(),
+            "abc123",
+            &e.pedido(&["tarea-a"]),
+            &Falso,
+            &DobleOraculo,
+        )
+        .expect("empaqueta");
+        assert_eq!(resumen.trabajos, 1);
+        assert_eq!(
+            paridad,
+            ParidadCorre {
+                tareas: 1,
+                dimensiones: 9
+            }
         );
     }
 }

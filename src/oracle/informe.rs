@@ -323,6 +323,41 @@ fn decidir(
     }
 }
 
+/// Dimensiones abstenidas que no frenan (P135 b), en el orden de `puntajes`. Son las que tienen
+/// `sin_veredicto`, no son `no_aplica`, su motivo no es de inestable y `sin_veredicto_que_frena` da `None`.
+fn abstenidas_que_no_frenan<'a>(
+    v: &'a Veredicto,
+    rubricas: &'a [Rubrica],
+) -> impl Iterator<Item = &'a Puntaje> + 'a {
+    v.puntajes.iter().filter(move |p| {
+        p.no_aplica.is_none()
+            && p.sin_veredicto
+                .as_deref()
+                .is_some_and(|motivo| !es_motivo_inestable(motivo))
+            && sin_veredicto_que_frena(p, rubricas).is_none()
+    })
+}
+
+/// Suma a `v.avisos` una abstención visible por cada dimensión de `abstenidas_que_no_frenan` (P135 b).
+/// El texto sale con el motivo sin punto final. No repite un aviso que ya está en `v.avisos`.
+pub fn sumar_avisos_de_abstencion(v: &mut Veredicto, rubricas: &[Rubrica]) {
+    let avisos: Vec<String> = abstenidas_que_no_frenan(v, rubricas)
+        .filter_map(|p| {
+            let motivo = p.sin_veredicto.as_deref()?;
+            let motivo = motivo.strip_suffix('.').unwrap_or(motivo);
+            Some(format!(
+                "{} sin calibrar se abstuvo: {motivo}. No frena la decisión (P135 b)",
+                nombre_dimension(p.dimension)
+            ))
+        })
+        .collect();
+    for aviso in avisos {
+        if !v.avisos.contains(&aviso) {
+            v.avisos.push(aviso);
+        }
+    }
+}
+
 /// Motivo de la dimensión sin veredicto, o `None` si cuenta como medida. Sigue P103 a para cualquier motivo.
 /// La excepción es una dimensión inestable en esta tarea: cuenta como medida y el resumen la nombra (P104 b).
 /// Lo que frena la decisión sale de `sin_veredicto_que_frena`, que parte de esta función.
@@ -332,12 +367,19 @@ fn sin_veredicto_de(p: &Puntaje) -> Option<&str> {
         .filter(|motivo| !es_motivo_inestable(motivo))
 }
 
-/// Motivo de la dimensión sin veredicto que frena la decisión, o `None`. Frena todo lo que `sin_veredicto_de`
-/// cuenta como sin veredicto. Frena también una dimensión inestable que es Seguridad, Completitud o cuya
-/// rúbrica bloquea. Así la inestabilidad no tapa a una dimensión que bloquea.
+/// Motivo de la dimensión sin veredicto que frena la decisión, o `None`. P135 b: una dimensión sin calibrar no
+/// frena por su falta de veredicto. Tampoco frena por su abstención, porque no hay juez calibrado que la pese.
+/// Hay dos excepciones: Completitud, y una dimensión cuya rúbrica bloquea. Una dimensión calibrada frena como
+/// antes (P103 a). Frena todo lo que `sin_veredicto_de` cuenta como sin veredicto. Frena también una dimensión
+/// inestable que es Seguridad, Completitud o cuya rúbrica bloquea. Así la inestabilidad no tapa a una dimensión
+/// que bloquea.
 fn sin_veredicto_que_frena<'a>(p: &'a Puntaje, rubricas: &[Rubrica]) -> Option<&'a str> {
-    let frena_si_inestable = matches!(p.dimension, Dimension::Seguridad | Dimension::Completitud)
-        || bloquea_la_dimension(p.dimension, rubricas);
+    let bloquea = bloquea_la_dimension(p.dimension, rubricas);
+    if !p.calibrada && p.dimension != Dimension::Completitud && !bloquea {
+        return None;
+    }
+    let frena_si_inestable =
+        matches!(p.dimension, Dimension::Seguridad | Dimension::Completitud) || bloquea;
     match sin_veredicto_de(p) {
         Some(motivo) => Some(motivo),
         None if frena_si_inestable => p.sin_veredicto.as_deref(),
@@ -348,8 +390,9 @@ fn sin_veredicto_que_frena<'a>(p: &'a Puntaje, rubricas: &[Rubrica]) -> Option<&
 /// Dimensiones sin veredicto que dejan la decisión en `SinDecision` si no hay evidencia de `Bloqueado` ni de
 /// `NoListo` (decisión 48, desempate 9 y Tarea 32). Una dimensión cuya rúbrica tiene un ítem `bloquea = true`
 /// lo hace con su regla propia. Completitud lo hace siempre, aunque su rúbrica no bloquee. Cualquier otra
-/// dimensión sin veredicto lo hace con `dimension_sin_veredicto` (P103 a). Una dimensión inestable que no
-/// frena cuenta como medida y no entra aquí (P104 b). Una dimensión `no_aplica` no cuenta.
+/// dimensión calibrada sin veredicto lo hace con `dimension_sin_veredicto` (P103 a). Una dimensión sin calibrar
+/// que no es Completitud ni bloquea no entra aquí (P135 b). Una dimensión inestable que no frena cuenta como
+/// medida y no entra aquí (P104 b). Una dimensión `no_aplica` no cuenta.
 fn sin_decision(v: &Veredicto, rubricas: &[Rubrica]) -> Vec<Disparo> {
     let mut salida = Vec::new();
     for p in &v.puntajes {
@@ -644,7 +687,7 @@ fn sin_cumplir(e: &EstadoRequisito) -> bool {
 }
 
 /// Resumen determinista: una frase por disparo, con sus ids. Sin disparos, dice qué cumple.
-/// Al final suma la línea de dimensiones sin medir, la de suites no corridas, la de inestables y la de eficiencia, si hay. En ese orden.
+/// Al final suma la línea de dimensiones sin medir, la de abstenidas que no frenan, la de suites no corridas, la de inestables y la de eficiencia, si hay. En ese orden.
 fn resumen(v: &Veredicto, rubricas: &[Rubrica], disparos: &[Disparo]) -> String {
     let base = if disparos.is_empty() {
         let cumplen: Vec<&str> = v
@@ -664,6 +707,7 @@ fn resumen(v: &Veredicto, rubricas: &[Rubrica], disparos: &[Disparo]) -> String 
     };
     let lineas: Vec<String> = [
         linea_sin_medir(v, rubricas),
+        linea_abstenidas(v, rubricas),
         linea_suites_no_corrieron(v),
         linea_inestable(v, rubricas),
         linea_de_eficiencia(v),
@@ -679,6 +723,7 @@ fn resumen(v: &Veredicto, rubricas: &[Rubrica], disparos: &[Disparo]) -> String 
 
 /// Línea con las dimensiones que frenan sin veredicto, en el orden de `puntajes`. Las `no_aplica` no entran.
 /// Una inestable que cuenta como medida no entra; sale en `linea_inestable`. Usa "Sin medir:" para una y para varias.
+/// Una abstenida que no frena no entra; sale en `linea_abstenidas` (P135 b).
 fn linea_sin_medir(v: &Veredicto, rubricas: &[Rubrica]) -> Option<String> {
     let nombres: Vec<&str> = v
         .puntajes
@@ -687,6 +732,25 @@ fn linea_sin_medir(v: &Veredicto, rubricas: &[Rubrica]) -> Option<String> {
         .map(|p| nombre_dimension(p.dimension))
         .collect();
     (!nombres.is_empty()).then(|| format!("Sin medir: {}.", unir(&nombres)))
+}
+
+/// Línea con las dimensiones sin calibrar que se abstuvieron y no frenan (P135 b). Sale del mismo criterio que
+/// `sumar_avisos_de_abstencion`, no de `v.avisos`. Singular: "abstenida, no frena". Plural: "abstenidas, no frenan".
+fn linea_abstenidas(v: &Veredicto, rubricas: &[Rubrica]) -> Option<String> {
+    let nombres: Vec<&str> = abstenidas_que_no_frenan(v, rubricas)
+        .map(|p| nombre_dimension(p.dimension))
+        .collect();
+    match nombres.as_slice() {
+        [] => None,
+        [_] => Some(format!(
+            "Sin calibrar y abstenida, no frena la decisión: {}.",
+            unir(&nombres)
+        )),
+        _ => Some(format!(
+            "Sin calibrar y abstenidas, no frenan la decisión: {}.",
+            unir(&nombres)
+        )),
+    }
 }
 
 /// Motivo de una dimensión sin veredicto por un corte de la descarga. `tipo` dice por qué se cortó.
@@ -2263,6 +2327,7 @@ modulos = ["config"]
         let mut v = ecc();
         v.puntajes[2].valor = 0.0;
         v.puntajes[2].sin_veredicto = Some("sin sondas".into());
+        v.puntajes[2].calibrada = true;
         let i = informar(
             &v,
             &tarea(),
@@ -2619,11 +2684,229 @@ modulos = ["config"]
         p.sin_veredicto = Some(motivo.into());
     }
 
+    /// Marca la dimensión `dimension` como calibrada. Sirve para probar la regla de una dimensión calibrada.
+    fn marca_calibrada(v: &mut Veredicto, dimension: Dimension) {
+        v.puntajes
+            .iter_mut()
+            .find(|p| p.dimension == dimension)
+            .expect("hay la dimensión")
+            .calibrada = true;
+    }
+
     #[test]
-    fn informe_diseno_sin_veredicto_da_sin_decision_y_nombra_la_regla() {
-        // P103 a: cualquier dimensión sin veredicto deja `SinDecision`, aunque su rúbrica no bloquee.
+    fn informe_arquitectura_sin_calibrar_sin_veredicto_no_frena_y_da_listo() {
+        // P135 b: una dimensión sin calibrar y sin veredicto no frena la decisión.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        let i = informe_de(&v);
+        assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+    }
+
+    #[test]
+    fn informe_arquitectura_calibrada_sin_veredicto_da_sin_decision() {
+        // P103 a: una dimensión calibrada sin veredicto sigue frenando.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        marca_calibrada(&mut v, Dimension::Arquitectura);
+        let i = informe_de(&v);
+        assert_eq!(i.decision, Decision::SinDecision, "{}", i.motivo);
+        assert!(
+            i.motivo.contains("dimension_sin_veredicto: arquitectura"),
+            "{}",
+            i.motivo
+        );
+    }
+
+    #[test]
+    fn informe_completitud_sin_calibrar_sin_veredicto_da_sin_decision() {
+        // P135 b, excepción (a): Completitud frena aunque no esté calibrada.
+        let mut v = ecc();
+        con_sin_veredicto(
+            &mut v,
+            Dimension::Completitud,
+            "ningún requisito tiene nivel medido",
+        );
+        let i = informe_de(&v);
+        assert_eq!(i.decision, Decision::SinDecision, "{}", i.motivo);
+        assert!(
+            i.motivo.contains("completitud_sin_veredicto"),
+            "{}",
+            i.motivo
+        );
+    }
+
+    #[test]
+    fn informe_seguridad_sin_calibrar_sin_veredicto_que_bloquea_da_sin_decision() {
+        // P135 b, excepción (b): Seguridad tiene un ítem que bloquea en su rúbrica embebida.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Seguridad, "juez no corrido");
+        let i = informar(
+            &v,
+            &tarea(),
+            &ReglasDecision::default(),
+            &BTreeSet::new(),
+            None,
+        )
+        .expect("informa");
+        assert_eq!(i.decision, Decision::SinDecision, "{}", i.motivo);
+        assert!(
+            i.motivo
+                .contains("dimension_que_bloquea_sin_veredicto: seguridad"),
+            "{}",
+            i.motivo
+        );
+    }
+
+    #[test]
+    fn informe_arquitectura_sin_calibrar_sin_veredicto_no_tapa_ni_no_listo_ni_bloqueado() {
+        // La evidencia de otra dimensión gana: un test oculto que falla da `NoListo` y un secreto da `Bloqueado`.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        v.ocultos_fallidos = vec!["tests/oculto.py::caso".into()];
+        let i = informe_de(&v);
+        assert_eq!(i.decision, Decision::NoListo, "{}", i.motivo);
+
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        v.hallazgos
+            .push(seguridad_de("h-secreto", "gitleaks", true));
+        let i = informe_de(&v);
+        assert_eq!(i.decision, Decision::Bloqueado, "{}", i.motivo);
+    }
+
+    #[test]
+    fn aviso_arquitectura_sin_calibrar_se_abstuvo_se_suma() {
+        // P135 b: la abstención de una dimensión sin calibrar queda como aviso con el texto exacto.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        let esperado = "Arquitectura sin calibrar se abstuvo: cobertura 3 de 5 de peso. No frena la decisión (P135 b)";
+        assert_eq!(v.avisos, vec![esperado.to_string()]);
+    }
+
+    #[test]
+    fn resumen_nombra_arquitectura_abstenida_que_no_frena() {
+        // P135 b: el resumen nombra la dimensión abstenida en su frase aparte.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        let i = informe_de(&v);
+        assert!(
+            i.resumen
+                .contains("Sin calibrar y abstenida, no frena la decisión: Arquitectura."),
+            "{}",
+            i.resumen
+        );
+    }
+
+    #[test]
+    fn sin_abstenciones_no_suma_aviso_ni_frase() {
+        // Todas las dimensiones con veredicto: no hay aviso ni frase de abstención.
+        let mut v = ecc();
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+        let i = informe_de(&v);
+        assert!(!i.resumen.contains("abstenida"), "{}", i.resumen);
+        assert!(!i.resumen.contains("abstenidas"), "{}", i.resumen);
+    }
+
+    #[test]
+    fn aviso_de_abstencion_es_idempotente() {
+        // Llamar dos veces deja un solo aviso.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        let avisos = v
+            .avisos
+            .iter()
+            .filter(|a| a.contains("Arquitectura sin calibrar se abstuvo"))
+            .count();
+        assert_eq!(avisos, 1, "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn aviso_no_se_suma_a_dimension_calibrada_sin_veredicto() {
+        // P103 a: una calibrada sin veredicto frena. Sale en "Sin medir", no como abstención.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Arquitectura, "cobertura 3 de 5 de peso");
+        marca_calibrada(&mut v, Dimension::Arquitectura);
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+        let i = informe_de(&v);
+        assert!(
+            i.resumen.contains("Sin medir: Arquitectura."),
+            "{}",
+            i.resumen
+        );
+        assert!(!i.resumen.contains("abstenida"), "{}", i.resumen);
+    }
+
+    #[test]
+    fn aviso_no_se_suma_a_completitud_sin_calibrar() {
+        // Completitud frena aunque no esté calibrada: no es abstención.
+        let mut v = ecc();
+        con_sin_veredicto(
+            &mut v,
+            Dimension::Completitud,
+            "ningún requisito tiene nivel medido",
+        );
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn aviso_no_se_suma_a_dimension_inestable() {
+        // Una inestable cuenta como medida: sale en "Inestable en esta tarea", no como abstención.
+        let mut v = ecc();
+        con_sin_veredicto(
+            &mut v,
+            Dimension::Diseno,
+            "inestable en esta tarea: diseno.errores",
+        );
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn aviso_no_se_suma_a_dimension_no_aplica() {
+        // Una dimensión `no_aplica` no cuenta.
         let mut v = ecc();
         con_sin_veredicto(&mut v, Dimension::Diseno, "el juez no corrió");
+        v.puntajes
+            .iter_mut()
+            .find(|p| p.dimension == Dimension::Diseno)
+            .expect("hay la dimensión")
+            .no_aplica = Some("la tarea no pide diseño".into());
+        sumar_avisos_de_abstencion(&mut v, &[]);
+        assert!(v.avisos.is_empty(), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn huellas_de_las_nueve_dimensiones_no_cambian() {
+        // P135 b no toca las huellas. Si cambian, las filas de calibración viejas dejan de valer.
+        let esperadas: [(&str, &str); 9] = [
+            ("funciona", "b4ec060a4cdeb4dc"),
+            ("seguridad", "6b15c7c7291f637e"),
+            ("eficiencia", "5aa7d3c6dcb51df4"),
+            ("estructura", "afbc695e7b008336"),
+            ("arquitectura", "60c5fb9b0d576398"),
+            ("diseno", "19b81dea4119d429"),
+            ("completitud", "ce508b6314e2b5ca"),
+            ("entrega", "8a9975311af332d3"),
+            ("pruebas", "cd85103d4cfb9aa1"),
+        ];
+        for (d, (clave, esperada)) in TODAS.iter().zip(esperadas) {
+            assert_eq!(d.clave(), clave);
+            assert_eq!(crate::oracle::calibra::huella_de(*d), esperada, "{clave}");
+        }
+    }
+
+    #[test]
+    fn informe_diseno_sin_veredicto_da_sin_decision_y_nombra_la_regla() {
+        // P103 a: una dimensión calibrada sin veredicto deja `SinDecision`, aunque su rúbrica no bloquee.
+        let mut v = ecc();
+        con_sin_veredicto(&mut v, Dimension::Diseno, "el juez no corrió");
+        marca_calibrada(&mut v, Dimension::Diseno);
         let i = informar(
             &v,
             &tarea(),
@@ -2743,6 +3026,7 @@ modulos = ["config"]
             "inestable en esta tarea: diseno.errores",
         );
         con_sin_veredicto(&mut v, Dimension::Arquitectura, "el juez no corrió");
+        marca_calibrada(&mut v, Dimension::Arquitectura);
         let i = informe_de(&v);
         assert_eq!(i.decision, Decision::SinDecision, "{}", i.motivo);
         assert!(
@@ -2832,24 +3116,31 @@ modulos = ["config"]
 
     #[test]
     fn informe_resumen_sin_veredicto_nombra_la_dimension_sin_medir() {
+        // Cambio de punto 2: Diseño va calibrada, para que frene y salga en "Sin medir".
+        // Sin calibrar, sale en la frase de abstenidas (ver `resumen_nombra_arquitectura_abstenida_que_no_frena`).
         let mut v = ecc();
         con_sin_veredicto(&mut v, Dimension::Diseno, "el juez no corrió");
+        marca_calibrada(&mut v, Dimension::Diseno);
         let i = informe_de(&v);
         assert!(i.resumen.contains("Sin medir: Diseño."), "{}", i.resumen);
     }
 
     #[test]
-    fn informe_resumen_sin_veredicto_nombra_las_dos_dimensiones_sin_medir() {
+    fn informe_resumen_nombra_las_dos_dimensiones_abstenidas_que_no_frenan() {
+        // Cambio de punto 2: antes salían en "Sin medir". Ahora van en la frase de abstenidas, en plural.
         // El orden sale de `puntajes`: Arquitectura va antes que Diseño.
         let mut v = ecc();
         con_sin_veredicto(&mut v, Dimension::Diseno, "el juez no corrió");
         con_sin_veredicto(&mut v, Dimension::Arquitectura, "el juez no corrió");
         let i = informe_de(&v);
         assert!(
-            i.resumen.contains("Sin medir: Arquitectura y Diseño."),
+            i.resumen.contains(
+                "Sin calibrar y abstenidas, no frenan la decisión: Arquitectura y Diseño."
+            ),
             "{}",
             i.resumen
         );
+        assert!(!i.resumen.contains("Sin medir:"), "{}", i.resumen);
     }
 
     #[test]
@@ -2884,6 +3175,7 @@ modulos = ["config"]
         // Guarda: un JSON viejo, sin `no_aplica`, decide como hoy. Una dimensión sin veredicto da `SinDecision`.
         let mut v = ecc();
         con_sin_veredicto(&mut v, Dimension::Diseno, "el juez no corrió");
+        marca_calibrada(&mut v, Dimension::Diseno);
         let mut json = serde_json::to_value(&v).expect("serializa");
         for p in json["puntajes"].as_array_mut().expect("lista de puntajes") {
             p.as_object_mut().expect("puntaje").remove("no_aplica");
