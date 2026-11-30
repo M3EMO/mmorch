@@ -18131,3 +18131,126 @@ Antes de cada comando, el orquestador revisa el SHA de `v178/r00t`, como en el p
 **Después del hito 1,** la lista de arreglos chicos suma uno: `--anular` sin `--corre`.
 **El saldo de S2:** cerca de 12,43 USD, cuando el paso 2 sume la API del piloto.
 **Preguntas al usuario:** ninguna nueva. P135 sigue abierta.
+
+## Vuelta del 2026-11-30 (112): P135 b, la Tarea 179, y el criterio de la medición de c
+
+**Estado.**
+- **La vuelta 111 está en 8f65d746.**
+- **La anulación del piloto no hizo falta.** El piloto entró como `cortada`, en la copia y en el real, porque su fila salió `sin_veredicto`. El real no se tocó.
+- **Un hallazgo del gasto:** para una cortada con fila, el gasto sale de `resumen.usd_api`, que vale 0. Así quedan afuera el juez, 0,094 USD, y el informe, 0,001 USD.
+- **`paso0-d3.sh` y `d3-colab.sh` tienen los cambios de la vuelta 111,** con respaldos `.z`.
+- **El usuario corrió `paso0-d3.sh 0`.** El paquete (0edb3113…) dio la línea de paridad en 1 tarea y 9 dimensiones, 33 de 33 `tarea.toml`, 1 de 1 tareas enteras, y 0 archivos con secretos.
+- **El piloto repetido corre como `serie-d3-0b`.**
+- **P135: el usuario eligió "b + medición de c".** Leí la nota del vault. La abstención de una dimensión sin calibrar no frena la decisión, y queda como aviso visible. Completitud y las rúbricas que bloquean siguen frenando. D3 mide además si la abstención predice defectos. Pide una tarea de Root y un congelamiento nuevo antes de las tandas.
+
+## 1. La Tarea 179
+
+Escribí `docs/builds/brief-local-179.md`. **Parte de `laptop/cadena-178`,** para que el congelamiento nuevo traiga la 178 y la 179 juntas.
+
+| Punto | Qué | Archivo |
+|---|---|---|
+| 1 | La regla de P135 b: una dimensión sin calibrar no frena, salvo Completitud y las rúbricas que bloquean | `src/oracle/informe.rs` |
+| 2 | El aviso visible: "<Dimensión> sin calibrar se abstuvo: <motivo>. No frena la decisión (P135 b)", y una frase en el resumen del informe | `src/oracle/informe.rs`, y `src/oracle/mod.rs` si los avisos se arman ahí |
+| 3 | La clase de la corrida: una fila en `SinVeredicto` es una corrida completa | `src/colab_corre.rs` |
+| 4 | El gasto de una cortada sale de sus eventos, no de `resumen.usd_api` | `src/colab_corre.rs` |
+
+**Los tests de la regla nueva:**
+- Arquitectura sin calibrar, con "cobertura 3 de 5 de peso", y el resto para `Listo`: la decisión pasa a ser `Listo`. Hoy es `SinDecision`;
+- Arquitectura calibrada, con el mismo motivo: sigue en `SinDecision`;
+- Completitud sin calibrar y sin veredicto: sigue frenando;
+- una dimensión sin calibrar con una rúbrica que bloquea: sigue frenando;
+- una evidencia de `NoListo` o de `Bloqueado` sigue ganando;
+- las huellas de las nueve dimensiones son las de Z.
+
+**Los tests del aviso:** el aviso aparece con el motivo, el resumen nombra la dimensión, no hay aviso sin abstenciones, y no se repite.
+
+**Un hallazgo que sumé al brief, el punto 3.** Al leer la importación de la 178, vi que una corrida es completa solo si su fila no es `sin_veredicto`. Pero `SinDecision` es una respuesta de Root: la abstención que D3 tiene que medir. **Si no se arregla, cada `SinDecision` de D3 entraría como cortada,** y la tarea se repetiría en la sesión siguiente. Con la regla nueva habrá menos `SinDecision`, pero Completitud y las rúbricas que bloquean todavía pueden dar una. El error de fondo es mío: el brief de la 172 dijo "terminó con un veredicto", y eso se leyó como "su estado no es `sin_veredicto`".
+
+**Costo:** cerca de 1,5 USD de lista, 45 minutos y 0,05 unidades.
+
+## 2. Lo que guarda cada corrida para la medición de c
+
+**No hace falta ningún campo nuevo.** La fila de cada corrida ya guarda todo lo que la medición necesita:
+- **qué dimensiones se abstuvieron:** cada puntaje trae `calibrada` y `sin_veredicto`. Con la 179, además, el aviso visible las nombra;
+- **si hubo un defecto:** el veredicto trae el oculto, como pasa y total;
+- **la decisión y sus motivos:** el informe trae la decisión y sus disparos.
+
+**Por eso la medición no entra en la 179.** La calcula el planner en el análisis de D3, con las filas importadas.
+
+### El criterio, fijado antes de D3
+
+**Qué corridas cuentan:** las completas de la pasada 1, sin las anuladas, sin las que piden un humano por instalación, y sin las marcadas por una lectura del oráculo.
+
+**Las variables:**
+- **A** vale sí si Arquitectura o Diseño, sin calibrar, quedó sin veredicto por un motivo que no es inestabilidad;
+- **A_arq** y **A_dis** valen lo mismo, para cada dimensión por separado;
+- **D** vale sí si el oculto no pasa entero. Es la etiqueta independiente de Root.
+
+**Lo que se informa:**
+1. La tabla de A contra D, y la de A_arq y A_dis contra D.
+2. **La regla "la abstención predice defectos"** se cumple solo si se cumplen las tres condiciones:
+   - hay 5 corridas o más con A, y 5 o más sin A;
+   - P(D dado A) menos P(D dado no A) es 0,25 o más;
+   - la prueba exacta de Fisher, de una cola, da p de 0,10 o menos.
+3. **Cuántas decisiones cambió la regla nueva:** las corridas que darían `SinDecision` con la regla vieja, porque solo se abstuvo una dimensión sin calibrar.
+4. **El riesgo de un `Listo` falso:** de las corridas con `Listo` y con A, cuántas tienen D.
+
+**Qué se hace con el resultado:**
+- **Si la abstención predice defectos,** va una pregunta al usuario antes de la validez: tratar la abstención de Arquitectura como una señal que se calibra.
+- **Si no la predice,** la regla nueva queda.
+- **Si faltan corridas en un grupo,** el resultado es "sin dato suficiente". La regla nueva queda, y el informe de cierre lo nombra como límite.
+- **Si hay un `Listo` falso con A,** el análisis lo muestra caso por caso, y va al usuario con la decisión de la regla.
+
+## 3. Una sola PR, y el congelamiento Z2
+
+**La 178 y la 179 van en una sola PR.**
+- **La 179 parte de la cadena 178,** así que la PR trae las dos.
+- **La 179 cambia lo que mide:** la regla de decisión es parte del veredicto. Por eso hace falta un congelamiento nuevo, Z2.
+- **Con una sola PR,** hay un solo congelamiento, y D3 corre entero con Z2.
+
+**Cómo queda Z2:**
+1. **El usuario ordena la mezcla.** El commit de la mezcla es Z2.
+2. **El orquestador revisa:**
+   - el árbol de Z2 es el de `laptop/cadena-179`;
+   - `git diff c1fe606 Z2` sale vacío en `rubricas/`, `imagenes/`, `tools/colab/versiones.env`, `src/oracle/calibra.rs`, `src/oracle/calibra/` y `src/oracle/juez.rs`;
+   - las nueve huellas son las de Z;
+   - el estado con Z2 calibra las mismas seis dimensiones que Z.
+3. **`d3/z.env` pasa a Z2.** `paso0-d3.sh` arma y mide con el mismo binario, el de Z2. `ARMA` y `ZR` pasan a ser iguales.
+4. **No hace falta otra prueba de aislamiento:** la 179 no toca `src/corre/` ni los guiones del runtime.
+
+**El piloto repetido, `serie-d3-0b`, corre con Z.** Sirve como prueba real de la 178: la paridad, los `tarea.toml` y la importación. **No sirve como medición de D3,** porque decide con la regla vieja.
+
+**La primera tarea de la sesión 1 es s2-t1,** con Z2. Hace de piloto de Z2: si falla por la infraestructura, el orquestador frena la sesión. Si el piloto repetido entra como completa, el orquestador lo anula antes, con el motivo: "La regla de decisión cambió por P135 b. Z2 reemplaza a Z."
+
+## 4. El gasto de las cortadas
+
+**Es un defecto,** y lo arregla el punto 4 de la 179: el gasto de una cortada sale de sus eventos de gasto, con `origen` igual a `colab`.
+
+**Lo que ya pasó no se reimporta.** La vuelta del piloto ya entró, y otra importación daría "ya estaba". **El orquestador anota a mano en `registro.md`** los 0,095 USD que faltan, y el saldo real de S2: cerca de 12,43 USD. Hace lo mismo con el piloto repetido, si entra como cortada antes de la 179.
+
+**El riesgo es chico:** son centavos frente al saldo. Pero el tope de S2 se revisa con ese gasto, así que el arreglo entra antes de las tandas.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | El piloto repetido con Z, en curso, y su revisión: paridad, Funciona y Estructura calibradas, y los dos avisos | Nada | Colab y laptop | Cerca de 1,2 USD de lista y 0,1 USD de API | Cerca de 1 hora | No |
+| 2 | La nota del gasto que falta en `registro.md` | Nada | Laptop, orquestador | 0 USD | Minutos | No |
+| 3 | La Tarea 179 | Nada | Colab, builder | Cerca de 1,5 USD de lista, y 0,05 unidades | Cerca de 45 minutos | No |
+| 4 | La suite con podman de `laptop/cadena-179`, las huellas, y el estado con el binario nuevo | El paso 3 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 5 | La PR con la 178 y la 179, con el resultado del piloto repetido | Los pasos 1 y 4 | — | — | — | **Sí: la orden de mezcla** |
+| 6 | El congelamiento Z2, y `d3/z.env` con Z2 | El paso 5 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 7 | Si el piloto repetido entró como completa: su anulación | El paso 6 | Laptop, orquestador | 0 USD | Minutos | No |
+| 8 | Los 3 paquetes de las tandas, con s2-t1 primero en la tanda 1 | Los pasos 6 y 7 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: la segunda corrida de P132 a** |
+| 9 | Las sesiones 1 a 3 de D3, con Z2 | El paso 8 | Colab | De 22 a 37 USD de lista, de 2 a 4,6 USD de API, y de 1,5 a 3 unidades | De 12 a 14 horas, en 1,5 a 2 días | No |
+| 10 | Las tareas cortadas, en un paquete extra | El paso 9 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 11 | El análisis de D3, con la medición de c y su criterio | Los pasos 9 y 10 | Planner | Cupo | Una vuelta | No |
+| 12 | Si la abstención predice defectos, o hay un `Listo` falso con A: una pregunta al usuario | El paso 11 | — | — | — | **Sí** |
+| 13 | Si el análisis lo pide: una segunda pasada | El paso 11 | Colab | Lo mismo que los pasos 8 a 10 | De 1,5 a 2 días | **Sí** |
+| 14 | P98 c: abrir el final | El paso 11, o el 13 | Laptop | Según la regla del final | Según el final | No |
+| 15 | La validez sobre el final sellado | El paso 14 | Colab | Según el final | Según el final | No |
+| 16 | El informe de cierre del hito 1 | El paso 15 | Planner | Cupo | Una vuelta | No |
+| 17 | El borrado de memora y brasa, si el dataset calibra | El paso 15 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**El saldo de S2:** cerca de 12,43 USD, con la API del piloto anotada a mano.
+**Preguntas al usuario:** ninguna nueva.
