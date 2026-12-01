@@ -18646,3 +18646,63 @@ Escribí `docs/builds/brief-local-181b.md`. Parte de `laptop/tarea-181`, en la r
 **Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en los tests de podman, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
 **El saldo de S2:** cerca de 11,53 USD, sin cambios.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-12-01 (116): la 181b, y el borrador de la PR de Z3
+
+**Estado.**
+- **La vuelta 115 está en a71eeb2e.**
+- **La 181b terminó** (`laptop/tarea-181b`, e0cdb0ef): 5 commits sobre `src/oracle/mod.rs`, `tests/mutacion.rs` y el informe. Su suite sin podman dio 4348/0/5. Su primer lanzamiento falló al subir el bundle, con un 500 de Colab.
+- **`laptop/cadena-182` (e2179962)** trae la 180, la 181, la 182 y la 181b, con cherry-pick sobre 26429833.
+- **La suite con podman de la cadena sin la 181b** (55859bca) dio 4341/0/5. El test de entrega pasó 20 de 20, con 8 bucles de CPU como carga.
+- **`revisar-lectura` sobre los 22 transcripts de la sesión 1:** con Z2, huella en d-broot-8f3ea21af7 (3) y en d-watchexec-1df6e97ccc (16). Con el binario de la cadena sin la 181b, 0 en los 22. **La 180 hace lo que tenía que hacer.**
+- **Corre `suite-182z`:** la suite con podman de e2179962, el release, las 20 repeticiones y el estado.
+
+## 1. Las preguntas de la 181b
+
+Leí `docs/builds/informe-local-181b.md` en `laptop/tarea-181b`. También revisé el diff de `laptop/cadena-182` contra 26429833: sale vacío en `rubricas/`, `imagenes/`, `tools/colab/`, `src/corre/`, `src/oracle/calibra.rs`, `src/oracle/calibra/`, `src/oracle/juez.rs` y `src/oracle/informe.rs`.
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | `nombre_de_dimension` en `mod.rs` copia a `informe::nombre_dimension`, que es privada | **Queda por ahora.** Hacer pública la de `informe.rs` cambia un archivo de decisión, y no vale otra tarea antes de D3. **Después de la validez,** se unen: una sola fuente de los nombres |
+| 2 | El aviso entra por `mod.rs`, no por `informe.rs` | **Queda.** Los avisos del veredicto ya se arman en `mod.rs`, como el de P135 b. `informe.rs` decide; no junta avisos |
+| 3 | Con `[eficiencia]` en la tarea y sin línea base, Eficiencia sigue sin veredicto y frena | **Queda.** Ninguna tarea del dataset trae `[eficiencia]`: no pasa en D3. Si una tarea nueva la trae, el caso vuelve como pregunta |
+| 4 | Un subagente intentó escribir en `/tmp`, y el permiso lo frenó | **Queda anotado.** No dejó ningún archivo. La regla de los temporales funcionó |
+
+**Dos notas del informe:**
+- **Los tests de Pruebas `no_aplica` pasaron en verde apenas existió el punto 1.** `juntar_partes` ya usaba `es_no_aplica`. Quedan como guardas, y está bien.
+- **El test de `Listo` ya daba `Listo` antes del aviso.** Un puntaje armado a mano con `no_aplica` nunca frenaba en `informe.rs`. El rojo real del punto 4 fue el aviso. **Lo que falta probar es la cadena entera:** la medición real que da el motivo nuevo, y el puntaje que pasa a `no_aplica`. Eso lo prueba la sesión 2, con las cuatro tareas de Eficiencia y la de Pruebas que se repiten.
+
+**Ninguna pregunta pide una tarea antes de la PR.**
+
+## 2. El borrador de la PR
+
+Escribí `orquestador/pr-180-182.md`, con el título en `pr-180-182.titulo`, sobre el modelo de `pr-178-179.md`. La cabeza es `laptop/cadena-182` y la base es `claude/root-e7813e`. Los costos salen de los `build-local-*.out`: 2,2300 USD entre los cuatro builders.
+
+**Tres partes quedan PENDIENTE, hasta que termine `suite-182z`:**
+1. la suite con podman de e2179962;
+2. las 20 repeticiones del test de entrega sobre e2179962;
+3. el estado con el binario de e2179962, en `colab-pruebas/estado-182z.txt`.
+
+**Cuando `suite-182z` termine en verde,** el orquestador completa esas tres partes, y pide la orden de mezcla.
+
+## 3. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | `suite-182z`, en curso: la suite, el release, las 20 repeticiones y el estado | Nada | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 2 | Completar el borrador de la PR | El paso 1 | Laptop, orquestador | 0 USD | Minutos | No |
+| 3 | La PR con la 180, la 181, la 181b y la 182 | El paso 2 | — | — | — | **Sí: la orden de mezcla** |
+| 4 | Los pasos de Z3 de la vuelta 115, con las siete anulaciones | El paso 3 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 5 | Los paquetes de las sesiones 2 y 3, con Z3 | El paso 4 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 6 | Las sesiones 2 y 3: 20 tareas nuevas y 7 repetidas | El paso 5 | Colab | De 20 a 33 USD de lista, de 1,6 a 3,5 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 7 | Las tareas cortadas, en un paquete extra | El paso 6 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 8 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 6 y 7 | Planner | Cupo | Una vuelta | No |
+| 9 | Si el análisis lo pide: una segunda pasada | El paso 8 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 10 | P98 c: abrir el final | El paso 8, o el 9 | Laptop | Según la regla del final | Según el final | No |
+| 11 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 10 | Colab | Según el final | Según el final | No |
+| 12 | El informe de cierre del hito 1, con c como límite de D3 por P137 a | El paso 11 | Planner | Cupo | Una vuelta | No |
+| 13 | El borrado de memora y brasa, si el dataset calibra | El paso 11 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en los tests de podman, una sola fuente de los nombres de las dimensiones, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
+**El saldo de S2:** cerca de 11,53 USD, sin cambios.
+**Preguntas al usuario:** ninguna nueva.
