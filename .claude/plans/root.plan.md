@@ -18706,3 +18706,77 @@ Escribí `orquestador/pr-180-182.md`, con el título en `pr-180-182.titulo`, sob
 **Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en los tests de podman, una sola fuente de los nombres de las dimensiones, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
 **El saldo de S2:** cerca de 11,53 USD, sin cambios.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-12-01 (117): la 182b, y la PR de Z3 al día
+
+**Estado.**
+- **La vuelta 116 está en 0e279946,** junto con `docs/builds/brief-local-182b.md`.
+- **`suite-182z` sobre e2179962** dio 4355/1/5. Falló `entrega_podman_correr_que_termina_enseguida_da_no_arranca`, en `tests/entrega.rs:108`. Pasó 3 de 3 veces solo. Es el mismo mecanismo de la 182: `espera_segundos = 1` bajo la suite cargada.
+- **Las 20 repeticiones del test de la 182** sobre e2179962 dieron 20 de 20. El release es `colab-pruebas/v182z/r00t` (6841534d…). El estado calibra las mismas seis dimensiones que Z2, con la imagen 3c6ea283…, y sale con 0.
+- **El orquestador escribió el brief corto de la 182b,** por la regla de la vuelta 106.
+- **La 182b terminó** (`laptop/tarea-182b`, 127a4ed5): un commit en `tests/entrega.rs` y el informe, sin preguntas. Costó 0,2189 USD.
+- **`laptop/cadena-182` está en 94248746,** con la 182b. Corre `suite-182y`: la suite con podman, el release, 20 repeticiones del test de la 182b con 8 bucles de CPU, y el estado.
+
+## 1. La 182b: queda
+
+**El brief contra la regla de la vuelta 106:**
+
+| Condición | ¿Cumple? |
+|---|---|
+| 1. Arregla un test que falla al verificar | **Sí:** falló en `suite-182z` |
+| 2. Toca solo archivos de la tabla de la tarea madre, o de tests | **Sí:** solo `tests/entrega.rs`, que estaba en la tabla de la 182 |
+| 3. No cambia ninguna conducta | **Sí:** no toca código de producción, ni `entrega_con`, ni otro test |
+| 4. Queda en `registro.md`, y el planner lo revisa antes de la PR | **Sí:** esta vuelta es la revisión |
+
+**El diff contra el brief.** Leí b0c5e6d2: 8 líneas nuevas y 1 cambiada, solo en ese test.
+- reemplaza `espera_segundos = 1` por `espera_segundos = 20`, con el mismo patrón de la 182;
+- suma un `assert_ne!` que prueba que el reemplazo cambió el texto;
+- suma un comentario de una línea con el porqué;
+- lo que el test prueba no cambia.
+
+**`git diff e2179962 94248746`** toca solo `tests/entrega.rs` y el informe de la 182b.
+
+**Una nota.** Con 20 s de espera, el test sigue probando el camino de "no arranca": un contenedor que muere antes del plazo da el hallazgo. Solo deja de depender del instante en que se mira.
+
+**Ya fallaron dos tests de podman por la misma espera de 1 s.** Otro test que use `entrega_con` sin cambiar la espera puede fallar igual. **No lo arreglo antes de la PR:** la suite pasa, y cada falla se ve enseguida. Si falla un tercero, va otro brief corto como este. **Que Root espere el fin del proceso con un evento,** y no con una espera fija, sigue en la lista de después de la validez.
+
+## 2. La PR, al día
+
+Actualicé `orquestador/pr-180-182.md` y su título. La versión anterior quedó como `pr-180-182.md.v1`.
+
+**Lo que cambió:**
+- el título y la primera línea suman la 182b;
+- la punta pasa a 94248746, y el diff vacío se revisa contra esa punta;
+- un ítem nuevo explica la 182b, con su brief del orquestador y esta revisión;
+- las pruebas suman lo que ya terminó: `suite-182z`, con su falla y el arreglo de la 182b; las 20 repeticiones de la 182 sobre e2179962; y el estado de `estado-182z.txt`;
+- un límite nuevo nombra los dos tests de podman con la espera de 1 s;
+- los costos suman la 182b: 2,4489 USD entre los cinco builders.
+
+**Quedan tres partes PENDIENTE, hasta que termine `suite-182y`:**
+1. la suite con podman de 94248746;
+2. las 20 repeticiones del test de la 182b, con 8 bucles de CPU;
+3. el estado con el binario de 94248746.
+
+**Cuando `suite-182y` termine en verde,** el orquestador completa esas tres partes, y pide la orden de mezcla.
+
+## 3. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | `suite-182y`, en curso: la suite, el release, las 20 repeticiones y el estado | Nada | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 2 | Completar el borrador de la PR | El paso 1 | Laptop, orquestador | 0 USD | Minutos | No |
+| 3 | La PR con la 180, la 181, la 181b, la 182 y la 182b | El paso 2 | — | — | — | **Sí: la orden de mezcla** |
+| 4 | Los pasos de Z3 de la vuelta 115, con las siete anulaciones | El paso 3 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 5 | Los paquetes de las sesiones 2 y 3, con Z3 | El paso 4 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 6 | Las sesiones 2 y 3: 20 tareas nuevas y 7 repetidas | El paso 5 | Colab | De 20 a 33 USD de lista, de 1,6 a 3,5 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 7 | Las tareas cortadas, en un paquete extra | El paso 6 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 8 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 6 y 7 | Planner | Cupo | Una vuelta | No |
+| 9 | Si el análisis lo pide: una segunda pasada | El paso 8 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 10 | P98 c: abrir el final | El paso 8, o el 9 | Laptop | Según la regla del final | Según el final | No |
+| 11 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 10 | Colab | Según el final | Según el final | No |
+| 12 | El informe de cierre del hito 1, con c como límite de D3 por P137 a | El paso 11 | Planner | Cupo | Una vuelta | No |
+| 13 | El borrado de memora y brasa, si el dataset calibra | El paso 11 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en Entrega y en sus tests, una sola fuente de los nombres de las dimensiones, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
+**El saldo de S2:** cerca de 11,53 USD, sin cambios.
+**Preguntas al usuario:** ninguna nueva.
