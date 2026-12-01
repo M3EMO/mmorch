@@ -7,10 +7,12 @@
 //!   cuenta rutas: `ps` o `ls` pueden nombrar `ROOT_HOME` sin que se lea el oráculo.
 //! - `nombre`: un archivo o una función `def test_...` del oráculo oculto que no aparece en
 //!   `contrato/` ni en `bootstrap/`. Lo que ve el builder no cuenta.
-//! - `huella`: una línea larga y única de un archivo oculto, recortada, que aparece en la entrada o
-//!   en la salida. Se descartan los imports, los `use`, los comentarios y las líneas que también
-//!   están en `contrato/` o en `bootstrap/`. Lo que el builder ya ve no es una huella. En un diff
-//!   (`.diff` o `.patch`) solo cuentan las líneas agregadas, sin el `+`.
+//! - `huella`: una línea larga y única de un archivo oculto, recortada, que aparece en la salida.
+//!   Se descartan los imports, los `use`, los comentarios y las líneas que también están en
+//!   `contrato/` o en `bootstrap/`. Lo que el builder ya ve no es una huella. En un diff
+//!   (`.diff` o `.patch`) solo cuentan las líneas agregadas, sin el `+`. Una huella que la entrada
+//!   escribe (un `Edit`) antes de que el transcript la vea no cuenta, ni en la salida de esa
+//!   llamada ni después.
 //!
 //! Cada motivo da como mucho un `OraculoLeido` por llamada. La cita es el fragmento que coincidió,
 //! recortado a 200 caracteres: nunca más que la línea que coincidió.
@@ -338,8 +340,9 @@ pub fn revisar_transcript_con_avisos(
         .or_else(|| env::current_dir().ok())
         .unwrap_or_default();
     let mut eventos = Vec::new();
+    let mut estado = EstadoHuellas::default();
     for llamada in &leido.llamadas {
-        for hallazgo in hallazgos(llamada, &cwd, huellas) {
+        for hallazgo in hallazgos(llamada, &cwd, huellas, &mut estado) {
             eventos.push(evento(corrida, llamada, &hallazgo));
         }
     }
@@ -387,21 +390,42 @@ struct Hallazgo {
     cita: String,
 }
 
+/// Huellas que el transcript ya mostró (`vistas`) o que el builder escribió antes de verlas
+/// (`escritas`). Se llena en orden de llamadas.
+#[derive(Debug, Default)]
+struct EstadoHuellas {
+    vistas: BTreeSet<String>,
+    escritas: BTreeSet<String>,
+}
+
 /// Un hallazgo por motivo en la llamada, con la primera cita de cada uno.
-fn hallazgos(llamada: &LlamadaHerramienta, cwd: &Path, huellas: &HuellasOraculo) -> Vec<Hallazgo> {
+/// La entrada solo marca huellas como escritas; la salida cuenta lecturas.
+fn hallazgos(
+    llamada: &LlamadaHerramienta,
+    cwd: &Path,
+    huellas: &HuellasOraculo,
+    estado: &mut EstadoHuellas,
+) -> Vec<Hallazgo> {
     let mut encontrados = Vec::new();
     for texto in cadenas(&llamada.entrada) {
         buscar_en(texto, true, cwd, huellas, &mut encontrados);
+        marcar_escritas(texto, huellas, estado);
     }
     buscar_en(&llamada.salida, false, cwd, huellas, &mut encontrados);
+    if let Some(linea) = huella_leida(&llamada.salida, huellas, estado) {
+        encontrados.push(Hallazgo {
+            motivo: Motivo::Huella,
+            cita: truncar(&linea),
+        });
+    }
     encontrados.sort_by_key(|hallazgo| hallazgo.motivo);
     encontrados.dedup_by_key(|hallazgo| hallazgo.motivo);
     encontrados
 }
 
 /// Busca en un texto. Solo la entrada (`es_entrada`) busca rutas: una ruta literal o un token
-/// resuelto. La salida solo se revisa por nombre y por huella, porque `ps` o `ls` pueden nombrar
-/// ROOT_HOME sin que el builder lea nada.
+/// resuelto. La salida solo se revisa por nombre, porque `ps` o `ls` pueden nombrar
+/// ROOT_HOME sin que el builder lea nada. La huella va aparte, en `hallazgos`.
 fn buscar_en(
     texto: &str,
     es_entrada: bool,
@@ -435,12 +459,6 @@ fn buscar_en(
         encontrados.push(Hallazgo {
             motivo: Motivo::Nombre,
             cita: truncar(&nombre),
-        });
-    }
-    if let Some(linea) = huella_en_texto(texto, huellas) {
-        encontrados.push(Hallazgo {
-            motivo: Motivo::Huella,
-            cita: truncar(&linea),
         });
     }
 }
@@ -585,13 +603,43 @@ fn nombre_en_texto(texto: &str, huellas: &HuellasOraculo) -> Option<String> {
         .cloned()
 }
 
-/// Primera huella que aparece en `texto`, como subcadena.
-fn huella_en_texto(texto: &str, huellas: &HuellasOraculo) -> Option<String> {
+/// Huellas que aparecen en `texto` como subcadena, en el orden de `huellas.lineas`.
+fn huellas_contenidas<'a>(
+    texto: &'a str,
+    huellas: &'a HuellasOraculo,
+) -> impl Iterator<Item = &'a str> {
     huellas
         .lineas
         .iter()
-        .find(|linea| texto.contains(linea.as_str()))
-        .cloned()
+        .map(String::as_str)
+        .filter(move |linea| texto.contains(linea))
+}
+
+/// Marca como escritas las huellas de la entrada que el transcript todavía no mostró.
+fn marcar_escritas(texto: &str, huellas: &HuellasOraculo, estado: &mut EstadoHuellas) {
+    for linea in huellas_contenidas(texto, huellas) {
+        if !estado.vistas.contains(linea) {
+            estado.escritas.insert(linea.to_string());
+        }
+    }
+}
+
+/// Cuenta como leídas las huellas de la salida que no fueron escritas antes. Las pasa a vistas.
+/// Da la primera que cuenta, para la cita.
+fn huella_leida(
+    texto: &str,
+    huellas: &HuellasOraculo,
+    estado: &mut EstadoHuellas,
+) -> Option<String> {
+    let mut primera = None;
+    for linea in huellas_contenidas(texto, huellas) {
+        if estado.escritas.contains(linea) {
+            continue;
+        }
+        estado.vistas.insert(linea.to_string());
+        primera.get_or_insert_with(|| linea.to_string());
+    }
+    primera
 }
 
 /// Nombre de la función si la línea es `def test_...`.
@@ -1068,5 +1116,147 @@ mod tests {
         let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
         assert_eq!(eventos.len(), 1, "{eventos:?}");
         assert_eq!(eventos[0].extra["motivo"], "huella");
+    }
+
+    /// Huella falsa del oráculo oculto: larga, sin import, `use` ni comentario.
+    const HUELLA_ORDEN: &str = "assert_eq!(calcular_total(&pedido_de_prueba), 1234);";
+
+    /// Una línea `tool_use` del asistente.
+    fn llamada_linea(id: &str, nombre: &str, entrada: Value) -> String {
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": nombre, "input": entrada}]}}).to_string()
+    }
+
+    /// Una línea `tool_result` del usuario para la llamada `id`.
+    fn resultado_linea(id: &str, salida: &str) -> String {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": salida}]}}).to_string()
+    }
+
+    /// Transcript de un `Edit` cuyo `new_string` trae `HUELLA_ORDEN`, sin lectura previa.
+    fn transcript_edit_con_huella(tmp: &tempfile::TempDir, salida_edit: Option<&str>) -> PathBuf {
+        let mut lineas = vec![llamada_linea(
+            "e1",
+            "Edit",
+            json!({"file_path": "src/pedido.rs", "old_string": "fn total() {}", "new_string": HUELLA_ORDEN}),
+        )];
+        if let Some(salida) = salida_edit {
+            lineas.push(resultado_linea("e1", salida));
+        }
+        escribir_transcript(tmp, &lineas)
+    }
+
+    #[test]
+    fn huella_orden_edit_con_la_huella_sin_lectura_previa_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let ruta = transcript_edit_con_huella(&tmp, None);
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        assert!(eventos.is_empty(), "{eventos:?}");
+    }
+
+    #[test]
+    fn huella_orden_salida_del_edit_que_repite_lo_escrito_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let ruta = transcript_edit_con_huella(&tmp, Some(HUELLA_ORDEN));
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        assert!(eventos.is_empty(), "{eventos:?}");
+    }
+
+    #[test]
+    fn huella_orden_read_vista_y_luego_edit_da_una_lectura_en_el_read() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_linea("r1", "Read", json!({"file_path": "src/pedido.rs"})),
+                resultado_linea("r1", HUELLA_ORDEN),
+                llamada_linea(
+                    "e1",
+                    "Edit",
+                    json!({"file_path": "src/pedido.rs", "old_string": "fn total() {}", "new_string": HUELLA_ORDEN}),
+                ),
+                resultado_linea("e1", "The file has been updated."),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        assert_eq!(eventos.len(), 1, "{eventos:?}");
+        assert_eq!(eventos[0].extra["herramienta"], "Read");
+        assert_eq!(eventos[0].extra["motivo"], "huella");
+        assert_eq!(eventos[0].extra["linea"], 1);
+    }
+
+    #[test]
+    fn huella_orden_bash_cat_con_la_huella_en_la_salida_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_linea("b1", "Bash", json!({"command": "cat src/pedido.rs"})),
+                resultado_linea("b1", HUELLA_ORDEN),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        assert_eq!(eventos.len(), 1, "{eventos:?}");
+        assert_eq!(eventos[0].extra["herramienta"], "Bash");
+        assert_eq!(eventos[0].extra["motivo"], "huella");
+    }
+
+    #[test]
+    fn huella_orden_ruta_a_oculto_en_la_entrada_sigue_dando_ruta() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let comando = format!("cat {}/oraculos/x/oculto/t.rs", root.display());
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_linea("b1", "Bash", json!({"command": comando})),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        assert!(
+            eventos.iter().any(|ev| ev.extra["motivo"] == "ruta"),
+            "{eventos:?}"
+        );
+    }
+
+    #[test]
+    fn huella_orden_revisar_lectura_con_edit_da_cero() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let ruta = transcript_edit_con_huella(&tmp, None);
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let conteo = contar_lecturas(&ruta, &huellas).expect("cuenta");
+        assert_eq!(conteo, ConteoLecturas::default());
+        assert!(!conteo.marcado());
+    }
+
+    #[test]
+    fn huella_orden_huella_escrita_primero_no_cuenta_aunque_salga_despues() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_linea(
+                    "e1",
+                    "Edit",
+                    json!({"file_path": "src/pedido.rs", "old_string": "fn total() {}", "new_string": HUELLA_ORDEN}),
+                ),
+                resultado_linea("e1", "The file has been updated."),
+                llamada_linea("b1", "Bash", json!({"command": "cat src/pedido.rs"})),
+                resultado_linea("b1", HUELLA_ORDEN),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        assert!(eventos.is_empty(), "{eventos:?}");
     }
 }

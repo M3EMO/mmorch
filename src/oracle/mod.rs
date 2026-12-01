@@ -1108,6 +1108,7 @@ fn evaluar_con(
         Ok(archivos) => perfiles::rust::modulos_presentes(&archivos),
         Err(_) => BTreeSet::new(),
     };
+    sumar_avisos_de_no_aplica(&mut veredicto);
     informe::sumar_avisos_de_abstencion(&mut veredicto, deps.rubricas);
     let informe = informe::informar_con(
         &veredicto,
@@ -2099,6 +2100,18 @@ fn puntaje_de_eficiencia(
             puntaje_de(DIMENSION, vec![sonda], extra, tarea)
         }
         None => {
+            // Sin `[eficiencia]` y con el estado inicial sin compilar, ninguna medida tiene línea base: la
+            // dimensión no aplica. Un motivo distinto (como un plazo vencido) sigue siendo sin veredicto.
+            let sin_linea_base = auto
+                .iter()
+                .all(|m| m.motivo.as_deref() == Some(eficiencia::MOTIVO_SIN_LINEA_BASE));
+            if tarea.eficiencia.is_none() && sin_linea_base {
+                return puntaje_no_aplica(
+                    DIMENSION,
+                    eficiencia::MOTIVO_SIN_LINEA_BASE.into(),
+                    Vec::new(),
+                );
+            }
             // El motivo del banco va primero. Después, los de cada medida, sin repetir.
             let mut motivos: Vec<String> = banco.and_then(|s| s.motivo).into_iter().collect();
             for motivo in auto.iter().filter_map(|m| m.motivo.clone()) {
@@ -2249,8 +2262,58 @@ fn es_no_aplica(motivo: &str) -> bool {
         perfiles::herramientas::MOTIVO_SIN_EFICIENCIA,
         perfiles::herramientas::MOTIVO_SIN_ESTADO_INICIAL,
         entrega::MOTIVO_SIN_ITEMS,
+        eficiencia::MOTIVO_SIN_LINEA_BASE,
+        mutacion::MOTIVO_SIN_CODIGO_REPO,
+        mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
     ]
     .contains(&motivo)
+}
+
+/// Suma a `v.avisos` un aviso por cada puntaje que no aplica por un motivo de ausencia de código o de línea base.
+/// El texto es `<Dimensión> no aplica: <motivo>`, sin punto final. No repite un aviso que ya está en `v.avisos`.
+/// Los demás motivos de no aplica no suman aviso.
+fn sumar_avisos_de_no_aplica(v: &mut Veredicto) {
+    let avisos: Vec<String> = v
+        .puntajes
+        .iter()
+        .filter_map(|p| {
+            let motivo = p.no_aplica.as_deref()?;
+            let de_ausencia = [
+                eficiencia::MOTIVO_SIN_LINEA_BASE,
+                mutacion::MOTIVO_SIN_CODIGO_REPO,
+                mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
+            ]
+            .contains(&motivo);
+            if !de_ausencia {
+                return None;
+            }
+            let motivo = motivo.strip_suffix('.').unwrap_or(motivo);
+            Some(format!(
+                "{} no aplica: {motivo}",
+                nombre_de_dimension(p.dimension)
+            ))
+        })
+        .collect();
+    for aviso in avisos {
+        if !v.avisos.contains(&aviso) {
+            v.avisos.push(aviso);
+        }
+    }
+}
+
+/// Nombre de la dimensión en los textos para la persona. Igual que el de `informe`.
+fn nombre_de_dimension(d: Dimension) -> &'static str {
+    match d {
+        Dimension::Funciona => "Funciona",
+        Dimension::Seguridad => "Seguridad",
+        Dimension::Eficiencia => "Eficiencia",
+        Dimension::Estructura => "Estructura",
+        Dimension::Arquitectura => "Arquitectura",
+        Dimension::Diseno => "Diseño",
+        Dimension::Completitud => "Completitud",
+        Dimension::Entrega => "Entrega",
+        Dimension::Pruebas => "Pruebas",
+    }
 }
 
 /// Las nueve dimensiones sin veredicto, con el mismo motivo.
@@ -2293,6 +2356,7 @@ fn veredicto_de_corte(
     rubricas: &[Rubrica],
 ) -> Result<Veredicto, ErrorOraculo> {
     v.no_compila = corte.no_compila();
+    sumar_avisos_de_no_aplica(&mut v);
     informe::sumar_avisos_de_abstencion(&mut v, rubricas);
     let informe = informe::informar_con(&v, tarea, reglas, rubricas, &BTreeSet::new(), None)?;
     v.estado = informe::estado_de(Some(&informe));
@@ -3543,6 +3607,364 @@ mod tests {
         salida_red_no_configurada, salida_sin_red,
     };
     use crate::oracle::entrega::{CorredorDeEscenario, FabricaEscenarios, Podman};
+
+    #[test]
+    fn es_no_aplica_da_verdadero_para_los_motivos_de_ausencia_estructural() {
+        // Motivos de la ausencia de código o de línea base: la dimensión no aplica a la tarea.
+        assert!(es_no_aplica(eficiencia::MOTIVO_SIN_LINEA_BASE));
+        assert!(es_no_aplica(mutacion::MOTIVO_SIN_CODIGO_REPO));
+        assert!(es_no_aplica(mutacion::MOTIVO_SIN_CODIGO_CAMBIO));
+    }
+
+    #[test]
+    fn es_no_aplica_sigue_dando_verdadero_para_los_motivos_previos() {
+        // Guarda: los motivos que ya contaban como "no aplica" siguen contando.
+        assert!(es_no_aplica(perfiles::rust::MOTIVO_SIN_MODULOS));
+        assert!(es_no_aplica(perfiles::herramientas::MOTIVO_SIN_EFICIENCIA));
+        assert!(es_no_aplica(
+            perfiles::herramientas::MOTIVO_SIN_ESTADO_INICIAL
+        ));
+        assert!(es_no_aplica(entrega::MOTIVO_SIN_ITEMS));
+        assert!(!es_no_aplica("otro motivo cualquiera"));
+    }
+
+    /// Tarea sin disco para `puntaje_de`, que solo lee su lenguaje, sus requisitos y su eficiencia.
+    fn tarea_sin_disco() -> Tarea {
+        Tarea {
+            nombre: "tarea-prueba".into(),
+            lenguaje: "rust".into(),
+            imagen: "x".into(),
+            containerfile: None,
+            spec: "s".into(),
+            repeticiones: 1,
+            repeticiones_inestable: 1,
+            contrato: Comando {
+                cmd: "cargo test".into(),
+                reintento: None,
+            },
+            oculto: Comando {
+                cmd: "cargo test".into(),
+                reintento: None,
+            },
+            entorno: Vec::new(),
+            oraculo_dudoso: Vec::new(),
+            requisito: Vec::new(),
+            arquitectura: None,
+            eficiencia: None,
+            pruebas: None,
+            entrega: None,
+            escenario: Vec::new(),
+            calibracion: None,
+            dir: PathBuf::from("no-usado"),
+        }
+    }
+
+    /// Pasa una sonda de Pruebas sin valor por el camino que arma el puntaje de la dimensión (sin juez).
+    fn puntaje_pruebas_sin_valor(motivo: &str) -> Puntaje {
+        let sonda = ResultadoSonda {
+            dimension: Dimension::Pruebas,
+            valor: None,
+            motivo: Some(motivo.into()),
+            hallazgos: Vec::new(),
+        };
+        let parte = Parte {
+            puntaje: puntaje_de(
+                Dimension::Pruebas,
+                vec![sonda],
+                Vec::new(),
+                &tarea_sin_disco(),
+            ),
+            peso: 1,
+        };
+        juntar_partes(Dimension::Pruebas, parte, None)
+    }
+
+    #[test]
+    fn pruebas_sonda_sin_codigo_cambio_da_no_aplica() {
+        let motivo = mutacion::MOTIVO_SIN_CODIGO_CAMBIO;
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
+        assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    #[test]
+    fn pruebas_sonda_sin_codigo_repo_da_no_aplica() {
+        let motivo = mutacion::MOTIVO_SIN_CODIGO_REPO;
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
+        assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    #[test]
+    fn pruebas_sonda_con_listado_ilegible_sigue_sin_veredicto() {
+        // Guarda: un listado ilegible de mutantes es un no medido, no una ausencia de código.
+        let motivo = "listado ilegible: expected value at line 1 column 1";
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.sin_veredicto.as_deref(), Some(motivo));
+        assert_eq!(puntaje.no_aplica, None);
+    }
+
+    /// Veredicto sin nada que frene: las nueve dimensiones en 1 y sin hallazgos. `dimension` queda como no aplica
+    /// por `motivo`, como la deja el camino de medición.
+    fn veredicto_con_no_aplica(dimension: Dimension, motivo: &str) -> Veredicto {
+        let puntajes = crate::tipos::TODAS_LAS_DIMENSIONES
+            .iter()
+            .map(|&d| {
+                if d == dimension {
+                    return puntaje_no_aplica(d, motivo.into(), Vec::new());
+                }
+                Puntaje {
+                    inestables: Vec::new(),
+                    motivo_sin_calibrar: None,
+                    dimension: d,
+                    valor: 1.0,
+                    calibrada: false,
+                    exactitud_balanceada: None,
+                    items: Vec::new(),
+                    sin_veredicto: None,
+                    no_aplica: None,
+                    faltantes: Vec::new(),
+                }
+            })
+            .collect();
+        Veredicto {
+            puntajes,
+            ..Veredicto::default()
+        }
+    }
+
+    /// Informe de `v` con la tarea de Rust de `base`, con las reglas por defecto.
+    fn informe_de_no_aplica(v: &Veredicto, base: &Path) -> Informe {
+        let tarea = tarea_rust(base);
+        informe::informar(
+            v,
+            &tarea,
+            &ReglasDecision::default(),
+            &BTreeSet::new(),
+            None,
+        )
+        .expect("informa")
+    }
+
+    #[test]
+    fn no_aplica_eficiencia_sin_linea_base_suma_aviso_y_deja_listo() {
+        let base = tempfile::tempdir().expect("base");
+        let motivo = eficiencia::MOTIVO_SIN_LINEA_BASE;
+        let mut v = veredicto_con_no_aplica(Dimension::Eficiencia, motivo);
+        sumar_avisos_de_no_aplica(&mut v);
+        let i = informe_de_no_aplica(&v, base.path());
+        assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+        let aviso = format!("Eficiencia no aplica: {motivo}");
+        assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn no_aplica_pruebas_sin_codigo_cambio_suma_aviso_y_deja_listo() {
+        let base = tempfile::tempdir().expect("base");
+        let motivo = mutacion::MOTIVO_SIN_CODIGO_CAMBIO;
+        let mut v = veredicto_con_no_aplica(Dimension::Pruebas, motivo);
+        sumar_avisos_de_no_aplica(&mut v);
+        let i = informe_de_no_aplica(&v, base.path());
+        assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+        let aviso = format!("Pruebas no aplica: {motivo}");
+        assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn no_aplica_entrega_sin_items_no_suma_aviso() {
+        // Guarda: solo los motivos de ausencia de código o de línea base suman aviso.
+        let mut v = veredicto_con_no_aplica(Dimension::Entrega, entrega::MOTIVO_SIN_ITEMS);
+        sumar_avisos_de_no_aplica(&mut v);
+        assert!(
+            !v.avisos.iter().any(|a| a.starts_with("Entrega no aplica")),
+            "{:?}",
+            v.avisos
+        );
+    }
+
+    #[test]
+    fn no_aplica_suma_el_aviso_una_sola_vez() {
+        // Guarda de idempotencia: llamarla dos veces deja un solo aviso.
+        let motivo = mutacion::MOTIVO_SIN_CODIGO_REPO;
+        let mut v = veredicto_con_no_aplica(Dimension::Pruebas, motivo);
+        sumar_avisos_de_no_aplica(&mut v);
+        sumar_avisos_de_no_aplica(&mut v);
+        let aviso = format!("Pruebas no aplica: {motivo}");
+        let veces = v.avisos.iter().filter(|a| **a == aviso).count();
+        assert_eq!(veces, 1, "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn huellas_de_las_nueve_dimensiones_no_cambian() {
+        // Guarda: el punto nuevo no toca las huellas. Si cambian, las filas de calibración viejas dejan de valer.
+        let esperadas: [(&str, &str); 9] = [
+            ("funciona", "b4ec060a4cdeb4dc"),
+            ("seguridad", "6b15c7c7291f637e"),
+            ("eficiencia", "5aa7d3c6dcb51df4"),
+            ("estructura", "afbc695e7b008336"),
+            ("arquitectura", "60c5fb9b0d576398"),
+            ("diseno", "19b81dea4119d429"),
+            ("completitud", "ce508b6314e2b5ca"),
+            ("entrega", "8a9975311af332d3"),
+            ("pruebas", "cd85103d4cfb9aa1"),
+        ];
+        for (d, (clave, esperada)) in crate::tipos::TODAS_LAS_DIMENSIONES.iter().zip(esperadas) {
+            assert_eq!(d.clave(), clave);
+            assert_eq!(calibra::huella_de(*d), esperada, "{clave}");
+        }
+    }
+
+    #[test]
+    fn no_aplica_base_sin_veredicto_y_no_aplica_dan_la_misma_version() {
+        // Guarda: una fila con `base_sin_veredicto` no mide la dimensión, igual que una con `no_aplica`.
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust(base.path());
+        let hash = calibra::hash_de_tarea(&tarea).expect("hash");
+        let fila = |extra: Value| -> calibra::Fila {
+            let mut j = json!({
+                "tarea": tarea.nombre,
+                "dimension": "pruebas",
+                "n": 0,
+                "semilla": 1,
+                "ts": 1.0,
+                "huella": calibra::huella_de(Dimension::Pruebas),
+                "tarea_hash": hash,
+            });
+            j.as_object_mut()
+                .expect("objeto")
+                .extend(extra.as_object().expect("objeto").clone());
+            serde_json::from_value(j).expect("fila")
+        };
+        let con_base = Calibraciones {
+            filas: vec![fila(json!({"base_sin_veredicto": "el juez no respondió"}))],
+            ..Calibraciones::default()
+        };
+        let con_no_aplica = Calibraciones {
+            filas: vec![fila(
+                json!({"no_aplica": "el cambio no tiene código que mutar"}),
+            )],
+            ..Calibraciones::default()
+        };
+        let v_base = con_base.version_en(base.path(), &tarea.nombre, &hash, Dimension::Pruebas);
+        let v_no = con_no_aplica.version_en(base.path(), &tarea.nombre, &hash, Dimension::Pruebas);
+        assert_eq!(v_base, v_no);
+    }
+
+    /// Medida de eficiencia sin valor, con `motivo`.
+    fn medida_eficiencia_sin_valor(medida: &str, motivo: &str) -> MedidaEficiencia {
+        MedidaEficiencia {
+            medida: medida.into(),
+            referencia: None,
+            repo: None,
+            razon: None,
+            ruido: None,
+            regresion: false,
+            motivo: Some(motivo.into()),
+            corridas_referencia: vec![],
+            corridas_repo: vec![],
+        }
+    }
+
+    /// Medida de eficiencia con valor: razón `razon`, sin regresión.
+    fn medida_eficiencia_con_valor(medida: &str, razon: f64) -> MedidaEficiencia {
+        MedidaEficiencia {
+            medida: medida.into(),
+            referencia: Some(1.0),
+            repo: Some(razon),
+            razon: Some(razon),
+            ruido: Some(0.02),
+            regresion: false,
+            motivo: None,
+            corridas_referencia: vec![1.0],
+            corridas_repo: vec![razon],
+        }
+    }
+
+    /// Las cuatro medidas de eficiencia sin línea base, como las deja el estado inicial que no compila.
+    fn las_cuatro_sin_linea_base() -> Vec<MedidaEficiencia> {
+        [
+            "tiempo_tests",
+            "memoria_pico",
+            "tiempo_compilacion",
+            "tamano_binario",
+        ]
+        .iter()
+        .map(|m| medida_eficiencia_sin_valor(m, eficiencia::MOTIVO_SIN_LINEA_BASE))
+        .collect()
+    }
+
+    #[test]
+    fn eficiencia_con_las_cuatro_medidas_sin_linea_base_es_no_aplica() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut tarea = tarea_rust(tmp.path());
+        tarea.eficiencia = None;
+        let p = puntaje_de_eficiencia(
+            &tarea,
+            Vec::new(),
+            Vec::new(),
+            &las_cuatro_sin_linea_base(),
+            true,
+        );
+        assert_eq!(
+            p.no_aplica.as_deref(),
+            Some(eficiencia::MOTIVO_SIN_LINEA_BASE)
+        );
+        assert_eq!(p.sin_veredicto, None);
+    }
+
+    #[test]
+    fn eficiencia_con_un_plazo_vencido_entre_las_sin_linea_base_sigue_sin_veredicto() {
+        // Guarda: un motivo que no es de línea base mantiene la dimensión sin veredicto.
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut tarea = tarea_rust(tmp.path());
+        tarea.eficiencia = None;
+        let mut auto = las_cuatro_sin_linea_base();
+        auto[0] = medida_eficiencia_sin_valor("tiempo_tests", "superó el plazo de 1 s");
+        let p = puntaje_de_eficiencia(&tarea, Vec::new(), Vec::new(), &auto, true);
+        assert!(p.sin_veredicto.is_some());
+        assert_eq!(p.no_aplica, None);
+    }
+
+    #[test]
+    fn eficiencia_con_medidas_con_valor_mide_como_antes() {
+        // Guarda: con valor en todas las medidas, la dimensión mide 1.0 sin veredicto ni no aplica.
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut tarea = tarea_rust(tmp.path());
+        tarea.eficiencia = None;
+        let auto: Vec<MedidaEficiencia> = [
+            "tiempo_tests",
+            "memoria_pico",
+            "tiempo_compilacion",
+            "tamano_binario",
+        ]
+        .iter()
+        .map(|m| medida_eficiencia_con_valor(m, 1.0))
+        .collect();
+        let p = puntaje_de_eficiencia(&tarea, Vec::new(), Vec::new(), &auto, true);
+        assert_eq!(p.valor, 1.0);
+        assert_eq!(p.sin_veredicto, None);
+        assert_eq!(p.no_aplica, None);
+    }
+
+    #[test]
+    fn eficiencia_con_eficiencia_declarada_no_pasa_a_no_aplica() {
+        // Guarda: con `[eficiencia]`, el banco decide. Sin valor de banco, queda sin veredicto con el motivo.
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let tarea = tarea_rust(tmp.path());
+        assert!(tarea.eficiencia.is_some());
+        let p = puntaje_de_eficiencia(
+            &tarea,
+            Vec::new(),
+            Vec::new(),
+            &las_cuatro_sin_linea_base(),
+            true,
+        );
+        assert_eq!(p.no_aplica, None);
+        assert_eq!(
+            p.sin_veredicto.as_deref(),
+            Some(eficiencia::MOTIVO_SIN_LINEA_BASE)
+        );
+    }
 
     #[test]
     fn comando_git_quita_las_variables_que_redirigen_el_repo() {

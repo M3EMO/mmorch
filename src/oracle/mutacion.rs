@@ -20,6 +20,11 @@ use crate::tipos::{Dimension, Hallazgo};
 
 const DIMENSION: Dimension = Dimension::Pruebas;
 const SONDA: &str = "cargo-mutants";
+
+/// Motivo de "no aplica" cuando el listado no trae mutantes. El repo no tiene nada que mutar.
+pub(crate) const MOTIVO_SIN_CODIGO_REPO: &str = "el repo no tiene código que mutar";
+/// Motivo de "no aplica" cuando ningún mutante cae dentro del cambio.
+pub(crate) const MOTIVO_SIN_CODIGO_CAMBIO: &str = "el cambio no tiene código que mutar";
 /// Reporte que deja el comando dentro de `/salida`. Ver `comando_de_corrida`.
 pub(crate) const ARCHIVO_OUTCOMES: &str = "outcomes.json";
 /// Líneas `test ... FAILED` de cada log de la corrida, con su ruta. Ver `comando_de_corrida`.
@@ -1036,7 +1041,7 @@ fn medir_mutantes(
         return desde_sonda(ResultadoSonda {
             dimension: DIMENSION,
             valor: None,
-            motivo: Some("sin mutantes para medir: el listado no trae mutantes".into()),
+            motivo: Some(MOTIVO_SIN_CODIGO_REPO.into()),
             hallazgos: Vec::new(),
         });
     }
@@ -1047,8 +1052,7 @@ fn medir_mutantes(
                 .filter(|n| dentro_del_cambio(n, c))
                 .collect();
             if dentro.is_empty() {
-                let motivo = "ningún mutante cae dentro del cambio";
-                return desde_sonda(sin_veredicto(DIMENSION, motivo));
+                return desde_sonda(sin_veredicto(DIMENSION, MOTIVO_SIN_CODIGO_CAMBIO));
             }
             dentro
         }
@@ -1391,8 +1395,19 @@ mod tests {
         let ej = con_listado_y_corrida("[]".into(), corrida_de(&NOMBRES[..1]));
         let r = sonda_mutacion(&ej, &t);
         assert_eq!(r.sonda.valor, None);
+        assert_eq!(r.sonda.motivo.as_deref(), Some(MOTIVO_SIN_CODIGO_REPO));
+        assert!(corridas(&ej).is_empty());
+    }
+
+    #[test]
+    fn mutacion_listado_ilegible_no_usa_motivos_de_sin_codigo() {
+        let t = tarea_pruebas(3);
+        let ej = con_listado_y_corrida("{no es json".into(), corrida_de(&NOMBRES[..1]));
+        let r = sonda_mutacion(&ej, &t);
+        assert_eq!(r.sonda.valor, None);
         let motivo = r.sonda.motivo.unwrap_or_default();
-        assert!(motivo.starts_with("sin mutantes para medir"), "{motivo}");
+        assert_ne!(motivo, MOTIVO_SIN_CODIGO_REPO);
+        assert_ne!(motivo, MOTIVO_SIN_CODIGO_CAMBIO);
         assert!(corridas(&ej).is_empty());
     }
 
@@ -1768,10 +1783,11 @@ mod tests {
         let cambios = cambio_en("src/a.rs", 500, 600);
         let r = sonda_mutacion_en(&ej, &tarea_pruebas(10), Some(&cambios));
         assert_eq!(r.sonda.valor, None);
-        let motivo = r.sonda.motivo.unwrap_or_default();
-        assert!(
-            motivo.contains("ningún mutante cae dentro del cambio"),
-            "{motivo}"
+        assert_eq!(
+            r.sonda.motivo.as_deref(),
+            Some(MOTIVO_SIN_CODIGO_CAMBIO),
+            "{:?}",
+            r.sonda.motivo
         );
         assert!(
             corridas(&ej).is_empty(),

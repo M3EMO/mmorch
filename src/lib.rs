@@ -857,11 +857,16 @@ fn colab_importar_corre(json: bool, pedido: colab_corre::PedidoImportarCorre) ->
     if let Some(minutos) = resumen.minutos {
         println!("minutos: {minutos:.1}");
     }
-    println!("gasto: {:.2} USD", resumen.gasto_usd);
+    println!("{}", linea_gasto(resumen.gasto_usd));
     if let Some(motivo) = &resumen.motivo {
         println!("no entra: {motivo}");
     }
     Ok(())
+}
+
+/// Línea `gasto:` del resumen de `colab importar --corre`.
+fn linea_gasto(gasto_usd: f64) -> String {
+    format!("gasto: {gasto_usd:.4} USD")
 }
 
 /// `oraculo pendientes`: arma el paquete de los tests pendientes, o importa el junit de Colab.
@@ -1766,6 +1771,12 @@ mod tests {
     use super::*;
     use clap::Parser;
     use serde_json::json;
+
+    #[test]
+    fn linea_gasto_imprime_cuatro_decimales() {
+        assert_eq!(linea_gasto(0.0013), "gasto: 0.0013 USD");
+        assert_eq!(linea_gasto(0.0), "gasto: 0.0000 USD");
+    }
 
     fn version_de(
         defectos: u32,
