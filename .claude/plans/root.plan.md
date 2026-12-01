@@ -18536,3 +18536,113 @@ Corrí el guion sobre `d3/home-d3`. Tiene tres problemas:
 
 **El saldo de S2:** cerca de 11,53 USD: 12,35 menos los 0,824 de la sesión 1.
 **Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
+
+## Vuelta del 2026-12-01 (115): las tareas de Z3, y la 181b
+
+**Estado.**
+- **La vuelta 114 está en 44f6bde0.** Las respuestas del usuario, literales:
+  - P136: "b) No si es estructural (Recommended)";
+  - P137: "a + c (Recommended)".
+- **El orquestador arregló `criterio-c.py`.** Sobre la sesión 1 cuenta 9 filas, saca 2 inválidas por la huella, y da A=0 y D=0.
+- **Los tres builders corrieron a la vez en Colab,** desde 26429833.
+- **La 180 terminó** (`laptop/tarea-180`, 0fd8306f): `src/observe/transcript.rs` y el informe. Su suite sin podman dio 4335/0/5.
+- **La 182 terminó** (`laptop/tarea-182`, 1854aea4): `src/lib.rs`, `tests/entrega.rs` y el informe. Su suite sin podman dio 4329/0/5. El test inestable ahora espera 20 s.
+- **La 181 quedó incompleta** (`laptop/tarea-181`, 6cdf4828). Hizo los puntos 1 y 2, y se detuvo en el 3: el `no_aplica` vive en `src/oracle/mod.rs`, que la tabla no nombraba. También cambió un literal en `tests/mutacion.rs`.
+- **El orquestador arma `laptop/cadena-182`** con las tres ramas, y corre la suite con podman.
+
+## 1. Las preguntas de los builders
+
+Leí los tres informes con `git -C ~/.cache/root-wt/local121 show`.
+
+### La Tarea 180
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | Una huella ya vista que vuelve a salir, por ejemplo en otro `cat`, cuenta otra vez | **Queda.** Son más eventos sobre la misma lectura. No cambia si la corrida es válida |
+| 2 | El brief chocaba: decía que una huella vista cuenta en la entrada, y que un `Read` seguido de un `Edit` da una sola lectura. El builder eligió que la entrada nunca cuente | **Queda. El error fue mío.** Si la huella ya se vio, su salida ya contó la lectura. Contarla otra vez en la entrada no agrega nada |
+| 3 | Un `Edit` con una huella ya vista no la marca como escrita, y su salida puede contarla otra vez | **Queda.** Es un evento más sobre una lectura que sí pasó |
+
+### La Tarea 181
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | ¿Se amplía la tabla con `src/oracle/mod.rs`? | **Sí, en la 181b.** El error fue mío: la tabla nombraba dónde nacen los motivos, no dónde se decide el `no_aplica` |
+| 2 | La referencia fija de Eficiencia guarda `MOTIVO_SIN_LINEA_BASE` en sus cuatro partes | **Queda.** Así, la medición contra la referencia da el mismo motivo, y no mide contra nada |
+| 3 | "No compila" se detecta por la falta de `lista.xml` y por `could not compile` o `error[E` en la salida. Un error del ejecutor nunca cuenta | **Queda.** Es la señal que pedía el brief, y es prudente: ante la duda, queda sin veredicto y frena |
+
+### La Tarea 182
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | ¿Subir la espera de todos los tests de podman? | **Queda que no.** Solo uno falló. Si otro falla, se arregla ese |
+| 2 | ¿Root debería esperar el fin del proceso con un evento, y no con una espera fija? | **Queda que no, por ahora.** Es código de producción, y el brief lo prohibía. Lo sumo a la lista de después de la validez |
+
+**Ninguna pregunta pide una tarea nueva, salvo la 181b.**
+
+## 2. El cambio de la 181 en `tests/mutacion.rs`
+
+**Queda.** El brief permitía editar un test de otro archivo si lee un literal que la tarea cambia. El test pedía el motivo viejo, "sin mutantes para medir", y la 181 lo cambió por el nuevo: "el repo no tiene código que mutar". Es exactamente ese caso.
+
+**Un detalle:** el nombre del test todavía dice el motivo viejo. La 181b lo cambia, sin tocar su contenido.
+
+## 3. La Tarea 181b
+
+Escribí `docs/builds/brief-local-181b.md`. Parte de `laptop/tarea-181`, en la rama `laptop/tarea-181b`.
+
+| Punto | Qué | Archivo |
+|---|---|---|
+| 1 | `es_no_aplica` suma los tres motivos nuevos | `src/oracle/mod.rs` |
+| 2 | Eficiencia da `no_aplica` si todas sus medidas traen `MOTIVO_SIN_LINEA_BASE` | `src/oracle/mod.rs` |
+| 3 | Pruebas da `no_aplica` con sus dos motivos nuevos. `juntar_partes` ya usa `es_no_aplica`, y un test lo prueba | `src/oracle/mod.rs` |
+| 4 | El aviso "<Dimensión> no aplica: <motivo>", solo para los tres motivos nuevos | `src/oracle/mod.rs` |
+| 5 | El nombre del test viejo de `tests/mutacion.rs` | `tests/mutacion.rs` |
+
+**Los tests en rojo:**
+- `es_no_aplica` da verdadero para los tres motivos;
+- Eficiencia con las cuatro medidas sin línea base da `no_aplica`;
+- con Eficiencia o Pruebas así, y el resto para `Listo`, la decisión es `Listo`, con el aviso. Hoy es `SinDecision`.
+
+**Las guardas:** un plazo vencido o un listado ilegible siguen sin veredicto; Entrega no suma aviso; la calibración da lo mismo con la base sin veredicto que con `no_aplica`; y las nueve huellas son las de Z2.
+
+**Costo:** cerca de 0,8 USD de lista, 30 minutos y 0,05 unidades.
+
+## 4. Los pasos de Z3, actualizados
+
+**Antes de la mezcla:**
+1. **La 181b,** y su mezcla en `laptop/cadena-182`. La cadena trae la 180, la 181, la 181b y la 182.
+2. **La suite con podman de la cadena,** otra vez, con la 181b.
+3. **El test inestable de la 182, veinte veces,** con la suite cargada.
+4. **`r00t corre revisar-lectura`,** con el binario de la cadena, sobre los 11 transcripts de la sesión 1. Lo esperado es 0 lecturas en todos.
+5. **El estado** con el binario de la cadena calibra las mismas seis dimensiones que Z2.
+6. **El borrador de la PR,** con el modelo de `pr-171-177.md`: qué trae cada tarea, la base y la punta, el diff vacío, las decisiones P136 b y P137 a y c, las pruebas, los límites y los costos.
+
+**Después de la orden del usuario:**
+7. **El árbol** de Z3 es el de `laptop/cadena-182`. `git diff 26429833 <Z3>` sale vacío en `rubricas/`, `imagenes/`, `tools/colab/`, `src/corre/`, `src/oracle/calibra.rs`, `src/oracle/calibra/` y `src/oracle/juez.rs`.
+8. **El binario:** el release de la cadena se copia a `colab-pruebas/congelado-<Z3>/r00t`, con su SHA en `registro.md`.
+9. **`d3/z.env`** pasa a Z3. El viejo queda como `d3/z.env.2642983`.
+10. **Las anulaciones de siete filas,** primero en la copia y después en el real, con un respaldo de `colab-corre.json`. Con P136 b, son las dos de la huella y las cinco `sin_decision`. El motivo: "Z3 cambia la regla que decidió esta corrida (vuelta 114)".
+11. **Los paquetes de las sesiones 2 y 3,** con Z3. Los viejos, armados con Z2, quedan con el sufijo `.z2`. La sesión 2 empieza con las siete tareas repetidas.
+12. **En la sesión 2,** el orquestador mira la primera vuelta antes de dejar seguir la sesión.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La Tarea 181b | Nada | Colab, builder | Cerca de 0,8 USD de lista, y 0,05 unidades | Cerca de 30 minutos | No |
+| 2 | La cadena 182 con la 181b, su suite, el test inestable 20 veces, `revisar-lectura` y el estado | El paso 1 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 3 | El borrador de la PR de la 180, la 181, la 181b y la 182 | El paso 2 | Laptop, orquestador | 0 USD | Cerca de 15 minutos | No |
+| 4 | La PR | El paso 3 | — | — | — | **Sí: la orden de mezcla** |
+| 5 | Los pasos de Z3, con las siete anulaciones | El paso 4 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 6 | Los paquetes de las sesiones 2 y 3, con Z3 | El paso 5 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 7 | Las sesiones 2 y 3: 20 tareas nuevas y 7 repetidas | El paso 6 | Colab | De 20 a 33 USD de lista, de 1,6 a 3,5 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 8 | Las tareas cortadas, en un paquete extra | El paso 7 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 9 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 7 y 8 | Planner | Cupo | Una vuelta | No |
+| 10 | Si el análisis lo pide: una segunda pasada | El paso 9 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 11 | P98 c: abrir el final | El paso 9, o el 10 | Laptop | Según la regla del final | Según el final | No |
+| 12 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 11 | Colab | Según el final | Según el final | No |
+| 13 | El informe de cierre del hito 1, con c como límite de D3 por P137 a | El paso 12 | Planner | Cupo | Una vuelta | No |
+| 14 | El borrado de memora y brasa, si el dataset calibra | El paso 12 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en los tests de podman, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
+**El saldo de S2:** cerca de 11,53 USD, sin cambios.
+**Preguntas al usuario:** ninguna nueva.
