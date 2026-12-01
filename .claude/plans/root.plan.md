@@ -19024,3 +19024,117 @@ Escribí `docs/builds/brief-local-184.md`. Parte de 8a27a0f8.
 **Los pasos 1, 2 y 3 corren en paralelo,** en tres runtimes de Colab.
 **El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota al terminar.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-12-01 (120): la 183b, las preguntas de la 183 y la 184, y lo que falta antes de la PR de Z4
+
+**Estado.**
+- **La vuelta 119 está en 0a2fec66.** El primer commit cortó por un plazo, y un builder-184 arrancó sin su brief: no construyó nada, y costó 0,13 USD.
+- **La Tarea 183** está en `laptop/tarea-183` (faea45c5). La suite con podman de `laptop/cadena-183` dio 4368/0/5.
+- **La reproducción real de ron con la 183 dio un defecto:** "estado inicial sin lock: cargo metadata falló con código 101". `COMANDO_LOCK` no llevaba `PRELUDIO`, y cargo no veía el reemplazo de fuente hacia `vendor/`.
+- **El orquestador escribió el brief corto de la 183b.** La 183b está en `laptop/tarea-183b` (79b0c721 y 8b712d2c), y costó 0,53 USD.
+- **Con la 183b, la reproducción de ron da Eficiencia con valor 1,0,** con un aviso de carga ajena de 7,14 núcleos de 8.
+- **El estado con la 183** calibra las mismas seis dimensiones que Z3.
+- **La Tarea 184** está en `laptop/tarea-184` (cuatro commits, 0,66 USD). No comparte archivos con la 183 ni con la 183b.
+- **`laptop/cadena-184` (fb56692e)** es 8a27a0f8 con la 183, la 183b y la 184, sin conflictos. Su suite con podman corre ahora, con la reproducción de ron, el estado y `revisar-lectura`.
+- **La sesión 2 importó 7 vueltas:** dos de broot dan `listo`, d-watchexec-1df6e97ccc quedó inválida por la huella, y las de ron, heapless y bytes quedaron `sin_decision` por Eficiencia.
+
+## 1. La 183b
+
+**El brief contra la regla de la vuelta 106:**
+
+| Condición | ¿Cumple? |
+|---|---|
+| 1. Un defecto visto al verificar | **Sí:** la reproducción real de ron |
+| 2. Solo archivos de la tabla de la tarea madre | **Sí:** solo `src/oracle/inicial.rs`, de la tabla de la 183 |
+| 3. Sin conducta nueva | **Sí:** completa lo que pedía la 183, que el lock saliera del mismo caché. Sin el preludio, el comando no veía ese caché |
+| 4. En `registro.md`, y revisado antes de la PR | **Sí:** esta vuelta es la revisión. El brief todavía no está commiteado: el orquestador lo commitea con este plan |
+
+**El diff.** Leí `git diff faea45c5 laptop/tarea-183b`: 26 líneas en `inicial.rs` y el informe.
+- `COMANDO_LOCK` empieza ahora con el texto de `PRELUDIO`: exporta `CARGO_HOME` y copia `/cache/config.toml`. El resto del comando no cambia;
+- un comentario dice el porqué;
+- un test nuevo prueba que el comando empieza con `PRELUDIO` y trae `cp /cache/config.toml`;
+- el test viejo que revisaba los segmentos del comando ahora saca el preludio antes.
+
+**Las preguntas de la 183b:**
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | `COMANDO_LOCK` sigue siendo una `const`, con el texto del preludio copiado adentro, y no una función. Cambiarla obligaba a tocar tres usos en `mod.rs` | **Queda.** Una `const` de Rust no puede armarse con otra `const` de texto, salvo con una macro. La copia tiene un test que la vigila. **Después de la validez,** pasa a una función, con los tres usos de `mod.rs` |
+| 2 | `descarga.rs` tiene otro `COMANDO_LOCK`, privado, con `cargo generate-lockfile` | **Queda.** Es la fase de descarga, con red, y otro camino. No tiene el defecto: corre antes de que exista el vendor |
+
+**La 183b queda.**
+
+## 2. Las preguntas de la 183
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | El `no_aplica` de las sondas se perdía en `juntar_partes`: en el flujo completo, Eficiencia sin línea base daba sin veredicto vacío. El builder lo arregló ahí | **Queda.** `src/oracle/mod.rs` estaba en la tabla de la 183, y sin ese arreglo el punto 3 no se cumplía. **Es un hallazgo importante:** los tests unitarios de la 181b no lo vieron, porque armaban el puntaje a mano. El orquestador revisa en el diff que el cambio de `juntar_partes` toque solo ese camino, y que Pruebas siga dando `no_aplica` |
+| 2 | Con `[eficiencia]` en la tarea, un lock imposible no da `no_aplica` | **Queda.** Ninguna tarea del dataset trae `[eficiencia]`. Es la misma decisión de la 181b |
+| 3 | Con un lock imposible salen dos avisos: "estado inicial sin lock: …" y "Eficiencia no aplica: …" | **Quedan los dos.** El primero dice la causa, y el segundo el efecto en la decisión. Un lector necesita los dos |
+
+## 3. La 184, contra su brief
+
+Leí `git diff 8a27a0f8 laptop/tarea-184`: `transcript.rs`, `corrida.rs`, `cli.rs`, `lib.rs` y el informe. **Toca solo los archivos de la tabla.**
+
+- **`revisar_transcripts`** recibe la lista entera y su `desde`, y llama a `registrar_lecturas_en_orden`. Las tres llamadas pasan la lista entera: el paso g con 0, y las dos vueltas con su `desde`. **Es lo que pedía el brief.**
+- **El `Gate` de las líneas que no son JSON** sale solo para los transcripts desde `desde`.
+- **`revisar-lectura`** acepta `--transcript` varias veces.
+
+**Las preguntas de la 184:**
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | `registrar_lecturas` y `contar_lecturas` quedan casi sin uso, y no las borró | **Queda.** Son públicas, y sus tests siguen. Se borran después de la validez, si nadie las usa |
+| 2 | Un transcript que no existe, entre varios, da un error de uso antes de revisar nada | **Queda.** Es lo mismo que con uno solo |
+| 3 | Los avisos de líneas que no son JSON salen solo desde `desde` | **Queda.** Así no se repite el `Gate` de una fase ya revisada |
+
+**Ninguna respuesta pide un arreglo antes de la PR.** No escribo un brief corto.
+
+## 4. El aviso de carga ajena en la reproducción de ron
+
+**No cambia lo que se quería probar.** La reproducción tenía que mostrar que Eficiencia mide, en lugar de dar `no_aplica`. Midió, y dio 1,0.
+
+**El número sí puede estar movido por la carga.** Con 7,14 núcleos de 8 ocupados por la importación de D3 y una compilación, los tiempos de los dos lados se estiran. Eficiencia alterna los dos lados, así que la comparación aguanta mejor que un tiempo suelto. Igual, ese 1,0 no es una medición de D3, y no se usa como dato.
+
+**En Colab no pasa:** cada sesión corre sola en su runtime. Por P120 a, la carga ajena queda como aviso, sin cambiar el veredicto.
+
+## 5. Una regla nueva para lanzar builders
+
+**El builder-184 arrancó sin su brief,** porque el commit del plan cortó por un plazo. Costó 0,13 USD, y no construyó nada.
+
+**La regla:** antes de lanzar un builder, el orquestador revisa que el brief exista en la rama de la que parte el builder, con `git show <rama>:docs/builds/brief-local-N.md`. Si no está, no lo lanza.
+
+## 6. Los pasos de Z4, con la 183, la 183b y la 184
+
+**Lo que falta verificar antes de la PR,** sobre `laptop/cadena-184` (fb56692e):
+1. **La suite con podman,** en curso.
+2. **La reproducción de ron con el binario de la cadena:** Eficiencia con valor, y la línea base de Seguridad completa, sin el motivo "falta Cargo.lock" de `cargo audit` en el estado inicial.
+3. **`juntar_partes`:** el diff de la 183 toca solo el camino de las sondas `no_aplica`. Y Pruebas sigue dando `no_aplica` en un caso sin mutantes, en un test de la suite o en una evaluación local.
+4. **`revisar-lectura` con los transcripts en orden:** huella 0 en d-watchexec-1df6e97ccc de la sesión 2, y en las 11 vueltas de la sesión 1.
+5. **El estado** con el binario de la cadena calibra las mismas seis dimensiones que Z3.
+6. **El borrador de la PR,** con el modelo de `pr-180-182.md`: la 183, la 183b y la 184, la revisión de la 183b en esta vuelta, y los costos.
+
+**Después de la orden del usuario,** los pasos 8 a 13 de la vuelta 119, sin cambios: el árbol y el diff de Z4, el binario, `d3/z.env`, las anulaciones de la sesión 2, los paquetes con Z4, y la primera vuelta de cada sesión.
+
+## 7. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La sesión 2, en curso | Nada | Colab | Cerca de 17 USD de lista y 1,5 USD de API | Cerca de 3 horas más | No |
+| 2 | La verificación de la cadena 184: los cinco puntos de la sección 6 | Nada | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 3 | El borrador de la PR de la 183, la 183b y la 184 | El paso 2 | Laptop, orquestador | 0 USD | Minutos | No |
+| 4 | La PR | El paso 3 | — | — | — | **Sí: la orden de mezcla** |
+| 5 | Los pasos de Z4, con las anulaciones de la sesión 2 | Los pasos 1 y 4 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 6 | Los paquetes con Z4: las repetidas y la sesión 3 | El paso 5 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 7 | Las sesiones con Z4: cerca de 11 repetidas y 10 de la sesión 3 | El paso 6 | Colab | De 21 a 35 USD de lista, de 1,7 a 3,7 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 8 | Las tareas cortadas, en un paquete extra | El paso 7 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 9 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 7 y 8 | Planner | Cupo | Una vuelta | No |
+| 10 | Si el análisis lo pide: una segunda pasada | El paso 9 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 11 | P98 c: abrir el final | El paso 9, o el 10 | Laptop | Según la regla del final | Según el final | No |
+| 12 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 11 | Colab | Según el final | Según el final | No |
+| 13 | El informe de cierre del hito 1, con c como límite de D3 por P137 a | El paso 12 | Planner | Cupo | Una vuelta | No |
+| 14 | El borrado de memora y brasa, si el dataset calibra | El paso 12 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Después del hito 1,** la lista suma tres arreglos chicos: `COMANDO_LOCK` como función, el borrado de `registrar_lecturas` y `contar_lecturas` si nadie las usa, y una sola fuente del preludio de cargo.
+**El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota al terminar.
+**Preguntas al usuario:** ninguna nueva.
