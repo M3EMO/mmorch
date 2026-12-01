@@ -124,7 +124,7 @@ fn mutacion_contenedor_sin_cargo_mutants_da_sin_veredicto() {
 const RUST_CON_MUTANTS: &str = "localhost/root-oraculo-rust:2";
 
 #[test]
-fn mutacion_real_sin_mutantes_da_sin_mutantes_para_medir() {
+fn mutacion_real_sin_mutantes_no_tiene_codigo_que_mutar() {
     root::saltar_sin_podman!();
     asegurar_imagen(RUST_CON_MUTANTS);
     // Un repo sin funciones ni expresiones que mutar: el listado llega vacío.
