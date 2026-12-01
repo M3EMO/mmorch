@@ -13,6 +13,8 @@ pub mod entrega;
 pub mod evidencia;
 pub mod historial;
 pub mod informe;
+#[allow(dead_code)] // Temporal: el punto 2 lo conecta.
+mod inicial;
 pub mod juez;
 pub mod junit;
 pub mod mapa;
