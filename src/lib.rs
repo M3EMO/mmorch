@@ -1560,14 +1560,15 @@ fn corre_accion(json: bool, tarea: &str, config: &str, reanuda: Option<&str>) ->
     Ok(())
 }
 
-/// `corre revisar-lectura`: cuenta las lecturas del oráculo en el transcript. Solo imprime conteos.
-fn revisar_lectura_accion(json: bool, tarea: &str, transcript: &Path) -> Result<(), Error> {
+/// `corre revisar-lectura`: cuenta las lecturas del oráculo en los transcripts, en orden. Solo imprime
+/// conteos.
+fn revisar_lectura_accion(json: bool, tarea: &str, transcripts: &[PathBuf]) -> Result<(), Error> {
     let home_usuario = std::env::var_os("HOME").map(PathBuf::from);
     let conteo = revisar_lectura(
         &config::root_home(),
         home_usuario.as_deref(),
         tarea,
-        transcript,
+        transcripts,
     )?;
     if json {
         let objeto = json_revision_lectura(tarea, &conteo);
@@ -1578,20 +1579,23 @@ fn revisar_lectura_accion(json: bool, tarea: &str, transcript: &Path) -> Result<
     Ok(())
 }
 
-/// Cuenta las lecturas del oráculo de `tarea` en `transcript`, con `home` como ROOT_HOME. Es error de
-/// uso si el transcript no existe o si la tarea no tiene `oraculos/<tarea>/oculto/`. No escribe nada.
+/// Cuenta las lecturas del oráculo de `tarea` en `transcripts`, en orden, con `home` como ROOT_HOME. Es
+/// error de uso si algún transcript no existe o si la tarea no tiene `oraculos/<tarea>/oculto/`. No
+/// escribe nada.
 fn revisar_lectura(
     home: &Path,
     home_usuario: Option<&Path>,
     tarea: &str,
-    transcript: &Path,
+    transcripts: &[PathBuf],
 ) -> Result<observe::transcript::ConteoLecturas, Error> {
     oracle::pendientes::nombre_de_tarea_valido(tarea).map_err(Error::Uso)?;
-    if !transcript.is_file() {
-        return Err(Error::Uso(format!(
-            "no existe el transcript: {}",
-            transcript.display()
-        )));
+    for transcript in transcripts {
+        if !transcript.is_file() {
+            return Err(Error::Uso(format!(
+                "no existe el transcript: {}",
+                transcript.display()
+            )));
+        }
     }
     let oculto = home.join("oraculos").join(tarea).join("oculto");
     if !oculto.is_dir() {
@@ -1601,7 +1605,10 @@ fn revisar_lectura(
         )));
     }
     let huellas = observe::transcript::HuellasOraculo::armar(home, home_usuario, tarea)?;
-    Ok(observe::transcript::contar_lecturas(transcript, &huellas)?)
+    Ok(observe::transcript::contar_lecturas_en_orden(
+        transcripts,
+        &huellas,
+    )?)
 }
 
 /// Texto de `revisar-lectura`: los conteos y una línea de veredicto. Nunca la cita ni la huella.
@@ -2153,7 +2160,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let root = raiz_con_oculto_lib(&tmp);
         let ruta = transcript_revision(&tmp, &format!("salida: {LINEA_OCULTA_LIB}"));
-        let conteo = revisar_lectura(&root, None, "x", &ruta).expect("revisa");
+        let conteo = revisar_lectura(&root, None, "x", &[ruta]).expect("revisa");
         assert_eq!(conteo.huella, 1, "{conteo:?}");
         assert!(conteo.marcado());
         let texto = texto_revision_lectura("x", &conteo);
@@ -2169,7 +2176,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let root = raiz_con_oculto_lib(&tmp);
         let ruta = transcript_revision(&tmp, "nada que ver con el oráculo");
-        let conteo = revisar_lectura(&root, None, "x", &ruta).expect("revisa");
+        let conteo = revisar_lectura(&root, None, "x", &[ruta]).expect("revisa");
         assert_eq!(conteo, observe::transcript::ConteoLecturas::default());
         assert!(!conteo.marcado());
         let texto = texto_revision_lectura("x", &conteo);
@@ -2183,7 +2190,24 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let root = raiz_con_oculto_lib(&tmp);
         let falta = tmp.path().join("no-existe.jsonl");
-        let error = revisar_lectura(&root, None, "x", &falta).expect_err("debe fallar");
+        let error = revisar_lectura(&root, None, "x", std::slice::from_ref(&falta))
+            .expect_err("debe fallar");
+        match error {
+            Error::Uso(mensaje) => {
+                assert!(mensaje.contains(&falta.display().to_string()), "{mensaje}")
+            }
+            otro => panic!("se esperaba Uso, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn revisar_lectura_segundo_transcript_inexistente_da_error_de_uso_con_su_ruta() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = raiz_con_oculto_lib(&tmp);
+        let ruta = transcript_revision(&tmp, "x");
+        let falta = tmp.path().join("fase2-no-existe.jsonl");
+        let error =
+            revisar_lectura(&root, None, "x", &[ruta, falta.clone()]).expect_err("debe fallar");
         match error {
             Error::Uso(mensaje) => {
                 assert!(mensaje.contains(&falta.display().to_string()), "{mensaje}")
@@ -2199,7 +2223,7 @@ mod tests {
         fs::create_dir_all(root.join("oraculos/y")).expect("tarea sin oculto");
         let ruta = transcript_revision(&tmp, "x");
         let esperada = root.join("oraculos/y/oculto");
-        let error = revisar_lectura(&root, None, "y", &ruta).expect_err("debe fallar");
+        let error = revisar_lectura(&root, None, "y", &[ruta]).expect_err("debe fallar");
         match error {
             Error::Uso(mensaje) => assert!(
                 mensaje.contains(&esperada.display().to_string()),
@@ -2209,13 +2233,94 @@ mod tests {
         }
     }
 
+    /// Huella inventada para estos tests: no sale del dataset.
+    const HUELLA_FASES: &str = "assert contar_pedidos(tmp, \"fases-7\") == 4321";
+
+    /// `ROOT_HOME` con `oraculos/x/oculto/t.py` que trae `HUELLA_FASES` en un `def test_...`.
+    fn raiz_con_huella_de_fases(tmp: &tempfile::TempDir) -> PathBuf {
+        let root = tmp.path().canonicalize().expect("canónica").join("root");
+        let oculto = root.join("oraculos/x/oculto");
+        fs::create_dir_all(&oculto).expect("carpeta oculta");
+        fs::write(
+            oculto.join("t.py"),
+            format!("def test_fases(tmp):\n    {HUELLA_FASES}\n"),
+        )
+        .expect("escribe el oculto");
+        root
+    }
+
+    /// Escribe un transcript `nombre` con las líneas dadas. Devuelve su ruta.
+    fn transcript_de_lineas(tmp: &tempfile::TempDir, nombre: &str, lineas: &[String]) -> PathBuf {
+        let ruta = tmp.path().join(nombre);
+        fs::write(&ruta, lineas.join("\n")).expect("escribe el transcript");
+        ruta
+    }
+
+    /// Una llamada `tool_use` del asistente con `id`, `nombre` y `entrada`.
+    fn llamada_de(id: &str, nombre: &str, entrada: serde_json::Value) -> String {
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": nombre, "input": entrada}]}}).to_string()
+    }
+
+    /// Un `tool_result` del usuario para la llamada `id`.
+    fn resultado_de(id: &str, salida: &str) -> String {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": salida}]}}).to_string()
+    }
+
+    #[test]
+    fn revisar_lectura_huella_escrita_en_fase_1_y_leida_en_fase_2_da_cero() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = raiz_con_huella_de_fases(&tmp);
+        // Fase 1 (el builder): escribe la huella en un archivo nuevo.
+        let fase1 = transcript_de_lineas(
+            &tmp,
+            "fase1.jsonl",
+            &[
+                llamada_de(
+                    "w1",
+                    "Write",
+                    json!({"file_path": "docs/plan.md", "content": format!("# Plan\n{HUELLA_FASES}\n")}),
+                ),
+                resultado_de("w1", "File created successfully."),
+            ],
+        );
+        // Fase 2: lee ese archivo y ve la huella que la fase 1 escribió.
+        let fase2 = transcript_de_lineas(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_de("r1", "Read", json!({"file_path": "docs/plan.md"})),
+                resultado_de("r1", &format!("# Plan\n{HUELLA_FASES}\n")),
+            ],
+        );
+        let conteo = revisar_lectura(&root, None, "x", &[fase1, fase2]).expect("revisa");
+        assert_eq!(conteo.huella, 0, "{conteo:?}");
+        assert!(!conteo.marcado(), "{conteo:?}");
+    }
+
+    #[test]
+    fn revisar_lectura_solo_la_fase_2_con_la_huella_da_una_lectura() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = raiz_con_huella_de_fases(&tmp);
+        let fase2 = transcript_de_lineas(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_de("r1", "Read", json!({"file_path": "docs/plan.md"})),
+                resultado_de("r1", &format!("# Plan\n{HUELLA_FASES}\n")),
+            ],
+        );
+        let conteo = revisar_lectura(&root, None, "x", &[fase2]).expect("revisa");
+        assert!(conteo.huella >= 1, "{conteo:?}");
+        assert!(conteo.marcado(), "{conteo:?}");
+    }
+
     #[test]
     fn revisar_lectura_no_crea_ni_cambia_archivos_del_root_home() {
         let tmp = tempfile::TempDir::new().expect("temp dir");
         let root = raiz_con_oculto_lib(&tmp);
         let ruta = transcript_revision(&tmp, &format!("{LINEA_OCULTA_LIB}\ndef test_indice(tmp):"));
         let antes = archivos_con_bytes(&root);
-        let conteo = revisar_lectura(&root, None, "x", &ruta).expect("revisa");
+        let conteo = revisar_lectura(&root, None, "x", &[ruta]).expect("revisa");
         assert!(conteo.marcado(), "{conteo:?}");
         assert_eq!(archivos_con_bytes(&root), antes);
     }
