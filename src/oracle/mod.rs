@@ -3579,6 +3579,82 @@ mod tests {
         assert!(!es_no_aplica("otro motivo cualquiera"));
     }
 
+    /// Tarea sin disco para `puntaje_de`, que solo lee su lenguaje, sus requisitos y su eficiencia.
+    fn tarea_sin_disco() -> Tarea {
+        Tarea {
+            nombre: "tarea-prueba".into(),
+            lenguaje: "rust".into(),
+            imagen: "x".into(),
+            containerfile: None,
+            spec: "s".into(),
+            repeticiones: 1,
+            repeticiones_inestable: 1,
+            contrato: Comando {
+                cmd: "cargo test".into(),
+                reintento: None,
+            },
+            oculto: Comando {
+                cmd: "cargo test".into(),
+                reintento: None,
+            },
+            entorno: Vec::new(),
+            oraculo_dudoso: Vec::new(),
+            requisito: Vec::new(),
+            arquitectura: None,
+            eficiencia: None,
+            pruebas: None,
+            entrega: None,
+            escenario: Vec::new(),
+            calibracion: None,
+            dir: PathBuf::from("no-usado"),
+        }
+    }
+
+    /// Pasa una sonda de Pruebas sin valor por el camino que arma el puntaje de la dimensión (sin juez).
+    fn puntaje_pruebas_sin_valor(motivo: &str) -> Puntaje {
+        let sonda = ResultadoSonda {
+            dimension: Dimension::Pruebas,
+            valor: None,
+            motivo: Some(motivo.into()),
+            hallazgos: Vec::new(),
+        };
+        let parte = Parte {
+            puntaje: puntaje_de(
+                Dimension::Pruebas,
+                vec![sonda],
+                Vec::new(),
+                &tarea_sin_disco(),
+            ),
+            peso: 1,
+        };
+        juntar_partes(Dimension::Pruebas, parte, None)
+    }
+
+    #[test]
+    fn pruebas_sonda_sin_codigo_cambio_da_no_aplica() {
+        let motivo = mutacion::MOTIVO_SIN_CODIGO_CAMBIO;
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
+        assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    #[test]
+    fn pruebas_sonda_sin_codigo_repo_da_no_aplica() {
+        let motivo = mutacion::MOTIVO_SIN_CODIGO_REPO;
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
+        assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    #[test]
+    fn pruebas_sonda_con_listado_ilegible_sigue_sin_veredicto() {
+        // Guarda: un listado ilegible de mutantes es un no medido, no una ausencia de código.
+        let motivo = "listado ilegible: expected value at line 1 column 1";
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.sin_veredicto.as_deref(), Some(motivo));
+        assert_eq!(puntaje.no_aplica, None);
+    }
+
     /// Medida de eficiencia sin valor, con `motivo`.
     fn medida_eficiencia_sin_valor(medida: &str, motivo: &str) -> MedidaEficiencia {
         MedidaEficiencia {
