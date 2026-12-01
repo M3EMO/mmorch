@@ -7,10 +7,10 @@ Con `ROOT_SIN_PODMAN=1` y `tools/test-seguro.sh`:
 
 | Momento | Verdes | Fallas | Ignorados |
 |---|---|---|---|
-| Base (8a27a0f) | 4359 | 0 | 5 |
+| Base (8a27a0f) | no medida | no medida | no medida |
 | Final (1f67af7) | 4368 | 0 | 5 |
 
-La base sale de restar los 9 tests nuevos al final (7 del punto 1, 3 del punto 2, 2 del punto 3, menos 3 guardas ya contadas). Medí solo el final. Los tests con podman quedan para el orquestador.
+No medí la base aparte. Los hooks de los commits corrieron la suite entera en verde. Los tests nuevos son 7 (punto 1), 3 (punto 2) y 2 (punto 3).
 El hook no falló por tiempo en ningún commit. No hubo reintentos.
 Hubo dos reintentos por otro motivo: rustfmt pidió otro orden de `mod inicial;`, y clippy negó `dead_code`.
 
