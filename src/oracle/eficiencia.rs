@@ -1084,6 +1084,11 @@ fn cuatro_sin_valor(motivo: String) -> Vec<ResultadoMedida> {
     Vec::from(medidas.map(|m| sin_valor(m, motivo.clone())))
 }
 
+/// Las cuatro medidas sin línea base, sin correr nada. Se usa cuando el estado inicial no compila.
+pub(crate) fn cuatro_sin_linea_base() -> Vec<ResultadoMedida> {
+    cuatro_sin_valor(MOTIVO_SIN_LINEA_BASE.into())
+}
+
 /// Escribe el guion de medición en la carpeta de cada lado. El runner de memoria lo ejecuta desde ahí.
 fn escribir_guion(raiz: &Path) -> std::io::Result<()> {
     ["inicial", "repo"]

@@ -902,6 +902,8 @@ fn evaluar_con(
     let necesita_inicial = bootstrap.is_dir()
         && (partes.mide(Dimension::Seguridad)
             || (partes.mide(Dimension::Eficiencia) && tarea.lenguaje == "rust"));
+    // Con `Err`, Eficiencia de una tarea Rust no mide: no tiene línea base (Tarea 183, punto 3).
+    let mut inicial_fallida = false;
     let (carpeta_inicial, estado_inicial) = if necesita_inicial {
         let fabrica = |copia: &Path| -> Box<dyn EjecutorHerramienta> {
             (deps.herramientas)(&Preparada {
@@ -917,6 +919,7 @@ fn evaluar_con(
                 if !avisos.contains(&aviso) {
                     avisos.push(aviso);
                 }
+                inicial_fallida = true;
                 (bootstrap.clone(), None)
             }
         }
@@ -952,7 +955,11 @@ fn evaluar_con(
     // nuevos, sin memo ni reuso (Tarea 115).
     let mut avisos_eficiencia = Vec::new();
     let eficiencia_auto =
-        if partes.mide(Dimension::Eficiencia) && tarea.lenguaje == "rust" && bootstrap.is_dir() {
+        if !partes.mide(Dimension::Eficiencia) || tarea.lenguaje != "rust" || !bootstrap.is_dir() {
+            Vec::new()
+        } else if inicial_fallida {
+            eficiencia::cuatro_sin_linea_base()
+        } else {
             let ej_inicial = (deps.herramientas)(&Preparada {
                 repo: carpeta_inicial.clone(),
                 cache: cache.clone(),
@@ -969,8 +976,6 @@ fn evaluar_con(
                 &home.join("tmp"),
                 &mut avisos_eficiencia,
             )
-        } else {
-            Vec::new()
         };
     avisos.extend(avisos_eficiencia);
     // La sonda de lastre (Tarea 137): solo si `calibra` la pide. Corre después de Eficiencia: su filtro de tests
@@ -1785,9 +1790,12 @@ struct Parte {
 /// la dimensión queda sin veredicto con los motivos de sus partes. Los ítems son los del juez.
 /// Los faltantes de las dos partes pasan a la dimensión sin repetir un ítem.
 fn juntar_partes(dimension: Dimension, sondas: Parte, juez: Option<Parte>) -> Puntaje {
+    // Un `no_aplica` de la parte de sondas (Eficiencia sin línea base) cuenta como motivo. Si no, se pierde.
     let motivos: Vec<String> = [
         sondas.puntaje.sin_veredicto.clone(),
+        sondas.puntaje.no_aplica.clone(),
         juez.as_ref().and_then(|j| j.puntaje.sin_veredicto.clone()),
+        juez.as_ref().and_then(|j| j.puntaje.no_aplica.clone()),
     ]
     .into_iter()
     .flatten()
@@ -7186,6 +7194,8 @@ mod tests {
         repo: PathBuf,
         comandos: Comandos,
         resto: EficienciaFalsa,
+        /// Si `true`, el comando del lock falla con código 1: `cargo metadata` no resuelve.
+        falla_lock: bool,
     }
 
     impl EjecutorHerramienta for LockFalso {
@@ -7193,6 +7203,11 @@ mod tests {
             self.comandos.borrow_mut().push(cmd.to_string());
             if cmd == inicial::COMANDO_LOCK {
                 let mut salida = SalidaHerramienta::default();
+                if self.falla_lock {
+                    salida.codigo = 1;
+                    salida.stderr = "no resuelve".into();
+                    return Ok(salida);
+                }
                 salida
                     .archivos
                     .insert("Cargo.lock".into(), LOCK_SANO.into());
@@ -7223,6 +7238,22 @@ mod tests {
         rutas: RutasConLock,
         comandos: Comandos,
     ) -> impl Fn(&Preparada) -> Box<dyn EjecutorHerramienta> {
+        fabrica_de_lock_con(rutas, comandos, false)
+    }
+
+    /// Fábrica de `LockFalso` cuyo comando del lock no resuelve: `preparar` da `Err`.
+    fn fabrica_de_lock_que_no_resuelve(
+        rutas: RutasConLock,
+        comandos: Comandos,
+    ) -> impl Fn(&Preparada) -> Box<dyn EjecutorHerramienta> {
+        fabrica_de_lock_con(rutas, comandos, true)
+    }
+
+    fn fabrica_de_lock_con(
+        rutas: RutasConLock,
+        comandos: Comandos,
+        falla_lock: bool,
+    ) -> impl Fn(&Preparada) -> Box<dyn EjecutorHerramienta> {
         move |p: &Preparada| -> Box<dyn EjecutorHerramienta> {
             rutas
                 .borrow_mut()
@@ -7240,6 +7271,7 @@ mod tests {
                     ops: Some(6000.0),
                     cmds: Comandos::default(),
                 },
+                falla_lock,
             })
         }
     }
@@ -7330,6 +7362,54 @@ mod tests {
             !comandos.borrow().iter().any(|c| c == inicial::COMANDO_LOCK),
             "{:?}",
             comandos.borrow()
+        );
+    }
+
+    #[test]
+    fn estado_inicial_que_no_resuelve_da_eficiencia_no_aplica_sin_medir() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        // Sin `[eficiencia]`: la línea base vacía deja la dimensión no aplica, como en el punto 1.
+        tarea.eficiencia = None;
+        let comandos = Comandos::default();
+        let fabrica = fabrica_de_lock_que_no_resuelve(RutasConLock::default(), comandos.clone());
+        let v = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let efi = puntaje_de_prueba(&v, Dimension::Eficiencia);
+        assert_eq!(
+            efi.no_aplica.as_deref(),
+            Some(eficiencia::MOTIVO_SIN_LINEA_BASE),
+            "{efi:?} auto={:?}",
+            v.eficiencia_auto
+        );
+        assert_eq!(efi.sin_veredicto, None, "{efi:?}");
+        let aviso = format!(
+            "Eficiencia no aplica: {}",
+            eficiencia::MOTIVO_SIN_LINEA_BASE
+        );
+        assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
+        // El lado inicial no mide: ningún comando de lista de tests llega al ejecutor.
+        assert!(
+            !comandos
+                .borrow()
+                .iter()
+                .any(|c| *c == eficiencia::cmd_lista()),
+            "{:?}",
+            comandos.borrow()
+        );
+    }
+
+    #[test]
+    fn estado_inicial_que_no_resuelve_linea_base_de_seguridad_corre_sobre_bootstrap() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        let rutas = RutasConLock::default();
+        let fabrica = fabrica_de_lock_que_no_resuelve(rutas.clone(), Comandos::default());
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let bootstrap = tarea.dir.join("bootstrap");
+        assert!(
+            rutas.borrow().iter().any(|(ruta, _)| *ruta == bootstrap),
+            "la línea base de Seguridad usa bootstrap: {:?}",
+            rutas.borrow()
         );
     }
 
