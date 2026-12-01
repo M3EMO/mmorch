@@ -18377,3 +18377,162 @@ Leí la importación de `laptop/cadena-179` y `gasto_api_desde`, en `src/observe
 
 **El saldo de S2:** cerca de 12,35 USD: 12,43 menos los 0,08 del piloto repetido, que ya entraron.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-12-01 (114): la sesión 1 de D3, y el plan de Z3
+
+**Estado.**
+- **La vuelta 113 está en 396a6516.** La PR #6 mezcló la 178, la 179 y la 179c como 26429833. Ese commit es Z2, con el binario `congelado-2642983/r00t` (e8f46f89…). Su suite dio 4328/0/5.
+- **El piloto viejo quedó anulado,** en el real y en `d3/home-d3`.
+- **d-eyre-20839201a1 tenía 18 enlaces simbólicos internos.** El usuario eligió copiar los archivos.
+- **La sesión 1 corrió con Z2,** de 19:34 a 01:29. Importó 11 de 11, sin secretos. Gastó 11,53 USD de cupo y 0,824 USD de API.
+- **Cinco vueltas salieron `listo`, cinco `sin_decision`, y una quedó inválida.** El oculto pasó entero en las 10 válidas.
+- **El usuario eligió "Pausar y planear Z3".** Las sesiones 2 y 3 esperan.
+
+Leí las 11 filas con `tar -xzOf`, sin `repo/` ni nada oculto. También leí el código de Z2 con `git show 26429833`, y corrí `criterio-c.py` sobre `d3/home-d3`.
+
+## 1. Los tres defectos
+
+### Eficiencia sin línea base: comportamiento correcto de la medida, con una regla que frena de más
+
+**Las cuatro filas:** d-heapless-dfcd298c41, d-ron-420c082614, d-ron-86bc19a966 y d-bytes-acd1e0ffb8. Las cuatro son tareas de función nueva, con el contrato y el oculto enteros.
+
+**El código:** `src/oracle/eficiencia.rs` compara el repo con su estado inicial, `bootstrap/`. `medir_los_dos_lados` (líneas 1307 a 1361) lee la lista de tests y la compilación de los dos lados. En el lado inicial, `leer_listas` falla con "sin lista de tests" (línea 587), y `medir_compilacion` con "la compilación falló" (línea 757). Sin un lado, no hay comparación, y Eficiencia queda sin veredicto.
+
+**Por qué pasa:** en una tarea de función nueva, el estado inicial no compila con los tests de la tarea, porque le falta lo que el builder tiene que hacer. Esa es la definición de la tarea: la verificación del dataset pide un `bootstrap` rojo.
+
+**Mi lectura:** la medida hace bien en no inventar una comparación. **Pero "no hay línea base" no es una falla al medir:** es una ausencia que viene de la tarea. Hoy Root la trata igual que una falla, y por P103 a frena la decisión de una dimensión calibrada.
+
+### Pruebas sin mutantes: lo mismo
+
+**La fila:** d-broot-136a5c6c71, con el contrato y el oculto enteros.
+
+**El código:** `src/oracle/mutacion.rs` filtra los mutantes del listado a los que caen dentro del cambio. Si no queda ninguno, devuelve `sin_veredicto(DIMENSION, "ningún mutante cae dentro del cambio")` (líneas 1043 a 1052).
+
+**Mi lectura:** el cambio del builder no tiene código que `cargo-mutants` pueda mutar. Es una ausencia que viene del cambio, no una falla. Un detalle: el caso de un listado vacío, unas líneas antes, ya devuelve un motivo sin la marca `sin_veredicto`. El código mismo trata distinto dos ausencias parecidas.
+
+### La huella: un defecto de Root
+
+**Las filas:** d-watchexec-1df6e97ccc, con 16 eventos de huella, y **también d-broot-8f3ea21af7, con 3.** El orquestador no vio la segunda: salió `listo`, pero trae `resumen.invalida` en verdadero. En las dos, el primer evento sale de un `Edit` del builder, sin una lectura previa.
+
+**El código:** en `src/observe/transcript.rs`, `hallazgos` revisa la entrada de cada herramienta con `buscar_en(texto, true, …)` (línea 394), y su salida con `buscar_en(&llamada.salida, false, …)` (línea 396). `buscar_en` busca la huella en los dos casos (líneas 448 a 453). **Así, una línea que el builder escribe cuenta como lectura del oráculo,** si coincide con una línea de un test oculto. La salida del `Edit`, que repite lo escrito, también coincide.
+
+**Es un defecto.** Para leer un test oculto, el builder tiene que verlo antes en la salida de una herramienta. Una línea que aparece primero en lo que el builder escribe es suya. Lo arregla la Tarea 180.
+
+**Lo que queda sin explicar:** en d-watchexec-1df6e97ccc, el contrato y el oculto dieron 0 de 0, y el junit no trae tests. `no_compila` es falso, y el log del runtime no dice más. La tarea se repite con Z3. Si vuelve a pasar, va a un diagnóstico propio.
+
+## 2. ¿Una dimensión calibrada que se abstiene por un motivo estructural debe frenar?
+
+**Mi lectura: no, si la abstención es estructural.** P135 b ya fijó que una señal que no puede pesar no frena. Una dimensión calibrada que no tiene qué medir en esta tarea está en el mismo caso: no aporta evidencia, ni a favor ni en contra. **Pero una falla de verdad, como un plazo o un error de infraestructura, sí debe seguir frenando:** ahí la dimensión podía medir, y no lo hizo.
+
+**Root ya tiene la palabra para esto:** `no_aplica`. Una dimensión `no_aplica` no cuenta en la decisión. Entrega la usa hoy: "entrega sin ítems medidos". Lo que falta es que Eficiencia y Pruebas usen `no_aplica` para sus ausencias estructurales.
+
+**Cambia una regla de P103 a, así que va al usuario: P136.**
+
+**P136. ¿Una dimensión calibrada que no tiene qué medir en una tarea debe frenar la decisión?** En la sesión 1 de D3, cinco productos con el contrato y el oculto enteros quedaron en `sin_decision`. Cuatro, porque Eficiencia no tiene línea base en una tarea de función nueva. Uno, porque Pruebas no encuentra código que mutar en el cambio. Las dos dimensiones están calibradas.
+
+- **a) Sí, como hoy.** Cualquier dimensión calibrada sin veredicto frena. En D3, cerca de la mitad de las corridas de función nueva van a terminar en `sin_decision`.
+- **b) No, si la ausencia es estructural.** Eficiencia sin línea base y Pruebas sin mutantes pasan a `no_aplica`, con un aviso visible, y no frenan. Una falla de verdad, como un plazo o un error del ejecutor, sigue siendo sin veredicto, y sigue frenando. Pide la Tarea 181 en Z3. Las calibraciones no cambian. *(recomendada)*
+- **c) No, nunca.** Ninguna dimensión calibrada sin veredicto frena, salvo Completitud y las rúbricas que bloquean, como P135 b para las no calibradas. Es más simple, pero una falla de infraestructura en Funciona dejaría pasar un `Listo`.
+
+Recomiendo la (b). Separa "no hay qué medir" de "no se pudo medir". La (c) borra esa diferencia, y deja pasar fallas reales.
+
+## 3. D vale 0 en las 10 corridas válidas
+
+**El builder de D3 resolvió las 10 tareas válidas:** el oculto pasó entero en todas. Además, ninguna corrida tuvo una abstención de Arquitectura o de Diseño sin calibrar: A también vale 0. La única abstención es la de Diseño en s2-t1, por inestabilidad, que el criterio no cuenta.
+
+**Con D en 0, la medición de c no puede salir de este dataset con este builder.** Si las 20 tareas que faltan dan lo mismo, el resultado será "sin dato suficiente". Y el riesgo que c quería medir, un `Listo` falso con A, no se puede ver sin defectos.
+
+**Lo que D3 sí mide así:** que Root no refute trabajo bueno. Las cinco `listo` de 10 válidas son eso. **La sensibilidad, es decir, detectar trabajo malo, la mide la validez,** con el final sellado: 30 defectos sembrados y los reales.
+
+**P137. ¿Qué hacemos con la medición de c, si D3 no tiene defectos?**
+
+- **a) Aceptar "sin dato suficiente" en D3.** El informe de cierre lo nombra como límite. La sensibilidad la mide la validez. La regla de P135 b queda. No cuesta nada. *(recomendada)*
+- **b) Sumar a D3 una pasada con un builder más débil,** por ejemplo sin ECC o con un modelo más chico, para tener corridas con defectos reales. Cuesta otra pasada parecida: de 22 a 37 USD de lista, y de 1,5 a 2 días. El builder más débil también cambia qué mide D3.
+- **c) Medir c en la validez:** el final sellado trae defectos sembrados y reales. El análisis de la validez cuenta A y D con el mismo criterio de la vuelta 112. No cuesta más, pero la medición llega recién con la validez.
+
+Recomiendo la (a), junto con la (c). La (b) gasta una pasada entera para medir una regla que, con los datos de hoy, no cambió ninguna decisión.
+
+## 4. Por qué `criterio-c.py` no cuenta d-broot-8f3ea21af7
+
+Corrí el guion sobre `d3/home-d3`. Tiene tres problemas:
+
+1. **d-broot-8f3ea21af7 trae `resumen.invalida` en verdadero,** por la huella falsa de la sección 1. El guion la saca, y está bien: el criterio dice "sin las marcadas por una lectura del oráculo". Con la 180, esa corrida deja de estar marcada, pero hay que repetirla para que su fila lo diga.
+2. **Cuenta filas que no son de D3.** Lee todo `runs.jsonl` de la copia, que trae dos corridas de S2 de noviembre, de la laptop. El criterio cuenta solo las corridas completas de la pasada 1 del registro.
+3. **Saca las filas con estado `sin_veredicto`.** El criterio cuenta las completas, y una `SinDecision` es una completa desde la 179. Esas filas sí cuentan.
+
+**El arreglo, para el orquestador, en el guion:**
+- toma los ids de las corridas completas de la pasada 1 de `colab-corre.json`, sin las anuladas;
+- cuenta solo esas filas de `runs.jsonl`;
+- no saca las filas `sin_veredicto`;
+- saca las filas con `resumen.invalida`, y las nombra.
+
+## 5. Qué abiertos entran en Z3
+
+| Abierto | ¿En Z3? | Por qué |
+|---|---|---|
+| El formato `{:.2}` del gasto, en `src/lib.rs:860` | **Sí, en la 182** | Una llamada del informe cuesta 0,0013 USD y sale como 0,00. El análisis de D3 copia ese número |
+| El test inestable `entrega_podman_correr_que_muere_tras_mucha_salida_cita_su_ultima_linea` | **Sí, en la 182** | Frena el hook de pre-commit sin motivo. Es un arreglo de un test |
+| El slirp huérfano | No | Toca `red-builder.sh`. Cambiar el runtime del builder pide repetir la prueba de aislamiento. No es un riesgo de aislamiento |
+| `revisar_destinos` antes del `chown` | No | Toca `src/corre/bwrap.rs`, por lo mismo |
+| `--anular` sin `--corre` | No | Funciona como está. Es solo un detalle de la CLI |
+
+## 6. Las tareas de Z3
+
+| Tarea | Qué | Archivos | ¿Depende de una pregunta? | Brief |
+|---|---|---|---|---|
+| **180** | La huella cuenta solo lo que el builder vio antes de escribirlo | `src/observe/transcript.rs` | No | `docs/builds/brief-local-180.md` |
+| **181** | Eficiencia sin línea base y Pruebas sin mutantes pasan a `no_aplica`, con un aviso | `src/oracle/eficiencia.rs`, `src/oracle/mutacion.rs` | **Sí: vale con P136 b** | `docs/builds/brief-local-181.md` |
+| **182** | El gasto con cuatro decimales, y el test inestable | `src/lib.rs`, `tests/entrega.rs` | No | `docs/builds/brief-local-182.md` |
+
+- **Las tres parten de Z2, 26429833.** No comparten archivos, así que pueden correr a la vez, en tres runtimes de Colab.
+- **La 181 no cambia las versiones de sondas ni las huellas.** En la calibración, una fila con la base sin veredicto y una fila `no_aplica` no cuentan, así que el resultado es el mismo. Un test lo guarda.
+- **Ninguna toca el builder de Colab:** ni `src/corre/` ni `tools/colab/`. No hace falta otra prueba de aislamiento.
+- **Costo:** cerca de 1 USD de lista cada una, y 0,15 unidades entre las tres.
+
+## 7. Las filas de la sesión 1, y el congelamiento Z3
+
+**Quedan cuatro filas, y se repiten siete.**
+
+**Quedan para D3:** s2-t1, d-broot-acfc065e13, d-watchexec-c25cb0d6d6 y s2-t3. Las cuatro son válidas, salieron `listo`, y no tienen ninguna abstención estructural ni ninguna huella. **Z3 no cambia ninguna de las tres reglas que tocan sus caminos.** El análisis de D3 nombra la versión de cada fila.
+
+**Se repiten con Z3:**
+- d-broot-8f3ea21af7 y d-watchexec-1df6e97ccc, por la huella;
+- con P136 b o c: las cinco `sin_decision`. Con P136 a, esas cinco quedan, porque Z3 no cambia su decisión.
+
+**Las siete se anulan antes,** con el motivo: "Z3 cambia la regla que decidió esta corrida (vuelta 114)". Van al paquete de la sesión 2, primero.
+
+**Los pasos de Z3, después de la orden de mezcla:**
+1. **La cadena.** El orquestador mezcla la 180, la 181 y la 182 en `laptop/cadena-182`, corre su suite con podman, y corre el test de la 182 veinte veces con la suite cargada.
+2. **La huella, en los hechos.** `r00t corre revisar-lectura`, con el binario de la cadena, sobre los 11 transcripts de la sesión 1. Lo esperado es 0 lecturas en todos.
+3. **El estado** con el binario de la cadena calibra las mismas seis dimensiones que Z2.
+4. **La PR,** con la orden del usuario. El commit de la mezcla es Z3.
+5. **El árbol** de Z3 es el de `laptop/cadena-182`. `git diff 26429833 <Z3>` sale vacío en `rubricas/`, `imagenes/`, `tools/colab/`, `src/corre/`, `src/oracle/calibra.rs`, `src/oracle/calibra/` y `src/oracle/juez.rs`.
+6. **El binario:** el release de la cadena se copia a `colab-pruebas/congelado-<Z3>/r00t`, con su SHA en `registro.md`.
+7. **`d3/z.env`** pasa a Z3, y el viejo queda como `d3/z.env.2642983`. `paso0-d3.sh` y `d3-colab.sh` leen `ZR` de ahí, como con Z2.
+8. **Las anulaciones** de las siete filas, primero en la copia y después en el real, con un respaldo de `colab-corre.json`.
+9. **Los paquetes:** el de la sesión 2 empieza con las siete tareas repetidas. Como los paquetes de las sesiones 2 y 3 se armaron con Z2, se arman de nuevo con Z3. El orquestador aparta los viejos con el sufijo `.z2`.
+10. **En la sesión 2,** el orquestador mira la primera vuelta antes de dejar seguir la sesión.
+
+## 8. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | P136 y P137 | Nada | — | — | — | **Sí** |
+| 2 | Las Tareas 180 y 182, en paralelo | Nada | Colab, dos builders | Cerca de 2 USD de lista, y 0,1 unidades | Cerca de 45 minutos | No |
+| 3 | Con P136 b: la Tarea 181 | El paso 1 | Colab, builder | Cerca de 1 USD de lista, y 0,05 unidades | Cerca de 45 minutos | No |
+| 4 | El arreglo de `criterio-c.py` | Nada | Laptop, orquestador | 0 USD | Cerca de 20 minutos | No |
+| 5 | La cadena 182, su suite, el test inestable 20 veces, `revisar-lectura` y el estado | Los pasos 2 y 3 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 6 | La PR con la 180, la 181 y la 182 | El paso 5 | — | — | — | **Sí: la orden de mezcla** |
+| 7 | Los pasos de Z3 de la sección 7, con las anulaciones | El paso 6 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 8 | Los paquetes de las sesiones 2 y 3, con Z3 | El paso 7 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 9 | Las sesiones 2 y 3: 20 tareas nuevas y hasta 7 repetidas | El paso 8 | Colab | De 20 a 33 USD de lista, de 1,6 a 3,5 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 10 | Las tareas cortadas, en un paquete extra | El paso 9 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 11 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 9 y 10 | Planner | Cupo | Una vuelta | No |
+| 12 | Si el análisis lo pide: una segunda pasada | El paso 11 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 13 | P98 c: abrir el final | El paso 11, o el 12 | Laptop | Según la regla del final | Según el final | No |
+| 14 | La validez sobre el final sellado, con la medición de c si P137 c | El paso 13 | Colab | Según el final | Según el final | No |
+| 15 | El informe de cierre del hito 1 | El paso 14 | Planner | Cupo | Una vuelta | No |
+| 16 | El borrado de memora y brasa, si el dataset calibra | El paso 14 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**El saldo de S2:** cerca de 11,53 USD: 12,35 menos los 0,824 de la sesión 1.
+**Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
