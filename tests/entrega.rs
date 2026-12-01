@@ -146,7 +146,15 @@ fn entrega_podman_correr_que_muere_tras_mucha_salida_cita_su_ultima_linea() {
     root::saltar_sin_podman!();
     asegurar_imagen(ALPINE);
     let repo = repo_con_run("");
-    let tarea = tarea_con(&entrega_con("echo instalado", "seq 1 20000; exit 1"));
+    // Bajo carga, el hijo tarda más de 1 s en morir. Por eso esperamos 20 s.
+    // Así el hallazgo "no arranca" no depende de la velocidad de la máquina.
+    let texto = entrega_con("echo instalado", "seq 1 20000; exit 1");
+    let lenta = texto.replace("espera_segundos = 1\n", "espera_segundos = 20\n");
+    assert_ne!(
+        texto, lenta,
+        "el reemplazo de espera_segundos debe cambiar el texto"
+    );
+    let tarea = tarea_con(&lenta);
     let r = sonda_entrega(repo.path(), &tarea, &base_9d2());
     let h = r
         .sonda
