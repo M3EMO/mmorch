@@ -2249,6 +2249,9 @@ fn es_no_aplica(motivo: &str) -> bool {
         perfiles::herramientas::MOTIVO_SIN_EFICIENCIA,
         perfiles::herramientas::MOTIVO_SIN_ESTADO_INICIAL,
         entrega::MOTIVO_SIN_ITEMS,
+        eficiencia::MOTIVO_SIN_LINEA_BASE,
+        mutacion::MOTIVO_SIN_CODIGO_REPO,
+        mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
     ]
     .contains(&motivo)
 }
@@ -3543,6 +3546,26 @@ mod tests {
         salida_red_no_configurada, salida_sin_red,
     };
     use crate::oracle::entrega::{CorredorDeEscenario, FabricaEscenarios, Podman};
+
+    #[test]
+    fn es_no_aplica_da_verdadero_para_los_motivos_de_ausencia_estructural() {
+        // Motivos de la ausencia de código o de línea base: la dimensión no aplica a la tarea.
+        assert!(es_no_aplica(eficiencia::MOTIVO_SIN_LINEA_BASE));
+        assert!(es_no_aplica(mutacion::MOTIVO_SIN_CODIGO_REPO));
+        assert!(es_no_aplica(mutacion::MOTIVO_SIN_CODIGO_CAMBIO));
+    }
+
+    #[test]
+    fn es_no_aplica_sigue_dando_verdadero_para_los_motivos_previos() {
+        // Guarda: los motivos que ya contaban como "no aplica" siguen contando.
+        assert!(es_no_aplica(perfiles::rust::MOTIVO_SIN_MODULOS));
+        assert!(es_no_aplica(perfiles::herramientas::MOTIVO_SIN_EFICIENCIA));
+        assert!(es_no_aplica(
+            perfiles::herramientas::MOTIVO_SIN_ESTADO_INICIAL
+        ));
+        assert!(es_no_aplica(entrega::MOTIVO_SIN_ITEMS));
+        assert!(!es_no_aplica("otro motivo cualquiera"));
+    }
 
     #[test]
     fn comando_git_quita_las_variables_que_redirigen_el_repo() {
