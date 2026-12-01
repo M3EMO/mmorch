@@ -18780,3 +18780,126 @@ Actualicé `orquestador/pr-180-182.md` y su título. La versión anterior quedó
 **Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en Entrega y en sus tests, una sola fuente de los nombres de las dimensiones, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
 **El saldo de S2:** cerca de 11,53 USD, sin cambios.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-12-01 (118): Eficiencia sin `Cargo.lock` en el bootstrap, y la Tarea 183
+
+**Estado.**
+- **Z3 está mezclado y congelado** en 8a27a0f8 (PR #7), con el binario `congelado-8a27a0f/r00t` (82f65e9c…).
+- **La sesión 2 de D3 corre** desde cerca de las 16:36, con 17 tareas: las 7 repetidas primero, y después 10 viejas.
+- **La primera vuelta, d-ron-86bc19a966,** dio completa y `sin_decision`, por `dimension_sin_veredicto: eficiencia`. El contrato dio 450/450, el oculto 1/1, y el global 0,821.
+  - **Pruebas anda:** dio `no_aplica` con su aviso. **Diseño** se abstuvo con el aviso de P135 b, y no frenó.
+  - **Eficiencia no anda:** quedó sin veredicto con el motivo viejo. `MOTIVO_SIN_LINEA_BASE` no salió.
+- **El orquestador midió la causa:** el bootstrap no trae `Cargo.lock`, y el ejecutor monta `/repo` en solo lectura.
+
+## 1. La causa: de acuerdo
+
+Leí el código de Z3 en `~/.cache/root-wt/reparto/wt` (8a27a0f8), y la lista de archivos del paquete de la sesión 1.
+
+**Estoy de acuerdo con la causa.**
+- **El código:** `evaluar_con` arma el lado inicial de Eficiencia con `Preparada { repo: bootstrap, cache, … }`, y el del repo con `repo_copia`, con el mismo caché (`src/oracle/mod.rs`, líneas 924 a 938).
+- **El caché sale del lock del repo:** `descarga::cache_de_con_error` lee `repo.join("Cargo.lock")` y arma la carpeta con su hash (`src/oracle/descarga.rs`, líneas 124 a 133).
+- **Los datos:** en el paquete de la sesión 1, los bootstraps de broot, watchexec, s2-t1 y s2-t3 traen `Cargo.lock`. Los de bytes, heapless y ron no lo traen. **Las cuatro Eficiencias sin veredicto de la sesión 1 son, justo, las cuatro tareas sin lock.**
+- **La reproducción del orquestador cierra la cadena:** con `/repo` en solo lectura, cargo no puede escribir el lock; con `/repo` escribible y el mismo caché, el bootstrap da 441 tests verdes.
+
+**Una corrección mía a la vuelta 114.** Ahí leí esas cuatro ausencias como estructurales: "en una tarea de función nueva, el estado inicial no compila con los tests". **Me equivoqué:** el estado inicial sí compila. Lo que falla es escribir el lock. La 181 y la 181b siguen bien para una ausencia estructural de verdad, pero esas cuatro filas no eran una. La lectura salió de un motivo de texto, sin mirar si el bootstrap compilaba.
+
+**Lo que miraría si hubiera otra explicación:** que el lock generado para el repo no sirva para el bootstrap. Por ejemplo, si el builder sumó o quitó dependencias, el bootstrap necesita otras versiones. La reproducción con 441 tests verdes muestra que en ron no es el caso. El diseño de la 183 lo cubre igual: si el bootstrap no resuelve con el caché, Eficiencia no aplica.
+
+## 2. Otros usos de `bootstrap/`
+
+| Uso | Dónde | ¿Sufre el defecto? |
+|---|---|---|
+| El lado inicial de Eficiencia | `src/oracle/mod.rs`, líneas 924 a 938 | **Sí:** es el caso medido |
+| La línea base de Seguridad: `previos::linea_base` | `src/oracle/mod.rs`, líneas 897 a 914; `src/oracle/previos.rs`, `calcular` | **Sí, en `cargo audit`.** `cargo_audit` pide `Cargo.lock` (`src/oracle/perfiles/herramientas.rs`, línea 662), y sin él da sin veredicto. La base de `cargo audit` queda vacía, y la base queda incompleta. Un aviso de RustSec que ya estaba en el bootstrap podría contar como nuevo, y Seguridad bloquea. En la sesión 1 no pasó: ninguna corrida dio `Bloqueado` |
+| La misma línea base: gitleaks, sondas nativas y configs | `previos.rs`, `calcular` | No: leen archivos, sin cargo |
+| La lectura guiada del juez | `src/oracle/juez.rs`, línea 2660 | No: lee archivos del bootstrap para los extractos |
+| La sonda de lastre | `src/oracle/calibra/sonda_lastre.rs` | No: copia el bootstrap a una carpeta escribible, y solo corre en la calibración |
+
+**La 183 arregla los dos usos que sufren el defecto,** con una sola carpeta de estado inicial para los dos.
+
+## 3. La calibración de Eficiencia
+
+- **Eficiencia se calibró en las tres tareas de S2.** Sus bootstraps traen `Cargo.lock`: por eso sus casos midieron bien.
+- **Ninguna tarea sin lock se calibró.** La calibración no vio el defecto, y no lo esquivó a propósito: no le tocó.
+- **Las calibraciones siguen valiendo.** La 183 no cambia el camino de un bootstrap con lock.
+
+## 4. La Tarea 183
+
+Escribí `docs/builds/brief-local-183.md`. Parte de 8a27a0f8.
+
+**El diseño: Root prepara una vez un estado inicial con lock, y lo usan Eficiencia y la línea base de Seguridad.**
+1. **Con `Cargo.lock` en el bootstrap,** nada cambia.
+2. **Sin él,** Root copia el bootstrap a `home/tmp/`, lo siembra con el lock del repo, y corre una vez, con el ejecutor y el mismo caché: `cargo metadata --offline`, dentro de una copia en `/tmp/w`. El lock que sale va a la carpeta del estado inicial.
+3. **Si no sale un lock,** Eficiencia da `no_aplica` con `MOTIVO_SIN_LINEA_BASE`, por P136 b.
+
+**Por qué este diseño tiene menos superficie:**
+- **No cambia los comandos de medición** de Eficiencia ni de `cargo audit`, ni cómo se monta `/repo`. Cambia solo la carpeta que reciben los dos ejecutores iniciales.
+- **Copiar `/repo` en cada comando de medición** también arreglaría el caso, pero tocaría el lado del repo y lo que se calibró.
+- **La semilla con el lock del repo** conserva sus versiones. Así el lock del bootstrap usa lo que ya está en el caché, y `--offline` alcanza.
+
+**El test de regresión, sin podman:** un ejecutor falso da la lista de tests solo si la carpeta montada trae `Cargo.lock`. Si no, da "failed to write /repo/Cargo.lock: Read-only file system". Con un bootstrap sin lock y un repo con lock, Eficiencia tiene que medir los dos lados. Hoy queda sin veredicto.
+
+**Costo:** cerca de 1,2 USD de lista, 45 minutos y 0,05 unidades.
+
+## 5. Qué filas se anulan y se repiten bajo Z4
+
+**La sesión 1:** sus cuatro filas sin lock ya se anularon para Z3, y se repiten en la sesión 2. Las cuatro que quedan, s2-t1, d-broot-acfc065e13, d-watchexec-c25cb0d6d6 y s2-t3, traen lock: **quedan.**
+
+**La sesión 2:** de sus 17 tareas, **las 10 sin lock se anulan y se repiten bajo Z4.** Son las 4 repetidas de bytes, heapless y ron, y las 6 viejas de esas mismas tareas. **Las otras 7 quedan:** d-broot-8f3ea21af7, d-watchexec-1df6e97ccc y d-broot-136a5c6c71, que ahora corren con los arreglos de la huella y de Pruebas, y las 4 viejas con lock. La 183 no cambia su camino.
+
+**El motivo de la anulación:** "El bootstrap no trae Cargo.lock, y el lado inicial no pudo medir. Es un defecto de Root, que arregla Z4 (vuelta 118)."
+
+**La sesión 3:** sus 4 tareas sin lock corren directo con Z4. Las otras 6 también corren con Z4, para que la sesión entera use una sola versión.
+
+**Antes de anular,** el orquestador revisa en cada fila de la sesión 2 que la Eficiencia sin veredicto traiga el motivo "inicial:". Si una fila sin lock trae otro motivo, va al planner.
+
+## 6. ¿La sesión 2 sigue o se frena?
+
+**P138. La sesión 2 corre con Z3, y 10 de sus 17 tareas van a dar `sin_decision` por Eficiencia. ¿Sigue o se frena?** Las 10 se repiten bajo Z4 en cualquier caso. Las otras 7 dan filas válidas con Z3.
+
+- **a) Sigue hasta el final.** Gasta cerca de 0,16 USD de builder por cada una de las cerca de 9 vueltas que se repiten: cerca de 1,5 USD. Guarda las 7 filas válidas. No pide limpiar el runtime a mitad de camino. *(recomendada)*
+- **b) Se frena ahora.** Pierde la vuelta en curso, y pide limpiar el runtime: el token y la clave. Ahorra cerca de 1,5 USD. Las 7 tareas con lock que faltan se corren después, con Z4.
+
+Recomiendo la (a). El ahorro de la (b) es chico, y una limpieza a mitad de sesión es justo el paso donde un secreto puede quedar en el runtime. Además, la (a) deja 7 filas válidas sin volver a pagarlas.
+
+## 7. Los pasos de Z4
+
+**Antes de la mezcla:**
+1. **La 183,** desde 8a27a0f8.
+2. **La suite con podman** de `laptop/tarea-183`.
+3. **La reproducción local con podman:** `oraculo evaluar` con el binario nuevo, sobre una tarea de ron. Lo esperado: Eficiencia con valor, y la línea base de Seguridad completa.
+4. **El estado** con el binario nuevo calibra las mismas seis dimensiones que Z3.
+5. **El borrador de la PR,** con el modelo de `pr-180-182.md`.
+
+**Después de la orden del usuario:**
+6. **El árbol** de Z4 es el de `laptop/tarea-183`. `git diff 8a27a0f8 <Z4>` sale vacío en `rubricas/`, `imagenes/`, `tools/colab/`, `src/corre/`, `src/oracle/perfiles/`, `src/oracle/previos.rs`, `src/oracle/calibra.rs`, `src/oracle/calibra/`, `src/oracle/juez.rs` y `src/oracle/informe.rs`.
+7. **El binario** va a `colab-pruebas/congelado-<Z4>/r00t`, con su SHA en `registro.md`.
+8. **`d3/z.env`** pasa a Z4. El viejo queda como `d3/z.env.8a27a0f`.
+9. **Las 10 anulaciones de la sesión 2,** cuando la sesión termine. Primero en la copia, después en el real, con un respaldo de `colab-corre.json`.
+10. **Los paquetes,** con Z4: uno con las 10 tareas repetidas, y el de la sesión 3. Los viejos quedan con el sufijo `.z3`.
+11. **En cada sesión con Z4,** el orquestador mira la primera vuelta de una tarea sin lock antes de dejar seguir la sesión. Lo esperado es Eficiencia con valor.
+
+## 8. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | P138 | Nada | — | — | — | **Sí** |
+| 2 | La sesión 2, si P138 a | El paso 1 | Colab | Cerca de 17 USD de lista y 1,5 USD de API, en curso | Cerca de 6 horas | No |
+| 3 | La Tarea 183 | Nada | Colab, builder | Cerca de 1,2 USD de lista, y 0,05 unidades | Cerca de 45 minutos | No |
+| 4 | La suite, la reproducción local con podman, y el estado | El paso 3 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 5 | El borrador de la PR de la 183 | El paso 4 | Laptop, orquestador | 0 USD | Minutos | No |
+| 6 | La PR | El paso 5 | — | — | — | **Sí: la orden de mezcla** |
+| 7 | Los pasos de Z4, con las 10 anulaciones | Los pasos 2 y 6 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 8 | Los paquetes con Z4: las 10 repetidas y la sesión 3 | El paso 7 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 9 | Las sesiones con Z4: 10 repetidas y 10 de la sesión 3 | El paso 8 | Colab | De 20 a 33 USD de lista, de 1,6 a 3,5 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 10 | Las tareas cortadas, en un paquete extra | El paso 9 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 11 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 9 y 10 | Planner | Cupo | Una vuelta | No |
+| 12 | Si el análisis lo pide: una segunda pasada | El paso 11 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 13 | P98 c: abrir el final | El paso 11, o el 12 | Laptop | Según la regla del final | Según el final | No |
+| 14 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 13 | Colab | Según el final | Según el final | No |
+| 15 | El informe de cierre del hito 1, con c como límite de D3 por P137 a | El paso 14 | Planner | Cupo | Una vuelta | No |
+| 16 | El borrado de memora y brasa, si el dataset calibra | El paso 14 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Los pasos 2 y 3 corren en paralelo:** el builder de la 183 corre en otro runtime.
+**El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota al terminar.
+**Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en Entrega, una sola fuente de los nombres de las dimensiones, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
