@@ -98,7 +98,14 @@ fn entrega_podman_correr_que_termina_enseguida_da_no_arranca() {
     root::saltar_sin_podman!();
     asegurar_imagen(ALPINE);
     let repo = repo_con_run("");
-    let tarea = tarea_con(&entrega_con("echo instalado", "echo adios; exit 1"));
+    // Bajo carga, el contenedor tarda más de 1 s en morir. Por eso esperamos 20 s.
+    let texto = entrega_con("echo instalado", "echo adios; exit 1");
+    let lenta = texto.replace("espera_segundos = 1\n", "espera_segundos = 20\n");
+    assert_ne!(
+        texto, lenta,
+        "el reemplazo de espera_segundos debe cambiar el texto"
+    );
+    let tarea = tarea_con(&lenta);
     let r = sonda_entrega(repo.path(), &tarea, &base_9d2());
     let h = r
         .sonda
