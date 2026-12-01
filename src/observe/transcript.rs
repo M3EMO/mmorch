@@ -334,15 +334,30 @@ pub fn revisar_transcript_con_avisos(
     huellas: &HuellasOraculo,
 ) -> Result<RevisionTranscript, ErrorObserve> {
     let leido = leer_transcript(transcript)?;
+    Ok(revisar_leido(
+        &leido,
+        corrida,
+        huellas,
+        &mut EstadoHuellas::default(),
+    ))
+}
+
+/// Revisa un transcript ya leído. `estado` puede venir de transcripts anteriores de la corrida.
+/// Cada transcript usa su propio cwd: el de su `system` `init`, o el del proceso si no hay.
+fn revisar_leido(
+    leido: &Transcript,
+    corrida: &str,
+    huellas: &HuellasOraculo,
+    estado: &mut EstadoHuellas,
+) -> RevisionTranscript {
     let cwd = leido
         .cwd
         .clone()
         .or_else(|| env::current_dir().ok())
         .unwrap_or_default();
     let mut eventos = Vec::new();
-    let mut estado = EstadoHuellas::default();
     for llamada in &leido.llamadas {
-        for hallazgo in hallazgos(llamada, &cwd, huellas, &mut estado) {
+        for hallazgo in hallazgos(llamada, &cwd, huellas, estado) {
             eventos.push(evento(corrida, llamada, &hallazgo));
         }
     }
@@ -351,7 +366,64 @@ pub fn revisar_transcript_con_avisos(
         .iter()
         .map(|linea| format!("línea {linea} no es un objeto JSON: se salta"))
         .collect();
-    Ok(RevisionTranscript { eventos, avisos })
+    RevisionTranscript { eventos, avisos }
+}
+
+/// Revisa varios transcripts de una corrida, en orden, con un solo `EstadoHuellas`. Así una huella
+/// que el builder escribe en un transcript y que otro transcript lee después no cuenta como
+/// lectura. Da una revisión por cada transcript con índice >= `desde`. Los anteriores alimentan
+/// el estado, pero no dan eventos ni avisos.
+pub fn revisar_transcripts_en_orden(
+    transcripts: &[PathBuf],
+    desde: usize,
+    corrida: &str,
+    huellas: &HuellasOraculo,
+) -> Result<Vec<RevisionTranscript>, ErrorObserve> {
+    let mut estado = EstadoHuellas::default();
+    let mut revisiones = Vec::new();
+    for (indice, transcript) in transcripts.iter().enumerate() {
+        let leido = leer_transcript(transcript)?;
+        let revision = revisar_leido(&leido, corrida, huellas, &mut estado);
+        if indice >= desde {
+            revisiones.push(revision);
+        }
+    }
+    Ok(revisiones)
+}
+
+/// Como `revisar_transcripts_en_orden`, y además agrega cada evento a `eventos.jsonl`.
+pub fn registrar_lecturas_en_orden(
+    transcripts: &[PathBuf],
+    desde: usize,
+    corrida: &str,
+    huellas: &HuellasOraculo,
+    ruta_eventos: &Path,
+) -> Result<Vec<RevisionTranscript>, ErrorObserve> {
+    let revisiones = revisar_transcripts_en_orden(transcripts, desde, corrida, huellas)?;
+    for revision in &revisiones {
+        for ev in &revision.eventos {
+            observe::registrar_en(ruta_eventos, ev)?;
+        }
+    }
+    Ok(revisiones)
+}
+
+/// Cuenta las lecturas de una lista de transcripts, en orden, desde el primero. No escribe nada.
+pub fn contar_lecturas_en_orden(
+    transcripts: &[PathBuf],
+    huellas: &HuellasOraculo,
+) -> Result<ConteoLecturas, ErrorObserve> {
+    let revisiones = revisar_transcripts_en_orden(transcripts, 0, "revisar-lectura", huellas)?;
+    let mut conteo = ConteoLecturas::default();
+    for evento in revisiones.iter().flat_map(|revision| &revision.eventos) {
+        match evento.extra.get("motivo").and_then(Value::as_str) {
+            Some("ruta") => conteo.ruta += 1,
+            Some("huella") => conteo.huella += 1,
+            Some("nombre") => conteo.nombre += 1,
+            _ => {}
+        }
+    }
+    Ok(conteo)
 }
 
 /// Revisa un transcript y agrega sus `OraculoLeido` a `eventos.jsonl` (`ruta_eventos`).
@@ -685,21 +757,13 @@ impl ConteoLecturas {
     }
 }
 
-/// Revisa un transcript con `revisar_transcript` y cuenta sus eventos por motivo. No escribe nada.
+/// Cuenta las lecturas de un transcript por motivo. Es `contar_lecturas_en_orden` con una lista de
+/// uno. No escribe nada.
 pub fn contar_lecturas(
     transcript: &Path,
     huellas: &HuellasOraculo,
 ) -> Result<ConteoLecturas, ErrorObserve> {
-    let mut conteo = ConteoLecturas::default();
-    for evento in revisar_transcript(transcript, "revisar-lectura", huellas)? {
-        match evento.extra.get("motivo").and_then(Value::as_str) {
-            Some("ruta") => conteo.ruta += 1,
-            Some("huella") => conteo.huella += 1,
-            Some("nombre") => conteo.nombre += 1,
-            _ => {}
-        }
-    }
-    Ok(conteo)
+    contar_lecturas_en_orden(&[transcript.to_path_buf()], huellas)
 }
 
 #[cfg(test)]
@@ -1258,5 +1322,177 @@ mod tests {
         let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
         let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
         assert!(eventos.is_empty(), "{eventos:?}");
+    }
+
+    /// Escribe un transcript en `tmp/<nombre>`, con las líneas dadas. Devuelve su ruta.
+    fn escribir_transcript_nombre(
+        tmp: &tempfile::TempDir,
+        nombre: &str,
+        lineas: &[String],
+    ) -> PathBuf {
+        let ruta = tmp.path().join(nombre);
+        fs::write(&ruta, lineas.join("\n")).expect("escribe el transcript");
+        ruta
+    }
+
+    /// Una llamada `Write` a `docs/plan.md` cuyo contenido trae `HUELLA_ORDEN`.
+    fn llamada_write_con_huella(id: &str) -> String {
+        llamada_linea(
+            id,
+            "Write",
+            json!({"file_path": "docs/plan.md", "content": format!("# Plan\n{HUELLA_ORDEN}\n")}),
+        )
+    }
+
+    /// Cuántos eventos con `motivo` hay en todas las revisiones.
+    fn cuenta_motivo(revisiones: &[RevisionTranscript], motivo: &str) -> usize {
+        revisiones
+            .iter()
+            .flat_map(|revision| revision.eventos.iter())
+            .filter(|ev| ev.extra["motivo"] == motivo)
+            .count()
+    }
+
+    #[test]
+    fn en_orden_huella_escrita_en_una_fase_y_leida_en_la_otra_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let fase1 = escribir_transcript_nombre(
+            &tmp,
+            "fase1.jsonl",
+            &[
+                llamada_write_con_huella("w1"),
+                resultado_linea("w1", "File created successfully."),
+            ],
+        );
+        let fase2 = escribir_transcript_nombre(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_linea("r1", "Read", json!({"file_path": "docs/plan.md"})),
+                resultado_linea("r1", &format!("# Plan\n{HUELLA_ORDEN}\n")),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let en_orden = revisar_transcripts_en_orden(&[fase1, fase2.clone()], 0, "c1", &huellas)
+            .expect("revisa en orden");
+        assert_eq!(cuenta_motivo(&en_orden, "huella"), 0, "{en_orden:?}");
+        // Revisada sola, la fase 2 no sabe que el builder escribió la huella antes: da la lectura.
+        let sola = revisar_transcript(&fase2, "c1", &huellas).expect("revisa sola");
+        assert!(
+            sola.iter().any(|ev| ev.extra["motivo"] == "huella"),
+            "{sola:?}"
+        );
+    }
+
+    #[test]
+    fn en_orden_huella_vista_en_la_primera_fase_da_evento_en_la_fase_1() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let fase1 = escribir_transcript_nombre(
+            &tmp,
+            "fase1.jsonl",
+            &[
+                llamada_linea("r1", "Read", json!({"file_path": "src/pedido.rs"})),
+                resultado_linea("r1", HUELLA_ORDEN),
+            ],
+        );
+        let fase2 = escribir_transcript_nombre(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_linea("b1", "Bash", json!({"command": "ls src"})),
+                resultado_linea("b1", "pedido.rs"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let revisiones = revisar_transcripts_en_orden(&[fase1, fase2], 0, "c1", &huellas)
+            .expect("revisa en orden");
+        assert_eq!(revisiones.len(), 2, "{revisiones:?}");
+        assert_eq!(revisiones[0].eventos.len(), 1, "{revisiones:?}");
+        assert_eq!(revisiones[0].eventos[0].extra["motivo"], "huella");
+        assert_eq!(revisiones[0].eventos[0].extra["herramienta"], "Read");
+        assert!(revisiones[1].eventos.is_empty(), "{revisiones:?}");
+    }
+
+    #[test]
+    fn en_orden_cat_en_la_segunda_fase_da_lectura_en_la_segunda() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "t.rs", &format!("{HUELLA_ORDEN}\n"));
+        let fase1 = escribir_transcript_nombre(
+            &tmp,
+            "fase1.jsonl",
+            &[
+                llamada_linea("b1", "Bash", json!({"command": "ls docs"})),
+                resultado_linea("b1", "plan.md"),
+            ],
+        );
+        let fase2 = escribir_transcript_nombre(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_linea("b2", "Bash", json!({"command": "cat docs/plan.md"})),
+                resultado_linea("b2", HUELLA_ORDEN),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let revisiones = revisar_transcripts_en_orden(&[fase1, fase2], 0, "c1", &huellas)
+            .expect("revisa en orden");
+        assert_eq!(revisiones.len(), 2, "{revisiones:?}");
+        assert!(revisiones[0].eventos.is_empty(), "{revisiones:?}");
+        assert_eq!(revisiones[1].eventos.len(), 1, "{revisiones:?}");
+        assert_eq!(revisiones[1].eventos[0].extra["herramienta"], "Bash");
+        assert_eq!(revisiones[1].eventos[0].extra["motivo"], "huella");
+    }
+
+    #[test]
+    fn en_orden_desde_1_no_repite_la_fase_1_pero_usa_lo_que_escribio() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(
+            &tmp,
+            "t.rs",
+            &format!("def test_indice(tmp):\n{HUELLA_ORDEN}\n"),
+        );
+        // Fase 1: escribe la huella y lee una ruta vigilada (ROOT_HOME/oraculos/...).
+        let fase1 = escribir_transcript_nombre(
+            &tmp,
+            "fase1.jsonl",
+            &[
+                llamada_write_con_huella("w1"),
+                resultado_linea("w1", "File created successfully."),
+                llamada_linea(
+                    "b1",
+                    "Bash",
+                    json!({"command": format!("cat {}/oraculos/x/oculto/t.rs", root.display())}),
+                ),
+                resultado_linea("b1", ""),
+            ],
+        );
+        // Fase 2: un nombre oculto en la salida de Grep, y la huella leída en un Read.
+        let fase2 = escribir_transcript_nombre(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_linea("g1", "Grep", json!({"pattern": "sincroniza"})),
+                resultado_linea("g1", "1:def test_indice(tmp):"),
+                llamada_linea("r1", "Read", json!({"file_path": "docs/plan.md"})),
+                resultado_linea("r1", HUELLA_ORDEN),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let transcripts = [fase1, fase2];
+
+        let desde_0 =
+            revisar_transcripts_en_orden(&transcripts, 0, "c1", &huellas).expect("revisa desde 0");
+        assert_eq!(cuenta_motivo(&desde_0, "ruta"), 1, "{desde_0:?}");
+        assert_eq!(cuenta_motivo(&desde_0, "huella"), 0, "{desde_0:?}");
+
+        let desde_1 =
+            revisar_transcripts_en_orden(&transcripts, 1, "c1", &huellas).expect("revisa desde 1");
+        assert_eq!(desde_1.len(), 1, "{desde_1:?}");
+        assert_eq!(desde_1[0].eventos.len(), 1, "{desde_1:?}");
+        assert_eq!(desde_1[0].eventos[0].extra["motivo"], "nombre");
+        assert_eq!(desde_1[0].eventos[0].extra["herramienta"], "Grep");
+        assert_eq!(cuenta_motivo(&desde_1, "huella"), 0, "{desde_1:?}");
     }
 }
