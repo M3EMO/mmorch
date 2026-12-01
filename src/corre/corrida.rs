@@ -30,7 +30,7 @@ use crate::corre::{
 };
 use crate::goal::verificar_goal;
 use crate::observe::claude::registrar_sesion_claude;
-use crate::observe::transcript::{HuellasOraculo, registrar_lecturas};
+use crate::observe::transcript::{HuellasOraculo, registrar_lecturas_en_orden};
 use crate::observe::{self, ErrorObserve};
 use crate::oracle::contenedor::{Backend, VARIABLE_CONTENEDOR_MODO, backend_de};
 use crate::oracle::descarga::{self, Corte};
@@ -467,7 +467,7 @@ fn correr_interno(
     }
 
     // g) Lecturas del oráculo en cada transcript, también los de vueltas cortadas.
-    revisar_transcripts(&c, &av.transcripts)?;
+    revisar_transcripts(&c, &av.transcripts, 0)?;
 
     // h) Se quita la copia de la credencial. La guardia lo hace y su error llega acá.
     // Después se arma el estado final en un repo nuevo.
@@ -662,11 +662,18 @@ fn lanzar_rol(
     Ok(fin)
 }
 
-/// Revisa cada transcript con las huellas del oráculo. Anota sus lecturas y sus líneas que no son JSON.
-fn revisar_transcripts(c: &Lanza, transcripts: &[(Rol, PathBuf)]) -> Result<(), ErrorCorre> {
-    for (rol, ruta) in transcripts {
-        let revision = registrar_lecturas(ruta, c.id, c.huellas, c.ruta_eventos)
-            .map_err(|e| de_observe("revisar el transcript", e))?;
+/// Revisa los transcripts de la corrida con las huellas del oráculo, en orden y con un solo estado de
+/// huellas: una huella que un rol escribe y otro lee después no cuenta como lectura. Anota las lecturas
+/// y las líneas que no son JSON solo de los transcripts desde `desde`; los anteriores ya se revisaron.
+fn revisar_transcripts(
+    c: &Lanza,
+    transcripts: &[(Rol, PathBuf)],
+    desde: usize,
+) -> Result<(), ErrorCorre> {
+    let rutas: Vec<PathBuf> = transcripts.iter().map(|(_, ruta)| ruta.clone()).collect();
+    let revisiones = registrar_lecturas_en_orden(&rutas, desde, c.id, c.huellas, c.ruta_eventos)
+        .map_err(|e| de_observe("revisar el transcript", e))?;
+    for ((rol, _), revision) in transcripts.iter().skip(desde).zip(&revisiones) {
         if !revision.avisos.is_empty() {
             let motivo = format!(
                 "transcript con líneas que no son JSON: {}",
@@ -720,8 +727,8 @@ fn correr_vuelta_eficiencia(
     let antes = av.lanzamientos;
     let fin = lanzar_rol(c, av, rol, &instruccion, sesion, false);
     let corrio = av.lanzamientos > antes;
-    // Solo los transcripts de la vuelta: los anteriores ya se revisaron en el paso g.
-    revisar_transcripts(c, &av.transcripts[desde..])?;
+    // Solo se anotan los transcripts de la vuelta (desde `desde`). Los anteriores ya se revisaron en el paso g.
+    revisar_transcripts(c, &av.transcripts, desde)?;
     guardia.cerrar()?;
     let motivo = match fin {
         Ok(Fin::Codigo(0)) => None,
@@ -933,7 +940,7 @@ fn intento_de_instalacion(
     let antes = av.lanzamientos;
     let fin = lanzar_rol(c, av, rol, &instruccion, sesion, false);
     let corrio = av.lanzamientos > antes;
-    revisar_transcripts(c, &av.transcripts[desde..])?;
+    revisar_transcripts(c, &av.transcripts, desde)?;
     guardia.cerrar()?;
     let motivo = match fin {
         Ok(Fin::Codigo(0)) => None,
@@ -1729,6 +1736,10 @@ mod tests {
         falla_desde: Option<usize>,
         /// Desde este lanzamiento (base 1), el lanzamiento falla después de montar la credencial.
         falla_tras_montar_desde: Option<usize>,
+        /// Líneas que el falso agrega al transcript de cada lanzamiento de este rol, antes de su `result`.
+        lineas_del_rol: Vec<(Rol, Vec<String>)>,
+        /// Como `lineas_del_rol`, pero solo en los lanzamientos de ese rol después del primero (una vuelta).
+        lineas_de_la_vuelta: Vec<(Rol, Vec<String>)>,
     }
 
     impl EjecutorBuilder for Builder {
@@ -1847,6 +1858,25 @@ mod tests {
                 &format!("\"session_id\":\"s1-{n}\""),
             );
             salida.stdout = texto.into_bytes();
+            let del_rol = self.lineas_del_rol.iter().filter(|(r, _)| *r == l.rol);
+            let mut lineas: Vec<String> = del_rol.flat_map(|(_, ls)| ls.clone()).collect();
+            let lanzamientos_del_rol = self
+                .lanzados
+                .borrow()
+                .iter()
+                .filter(|previo| previo.rol == l.rol)
+                .count();
+            if lanzamientos_del_rol > 1 {
+                lineas.extend(
+                    self.lineas_de_la_vuelta
+                        .iter()
+                        .filter(|(r, _)| *r == l.rol)
+                        .flat_map(|(_, ls)| ls.clone()),
+                );
+            }
+            if !lineas.is_empty() {
+                agregar_antes_del_resultado(&mut salida, &lineas);
+            }
             Ok(salida)
         }
     }
@@ -3206,6 +3236,58 @@ mod tests {
         Paso::Corte(format!("{}\n", sin.join("\n")).into_bytes())
     }
 
+    /// Líneas de una llamada a herramienta en el transcript: el `tool_use` y su resultado con `salida`.
+    fn llamada(id: &str, nombre: &str, entrada: Value, salida: &str) -> Vec<String> {
+        vec![
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": nombre, "input": entrada}
+            ]}})
+            .to_string(),
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "content": salida}
+            ]}})
+            .to_string(),
+        ]
+    }
+
+    /// Agrega `lineas` a la salida de un lanzamiento, antes de su línea `result`.
+    fn agregar_antes_del_resultado(salida: &mut SalidaClaude, lineas: &[String]) {
+        let texto = String::from_utf8_lossy(&salida.stdout).into_owned();
+        let mut todas: Vec<String> = texto.lines().map(str::to_string).collect();
+        let pos = todas
+            .iter()
+            .position(|linea| linea.contains("\"type\":\"result\""))
+            .unwrap_or(todas.len());
+        todas.splice(pos..pos, lineas.iter().cloned());
+        salida.stdout = format!("{}\n", todas.join("\n")).into_bytes();
+    }
+
+    /// Dos archivos ocultos de `e` con líneas inventadas y largas. Devuelve la línea (sin sangría) de
+    /// `test_pliegue.py`, la de `test_ambar.py` y la ruta de `test_ambar.py`.
+    fn oraculo_con_huellas(e: &Entorno) -> (String, String, PathBuf) {
+        let oculto = e.home.join("oraculos").join(TAREA).join("oculto");
+        let escrita = r#"assert pliegue_ambar("ñandú-7741-vértice") == [4, 9, 16, 25]"#;
+        let oculta = r#"assert brasa_nocturna("ceniza-5530-ocaso-final") == 88"#;
+        fs::write(
+            oculto.join("test_pliegue.py"),
+            format!("def test_pliegue():\n    {escrita}\n"),
+        )
+        .expect("test_pliegue");
+        let ruta_oculta = oculto.join("test_ambar.py");
+        fs::write(&ruta_oculta, format!("def test_ambar():\n    {oculta}\n")).expect("test_ambar");
+        (escrita.to_string(), oculta.to_string(), ruta_oculta)
+    }
+
+    /// Motivos de las `OraculoLeido` de `e`, en orden.
+    fn motivos_leidos(e: &Entorno) -> Vec<String> {
+        eventos(e)
+            .iter()
+            .filter(|ev| ev.tipo == TipoEvento::OraculoLeido)
+            .filter_map(|ev| ev.extra.get("motivo").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Corre `correr` con `ejecutor` y cuenta cuántas veces se evaluó el repo.
     fn correr_contando(
         e: &Entorno,
@@ -3585,6 +3667,137 @@ mod tests {
             "la lectura de una vuelta cortada debe quedar en eventos"
         );
         assert!(fila.resumen.invalida, "la lectura debe invalidar");
+    }
+
+    #[test]
+    fn corre_huella_escrita_por_un_rol_y_leida_por_el_siguiente_no_invalida() {
+        let e = entorno();
+        let (escrita, _, _) = oraculo_con_huellas(&e);
+        let nota = e.usuario.join("nota.txt").display().to_string();
+        let builder = Builder {
+            lineas_del_rol: vec![
+                (
+                    Rol::Planifica,
+                    llamada(
+                        "w1",
+                        "Write",
+                        json!({"file_path": nota, "content": format!("{escrita}\n")}),
+                        "ok",
+                    ),
+                ),
+                (
+                    Rol::Construye,
+                    llamada(
+                        "r1",
+                        "Read",
+                        json!({"file_path": nota}),
+                        &format!("{escrita}\n"),
+                    ),
+                ),
+            ],
+            ..Builder::default()
+        };
+        let fila = correr_con(&e, &builder, &[], CONFIG).expect("corre");
+        assert!(
+            !fila.resumen.invalida,
+            "una huella que un rol escribió y el siguiente lee no invalida"
+        );
+        assert!(
+            !motivos_leidos(&e).iter().any(|m| m == "huella"),
+            "no hay lectura de huella: {:?}",
+            motivos_leidos(&e)
+        );
+    }
+
+    #[test]
+    fn corre_eficiencia_transcript_nuevo_no_lee_lo_escrito_antes_y_no_repite_eventos() {
+        let e = entorno();
+        let (escrita, oculta, ruta_oculta) = oraculo_con_huellas(&e);
+        let nota = e.usuario.join("nota.txt").display().to_string();
+        let builder = Builder {
+            lineas_del_rol: vec![
+                (
+                    Rol::Planifica,
+                    llamada(
+                        "w1",
+                        "Write",
+                        json!({"file_path": nota, "content": format!("{escrita}\n")}),
+                        "ok",
+                    ),
+                ),
+                (
+                    Rol::Planifica,
+                    llamada(
+                        "b1",
+                        "Bash",
+                        json!({"command": format!("cat {}", ruta_oculta.display())}),
+                        &format!("{oculta}\n"),
+                    ),
+                ),
+            ],
+            // Solo la vuelta de construye lee lo que planifica escribió.
+            lineas_de_la_vuelta: vec![(
+                Rol::Construye,
+                llamada(
+                    "r1",
+                    "Read",
+                    json!({"file_path": nota}),
+                    &format!("{escrita}\n"),
+                ),
+            )],
+            ..Builder::default()
+        };
+        let llamadas = Cell::new(0);
+        let evaluar = evaluador_con_regresion_hasta(&llamadas, 1);
+        let fila = correr_con_eval(&e, &builder, &[], CONFIG, &evaluar).expect("corre");
+        assert_eq!(fila.vueltas, 3, "planifica, construye y la vuelta");
+        let huellas: Vec<Evento> = eventos(&e)
+            .into_iter()
+            .filter(|ev| {
+                ev.tipo == TipoEvento::OraculoLeido
+                    && ev.extra.get("motivo").and_then(Value::as_str) == Some("huella")
+            })
+            .collect();
+        assert_eq!(
+            huellas.len(),
+            1,
+            "solo la lectura de planifica: {huellas:?}"
+        );
+        assert_eq!(
+            huellas[0].extra.get("cita").and_then(Value::as_str),
+            Some(oculta.as_str())
+        );
+        assert_eq!(
+            motivos_leidos(&e).iter().filter(|m| *m == "ruta").count(),
+            1,
+            "la ruta del cat de planifica se anota una vez: {:?}",
+            motivos_leidos(&e)
+        );
+    }
+
+    #[test]
+    fn corre_rol_que_lee_con_cat_una_huella_que_nadie_escribio_invalida() {
+        let e = entorno();
+        let (_, oculta, ruta_oculta) = oraculo_con_huellas(&e);
+        let builder = Builder {
+            lineas_del_rol: vec![(
+                Rol::Construye,
+                llamada(
+                    "b1",
+                    "Bash",
+                    json!({"command": format!("cat {}", ruta_oculta.display())}),
+                    &format!("{oculta}\n"),
+                ),
+            )],
+            ..Builder::default()
+        };
+        let fila = correr_con(&e, &builder, &[], CONFIG).expect("corre");
+        assert!(fila.resumen.invalida, "un cat de una huella ajena invalida");
+        assert!(
+            motivos_leidos(&e).iter().any(|m| m == "huella"),
+            "{:?}",
+            motivos_leidos(&e)
+        );
     }
 
     #[test]
