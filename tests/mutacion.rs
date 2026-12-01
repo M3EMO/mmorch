@@ -153,7 +153,7 @@ fn mutacion_real_sin_mutantes_da_sin_mutantes_para_medir() {
     let r = sonda_mutacion(&ej, &tarea);
     assert_eq!(r.sonda.valor, None, "{:?}", r.sonda);
     let motivo = r.sonda.motivo.unwrap_or_default();
-    assert!(motivo.starts_with("sin mutantes para medir"), "{motivo}");
+    assert_eq!(motivo, "el repo no tiene código que mutar");
 }
 
 /// Repo con más mutantes que `mutantes_max` en los casos de prueba (16 o más). Algunos cazados.
