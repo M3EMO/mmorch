@@ -356,6 +356,9 @@ struct Listas {
 const MOTIVO_SIN_COMUNES: &str = "ningún test pasa en los dos lados";
 /// Motivo de los tests cuando el filtro del caso no es el de la referencia: la serie guardada midió otros tests.
 const MOTIVO_OTROS_TESTS: &str = "los tests comunes del caso difieren de los de la base";
+/// Motivo de las cuatro medidas cuando el estado inicial no compila con los tests de la tarea.
+pub(crate) const MOTIVO_SIN_LINEA_BASE: &str =
+    "el estado inicial no compila con los tests de la tarea: no hay línea base";
 
 /// Dice si `nombre` no está vacío y solo tiene letras, dígitos y los `extra` permitidos.
 fn cabe(nombre: &str, extra: &[char]) -> bool {
@@ -580,12 +583,29 @@ fn parsear_lista(xml: &str) -> Result<Listas, String> {
 }
 
 fn leer_listas(lado: &Lado) -> Result<Listas, String> {
-    let salida = lado.ejecutar(&cmd_lista()).map_err(|e| e.to_string())?;
-    let xml = salida
-        .archivos
-        .get("lista.xml")
-        .ok_or("sin lista de tests")?;
-    parsear_lista(xml)
+    leer_lista_y_causa(lado).0
+}
+
+/// Dice si la salida de cargo trae un error de compilación: `could not compile` o `error[E`, en stdout o stderr.
+fn es_error_de_compilacion(salida: &SalidaHerramienta) -> bool {
+    [&salida.stdout, &salida.stderr]
+        .iter()
+        .any(|texto| texto.contains("could not compile") || texto.contains("error[E"))
+}
+
+/// Lee la lista de tests de un lado. Dice además si el lado no compila: no deja lista y la salida trae un error
+/// de compilación. Un error del ejecutor, como un plazo vencido, no cuenta como no compilar.
+fn leer_lista_y_causa(lado: &Lado) -> (Result<Listas, String>, bool) {
+    let salida = match lado.ejecutar(&cmd_lista()) {
+        Ok(salida) => salida,
+        Err(e) => return (Err(e.to_string()), false),
+    };
+    let no_compila = !salida.archivos.contains_key("lista.xml") && es_error_de_compilacion(&salida);
+    let lista = match salida.archivos.get("lista.xml") {
+        Some(xml) => parsear_lista(xml),
+        None => Err("sin lista de tests".into()),
+    };
+    (lista, no_compila)
 }
 
 /// Arma el filtro `-E` de las corridas. Excluye los tests que no pasan en los dos lados.
@@ -1303,7 +1323,7 @@ fn medir_lados(inicial: &Lado, repo: &Lado, avisos: &mut Vec<String>) -> Vec<Res
 
 /// Mide la metadata, las listas y las corridas de los dos lados. Devuelve las cuatro medidas y lo que
 /// midió el lado inicial. Primero la metadata y las listas de cada lado. Luego las corridas. Suma a `avisos`
-/// la mayor carga ajena vista.
+/// la mayor carga ajena vista. Si el inicial no compila y el repo sí, las cuatro medidas van sin valor.
 fn medir_los_dos_lados(
     inicial: &Lado,
     repo: &Lado,
@@ -1311,8 +1331,21 @@ fn medir_los_dos_lados(
 ) -> (Vec<ResultadoMedida>, Referencia) {
     let meta_i = leer_metadata(inicial).map_err(|m| format!("inicial: {m}"));
     let meta_r = leer_metadata(repo).map_err(|m| format!("repo: {m}"));
-    let lista_i = leer_listas(inicial).map_err(|m| format!("inicial: {m}"));
+    let (lista_i, inicial_no_compila) = leer_lista_y_causa(inicial);
+    let lista_i = lista_i.map_err(|m| format!("inicial: {m}"));
     let lista_r = leer_listas(repo).map_err(|m| format!("repo: {m}"));
+    if inicial_no_compila && lista_r.is_ok() {
+        // Sin línea base: no se corren tests ni compilaciones. La referencia guarda el mismo motivo.
+        let referencia = Referencia {
+            meta: meta_i,
+            lista: Err(MOTIVO_SIN_LINEA_BASE.into()),
+            filtro: Err(MOTIVO_SIN_LINEA_BASE.into()),
+            compilacion: Err(MOTIVO_SIN_LINEA_BASE.into()),
+            tamano: Err(MOTIVO_SIN_LINEA_BASE.into()),
+            carga: None,
+        };
+        return (cuatro_sin_valor(MOTIVO_SIN_LINEA_BASE.into()), referencia);
+    }
     let filtro = preparar_filtro(&lista_i, &lista_r);
     let lados = [Some(inicial), Some(repo)];
     let mut tiempo: [Serie; 2] = [Ok(vec![]), Ok(vec![])];
@@ -1964,6 +1997,136 @@ mod tests {
         let carpetas_r = repo.carpetas.borrow().clone();
         assert_ne!(carpetas_i[0], carpetas_r[0]);
         assert!(carpetas_r.iter().all(|c| !carpetas_i.contains(c)));
+    }
+
+    /// Ejecutor de un lado que responde `respuesta()` a `cmd_lista` y `falso` al resto. Anota la llamada de lista.
+    struct ListaPropia<'a> {
+        falso: Falso<'a>,
+        respuesta: fn() -> Result<SalidaHerramienta, ErrorOraculo>,
+    }
+
+    impl EjecutorHerramienta for ListaPropia<'_> {
+        fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+            if !cmd.contains("junit.xml") {
+                return self.falso.ejecutar(cmd);
+            }
+            self.falso
+                .log
+                .borrow_mut()
+                .push(format!("{} lista {cmd}", self.falso.lado));
+            (self.respuesta)()
+        }
+    }
+
+    /// Salida de cargo de un lado que no compila: error de Rust en stderr y sin `lista.xml`.
+    fn no_compila() -> Result<SalidaHerramienta, ErrorOraculo> {
+        Ok(SalidaHerramienta {
+            codigo: 101,
+            stderr: "error[E0425]: cannot find value `x` in this scope\nerror: could not compile `app` (test \"a\") due to 1 previous error\n".into(),
+            ..Default::default()
+        })
+    }
+
+    /// Un plazo vencido al leer la lista: error del ejecutor, no de compilación.
+    fn plazo_vencido() -> Result<SalidaHerramienta, ErrorOraculo> {
+        Err(ErrorOraculo::PlazoVencido {
+            segundos: 1.0,
+            motor: "podman",
+            contenedor: "c".into(),
+        })
+    }
+
+    #[test]
+    fn inicial_que_no_compila_sin_lista_y_repo_sano_da_sin_linea_base() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let log = RefCell::new(Vec::new());
+        let inicial = ListaPropia {
+            falso: sano("inicial", &log, &["a"]),
+            respuesta: no_compila,
+        };
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir(&inicial, &repo, tmp.path(), &mut Vec::new());
+        assert_eq!(resultados.len(), 4);
+        for r in &resultados {
+            assert_eq!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_SIN_LINEA_BASE),
+                "medida {}",
+                r.medida.id()
+            );
+            assert!(r.referencia.is_none() && r.repo.is_none() && r.comparacion.is_none());
+        }
+    }
+
+    #[test]
+    fn inicial_que_vence_su_plazo_no_es_sin_linea_base() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let log = RefCell::new(Vec::new());
+        let inicial = ListaPropia {
+            falso: sano("inicial", &log, &["a"]),
+            respuesta: plazo_vencido,
+        };
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir(&inicial, &repo, tmp.path(), &mut Vec::new());
+        for r in &resultados {
+            assert_ne!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_SIN_LINEA_BASE),
+                "medida {}",
+                r.medida.id()
+            );
+        }
+        let tiempo = por_medida(&resultados, Medida::TiempoTests);
+        assert!(
+            tiempo
+                .motivo
+                .as_deref()
+                .is_some_and(|m| m.starts_with("inicial:")),
+            "{:?}",
+            tiempo.motivo
+        );
+    }
+
+    #[test]
+    fn dos_lados_que_compilan_miden_como_hoy() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &["a"]);
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir(&inicial, &repo, tmp.path(), &mut Vec::new());
+        assert!(
+            resultados
+                .iter()
+                .all(|r| r.motivo.as_deref() != Some(MOTIVO_SIN_LINEA_BASE))
+        );
+        assert!(
+            por_medida(&resultados, Medida::TiempoTests)
+                .comparacion
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn repo_que_no_compila_no_es_sin_linea_base() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let log = RefCell::new(Vec::new());
+        let inicial = ListaPropia {
+            falso: sano("inicial", &log, &["a"]),
+            respuesta: no_compila,
+        };
+        let repo = ListaPropia {
+            falso: sano("repo", &log, &["a"]),
+            respuesta: no_compila,
+        };
+        let resultados = medir(&inicial, &repo, tmp.path(), &mut Vec::new());
+        for r in &resultados {
+            assert_ne!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_SIN_LINEA_BASE),
+                "medida {}",
+                r.medida.id()
+            );
+        }
     }
 
     #[test]
