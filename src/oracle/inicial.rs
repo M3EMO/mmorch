@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use super::perfiles::herramientas::EjecutorHerramienta;
 
 /// Comando que genera el `Cargo.lock` dentro de una copia de trabajo. Solo escribe en `/tmp/w` y `/salida`.
-pub const COMANDO_LOCK: &str = "mkdir -p /tmp/w && cp -a /repo/. /tmp/w/ && cd /tmp/w && cargo metadata --offline --format-version 1 > /dev/null && cp Cargo.lock /salida/Cargo.lock";
+// Sin el preludio, cargo no ve el reemplazo de fuente al vendor y falla offline; el test `comando_lock_empieza_con_preludio` vigila que siga igual a `PRELUDIO`.
+pub const COMANDO_LOCK: &str = "export CARGO_HOME=/tmp/cargo-home && mkdir -p \"$CARGO_HOME\" && cp /cache/config.toml \"$CARGO_HOME/config.toml\" && mkdir -p /tmp/w && cp -a /repo/. /tmp/w/ && cd /tmp/w && cargo metadata --offline --format-version 1 > /dev/null && cp Cargo.lock /salida/Cargo.lock";
 
 /// Carpeta inicial de una tarea. Si hay copia de trabajo, se borra al soltar `Inicial`.
 pub struct Inicial {
@@ -86,6 +87,7 @@ fn recortar(texto: &str) -> String {
 mod tests {
     use super::*;
     use crate::oracle::ErrorOraculo;
+    use crate::oracle::descarga::PRELUDIO;
     use crate::oracle::perfiles::herramientas::SalidaHerramienta;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -199,7 +201,10 @@ mod tests {
         assert_eq!(*reg.comandos.borrow(), vec![COMANDO_LOCK.to_string()]);
         assert!(!COMANDO_LOCK.contains("> /repo"));
         assert!(!COMANDO_LOCK.contains("/repo/Cargo.lock"));
-        for segmento in COMANDO_LOCK.split("&&") {
+        let resto = COMANDO_LOCK
+            .strip_prefix(PRELUDIO)
+            .expect("el comando del lock empieza con PRELUDIO");
+        for segmento in resto.split("&&") {
             let segmento = segmento.trim();
             if segmento.starts_with("cp ") {
                 let destino = segmento.split_whitespace().last().unwrap();
@@ -209,6 +214,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn comando_lock_empieza_con_preludio() {
+        assert!(COMANDO_LOCK.starts_with(PRELUDIO), "{COMANDO_LOCK}");
+        let boot = bootstrap(false);
+        let repo = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = Rc::new(Registro::default());
+
+        let fab = fabrica_falsa(&reg, Some(salida_con_lock("lock-nuevo")));
+        preparar(boot.path(), repo.path(), tmp.path(), &fab).expect("debe preparar la copia");
+
+        let comandos = reg.comandos.borrow();
+        let cmd = comandos.first().expect("debe ejecutar un comando");
+        assert!(cmd.starts_with(PRELUDIO), "{cmd}");
+        assert!(cmd.contains("cp /cache/config.toml"), "{cmd}");
     }
 
     #[test]
