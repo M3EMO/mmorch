@@ -18903,3 +18903,124 @@ Recomiendo la (a). El ahorro de la (b) es chico, y una limpieza a mitad de sesi�
 **Los pasos 2 y 3 corren en paralelo:** el builder de la 183 corre en otro runtime.
 **El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota al terminar.
 **Después del hito 1:** el slirp huérfano, `revisar_destinos` antes del `chown`, `--anular` sin `--corre`, la espera por evento en Entrega, una sola fuente de los nombres de las dimensiones, y el diagnóstico del junit vacío de d-watchexec-1df6e97ccc si se repite.
+
+## Vuelta del 2026-12-01 (119): la huella entre fases de una corrida, y la Tarea 184
+
+**Estado.**
+- **La vuelta 118 está en 3f4c1ae8.** El usuario respondió P138: "a) Sigue (Recommended)". La sesión 2 sigue con Z3.
+- **builder-183 corre** desde las 17:53, sobre `laptop/congelado-8a27a0f`.
+- **La sesión 2 importó 3 vueltas:** d-ron-86bc19a966, `sin_decision` por Eficiencia; d-broot-136a5c6c71, `listo` con el oculto 2/2; y d-watchexec-1df6e97ccc.
+- **d-watchexec-1df6e97ccc salió inválida otra vez:** "leyó el oráculo", con 7 eventos de huella, todos en `2-organiza.jsonl`, con la misma cita. `revisar-lectura` de Z3 da 0 en `1-planifica.jsonl` y 7 en `2-organiza.jsonl`.
+
+## 1. La causa: de acuerdo
+
+**Revisé la estructura de los dos transcripts de la vuelta,** solo con conteos y sin imprimir la cita:
+- `1-planifica.jsonl` trae 2 `Write` sobre `docs/plan.md`;
+- `2-organiza.jsonl` trae 1 `Read` y 8 `Bash` sobre `docs/plan.md`.
+
+**Coincide con la causa del orquestador.** La fase 1 escribió la expresión, y la fase 2 la leyó de lo que escribió la fase 1.
+
+**En el código de Z3:**
+- `revisar_transcripts`, en `src/corre/corrida.rs` (línea 666), revisa cada transcript por separado, con `registrar_lecturas`.
+- `revisar_transcript_con_avisos`, en `src/observe/transcript.rs`, arma un estado nuevo de huellas vistas y escritas para cada transcript.
+- **Así, lo que escribió una fase no cuenta como escrito por el builder en la fase siguiente.**
+
+**El error de fondo es mío.** El brief de la 180 pensó la regla dentro de un transcript, sin ver que una corrida tiene varias fases, y que cada fase lee lo que escribió la anterior.
+
+## 2. Dónde Root junta los transcripts de una corrida
+
+| Lugar | Qué hace hoy |
+|---|---|
+| `src/corre/corrida.rs`, línea 470, paso g | `revisar_transcripts(&c, &av.transcripts)`: todos los transcripts de la corrida, uno por uno, con estados separados |
+| `src/corre/corrida.rs`, línea 724, la vuelta de eficiencia | `revisar_transcripts(c, &av.transcripts[desde..])`: solo los nuevos. No sabe nada de los anteriores |
+| `src/corre/corrida.rs`, línea 936, `intento_de_instalacion` | Igual: solo los nuevos |
+| `src/observe/transcript.rs`, `contar_lecturas`, para `revisar-lectura` | Un solo transcript, con `--transcript` |
+
+**En Colab pasa lo mismo:** `corre-runtime.py` corre `r00t corre`, y la revisión es la de `corrida.rs`. No hay otro camino.
+
+## 3. La Tarea 184
+
+Escribí `docs/builds/brief-local-184.md`. Parte de 8a27a0f8.
+
+**El diseño: el estado de huellas recorre todos los transcripts de la corrida, en el orden en que se lanzaron.**
+1. **Una función nueva de `transcript.rs`** revisa una lista de transcripts en orden, con un solo estado. Anota los eventos solo desde un índice `desde`, pero arma el estado con todos.
+2. **`revisar_transcripts`** pasa siempre la lista entera: `desde` vale 0 en el paso g, y el índice del primer transcript nuevo en las dos vueltas. Así, una vuelta conoce lo que escribieron las fases anteriores, y no repite sus eventos.
+3. **`revisar-lectura` acepta `--transcript` varias veces,** en orden.
+
+**Por qué este diseño tiene menos superficie:** la regla de la 180 no cambia. Solo cambia de dónde sale su estado.
+
+**Los tests:**
+- **la regresión:** la fase 1 escribe la cita con `Write`, y la fase 2 la lee con `Read`. La corrida no queda inválida;
+- **el caso real de lectura:** si la cita aparece primero en la salida de una herramienta, en cualquier fase, sí cuenta;
+- **las vueltas:** una vuelta nueva usa lo escrito antes, y no repite eventos;
+- **`revisar-lectura`:** con los dos transcripts en orden da 0, y con solo el segundo da más de 0.
+
+**Costo:** cerca de 1 USD de lista, 40 minutos y 0,05 unidades.
+
+## 4. La 184 y la 183
+
+**No comparten archivos.**
+- **La 183 toca** `src/oracle/inicial.rs`, `src/oracle/mod.rs` y, si hace falta, `src/oracle/eficiencia.rs`.
+- **La 184 toca** `src/observe/transcript.rs`, `src/corre/corrida.rs`, `src/cli.rs` y `src/lib.rs`.
+
+**Por eso no conviene apilarla sobre `laptop/tarea-183`.** Las dos parten de 8a27a0f8, y la 184 puede correr ya, en otro runtime. El orquestador las junta en `laptop/cadena-184`.
+
+**Una nota sobre `src/corre/`:** la 184 toca `corrida.rs`, que no es parte del aislamiento del builder. La revisión de transcripts corre después del builder, como `r00t`, fuera de bwrap. `bwrap.rs`, `contenedor.rs`, `ejecutor.rs` y `args.rs` no cambian. **No hace falta otra prueba de aislamiento.** El orquestador lo revisa en el diff.
+
+## 5. Qué filas se anulan y se repiten bajo Z4
+
+**La sesión 2:**
+- **d-watchexec-1df6e97ccc se anula y se repite bajo Z4.** El motivo: "La lectura del oráculo venía de un texto que escribió una fase anterior del mismo builder. Es un defecto de Root, que arregla Z4 (vuelta 119)."
+- **Las otras vueltas de la sesión 2 que salgan inválidas** se revisan al terminar la sesión, con el binario de la cadena 184 y todos sus transcripts en orden:
+  - si la huella cae a 0, la fila se anula y se repite, con el mismo motivo;
+  - si la huella sigue, es una lectura de verdad: la fila queda inválida, y no cuenta.
+
+**La sesión 1:**
+- **d-broot-8f3ea21af7 y d-watchexec-1df6e97ccc** ya se anularon para Z3, por la huella de la 180. Sus transcripts dieron 0 en cada archivo con Z3, y con la regla entre fases no pueden dar más: la regla nueva solo suma huellas escritas, y eso solo baja las lecturas.
+- **Las cuatro filas que quedan,** s2-t1, d-broot-acfc065e13, d-watchexec-c25cb0d6d6 y s2-t3, no tienen lecturas. **Quedan.**
+
+**El orquestador lo confirma** con el binario de la cadena 184: `revisar-lectura` con todos los transcripts en orden, sobre las 11 vueltas de la sesión 1.
+
+## 6. Los pasos de Z4, con la 183 y la 184 en una sola PR
+
+**Antes de la mezcla:**
+1. **La 183 y la 184,** cada una desde 8a27a0f8, en runtimes separados.
+2. **La cadena:** `laptop/cadena-184`, con cherry-pick de la 183 y de la 184 sobre 8a27a0f8.
+3. **La suite con podman** de la cadena.
+4. **La reproducción local con podman de la 183:** `oraculo evaluar` sobre una tarea de ron. Lo esperado: Eficiencia con valor, y la línea base de Seguridad completa.
+5. **`revisar-lectura` de la 184:** con los transcripts en orden, huella 0 en d-watchexec-1df6e97ccc de la sesión 2, y en las 11 vueltas de la sesión 1.
+6. **El estado** con el binario de la cadena calibra las mismas seis dimensiones que Z3.
+7. **El borrador de la PR,** con el modelo de `pr-180-182.md`, con las dos tareas.
+
+**Después de la orden del usuario:**
+8. **El árbol** de Z4 es el de `laptop/cadena-184`. `git diff 8a27a0f8 <Z4>` sale vacío en `rubricas/`, `imagenes/`, `tools/colab/`, `src/oracle/perfiles/`, `src/oracle/previos.rs`, `src/oracle/calibra.rs`, `src/oracle/calibra/`, `src/oracle/juez.rs`, `src/oracle/informe.rs`, y en `src/corre/` salvo `corrida.rs`.
+9. **El binario** va a `colab-pruebas/congelado-<Z4>/r00t`, con su SHA en `registro.md`.
+10. **`d3/z.env`** pasa a Z4. El viejo queda como `d3/z.env.8a27a0f`.
+11. **Las anulaciones de la sesión 2,** cuando termine: las 10 tareas sin lock de la vuelta 118, d-watchexec-1df6e97ccc, y las inválidas que caigan a 0 con la regla entre fases. Primero en la copia, después en el real, con un respaldo de `colab-corre.json`.
+12. **Los paquetes con Z4:** uno con las tareas repetidas, y el de la sesión 3. Los viejos quedan con el sufijo `.z3`.
+13. **En cada sesión con Z4,** el orquestador mira la primera vuelta de una tarea sin lock, y la primera de watchexec, antes de dejar seguir la sesión.
+
+## 7. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La sesión 2, en curso | Nada | Colab | Cerca de 17 USD de lista y 1,5 USD de API | Cerca de 6 horas | No |
+| 2 | La Tarea 183, en curso | Nada | Colab, builder | Cerca de 1,2 USD de lista | Cerca de 45 minutos | No |
+| 3 | La Tarea 184 | Nada | Colab, builder | Cerca de 1 USD de lista, y 0,05 unidades | Cerca de 40 minutos | No |
+| 4 | La cadena 184, su suite, la reproducción de ron, `revisar-lectura` y el estado | Los pasos 2 y 3 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 5 | El borrador de la PR de la 183 y la 184 | El paso 4 | Laptop, orquestador | 0 USD | Minutos | No |
+| 6 | La PR | El paso 5 | — | — | — | **Sí: la orden de mezcla** |
+| 7 | Los pasos de Z4, con las anulaciones de la sesión 2 | Los pasos 1 y 6 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 8 | Los paquetes con Z4: las repetidas y la sesión 3 | El paso 7 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 9 | Las sesiones con Z4: cerca de 11 repetidas y 10 de la sesión 3 | El paso 8 | Colab | De 21 a 35 USD de lista, de 1,7 a 3,7 USD de API, y de 1 a 2 unidades | De 9 a 12 horas, en 2 ventanas de cupo | No |
+| 10 | Las tareas cortadas, en un paquete extra | El paso 9 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 11 | El análisis de D3, con el criterio de c y la versión de cada fila | Los pasos 9 y 10 | Planner | Cupo | Una vuelta | No |
+| 12 | Si el análisis lo pide: una segunda pasada | El paso 11 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 13 | P98 c: abrir el final | El paso 11, o el 12 | Laptop | Según la regla del final | Según el final | No |
+| 14 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 13 | Colab | Según el final | Según el final | No |
+| 15 | El informe de cierre del hito 1, con c como límite de D3 por P137 a | El paso 14 | Planner | Cupo | Una vuelta | No |
+| 16 | El borrado de memora y brasa, si el dataset calibra | El paso 14 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**Los pasos 1, 2 y 3 corren en paralelo,** en tres runtimes de Colab.
+**El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota al terminar.
+**Preguntas al usuario:** ninguna nueva.
