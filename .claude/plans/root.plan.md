@@ -19927,3 +19927,56 @@ Recomiendo la (a). Mide a Root como en producción, y dice cuánto de D3 quedó 
 | 16 | El borrado de memora y brasa, si el dataset calibra | El paso 14 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** | Falta |
 
 **No hay preguntas nuevas para el usuario en esta vuelta.** La anulación de watchexec sigue la regla de las filas sin etiqueta. El paso 12 nuevo no cambia qué mide D3: suma datos y un análisis de sensibilidad.
+
+## Vuelta del 2026-12-02 (127): las repeticiones de diagnóstico van en una pasada propia
+
+**Estado.** La vuelta 126 está en 042dcf3b. d-watchexec-1df6e97ccc quedó anulada y entró en `d3/tareas-4.txt`, que ahora tiene 7 tareas. La autoprueba de `poner.sh` en la imagen espera detrás de `verif-v2b`.
+
+**El choque es real, y la vuelta 126 se equivocó.** `importar_corre` (`src/colab_corre.rs`, líneas 1036 a 1043) rechaza una completa nueva si la tarea ya tiene una completa viva en la misma pasada. Revisé la pasada 1 de `home-d3`:
+- las cinco tareas del oculto sin compilar tienen una completa viva cada una;
+- **d-ron-56d10361e0 también tiene una completa viva,** y ya está en `tareas-4.txt`. Su repetición tampoco entraría. La vuelta 124 cometió el mismo error.
+- las otras seis tareas de `tareas-4.txt` no tienen completas vivas: entran bien.
+
+## 1. Elijo una pasada propia: la pasada 9, de diagnóstico
+
+**Por qué esta opción:**
+- **Funciona con el código de hoy.** El registro guarda cada pasada aparte, y `--pasada` acepta cualquier número. La pasada 9 no tiene completas, así que la regla no frena nada.
+- **La fila nueva igual trae lo que hace falta:** `runs.jsonl` recibe la fila, y `corridas-colab/<id>/` recibe `repo.diff` y los registros, por id.
+- **La pasada 2 queda libre** para la segunda pasada condicional del paso 12 de la tabla.
+- **Un home aparte** pide otra copia de `home-d3`, otro `d3-colab.sh` y otra importación. Da más trabajo y no aporta nada.
+- **Una tarea de código** frena hasta Z8, y cambia una regla que cuida la pasada 1.
+
+**No cambia qué mide D3.** `criterio-c.py` solo lee las completas vivas de la pasada 1. Las filas viejas siguen ahí, sin cambio. Las filas de la pasada 9 solo dan la causa: los códigos de rustc, y la decisión de d-ron con la regla completa. El análisis las informa aparte. No hace falta preguntar dirección.
+
+**Un cuidado:** `runs.jsonl` es común a todas las pasadas. Todo análisis de D3 filtra por los ids de la pasada 1, como ya hace `criterio-c.py`.
+
+## 2. Las listas y los comandos
+
+**Dos listas:**
+- **`d3/tareas-4.txt`, pasada 1:** los cinco choques anulados y d-watchexec-1df6e97ccc. Son 6 tareas, y d-ron-56d10361e0 sale de esta lista.
+- **`d3/tareas-5.txt`, pasada 9:** las cinco tareas del oculto sin compilar y d-ron-56d10361e0. Son 6 tareas.
+
+**El cambio en `colab-pruebas/paso0-d3.sh`, del orquestador.** Es un guion, no código de Root:
+- la línea 32 usa `--pasada "${PASADA:-1}"` en lugar de `--pasada 1`;
+- el guion imprime la pasada junto al conteo de tareas, en la línea 34.
+
+**Los comandos del usuario, en dos corridas aparte:**
+1. `./paso0-d3.sh 4`, con la pasada 1 por defecto.
+2. `PASADA=9 ./paso0-d3.sh 5`.
+
+**Antes de que el usuario corra el paso 2, el orquestador revisa tres cosas:**
+- el manifiesto del paquete 5 dice pasada 9;
+- `d3-colab.sh` y el runtime no suponen la pasada 1 al saltear tareas ya hechas;
+- después de la importación, `colab-corre.json` trae `pasadas["9"]` con 6 tareas, y `pasadas["1"]` queda igual.
+
+## 3. Cambios en la tabla de la vuelta 126
+
+| Paso | Cambio |
+|---|---|
+| 5 | Pasa a: `tareas-4.txt` con 6 tareas y `tareas-5.txt` con 6 tareas, más el cambio de `paso0-d3.sh` y las tres revisiones. Lo hace el orquestador. |
+| 7 | Pasa a: el usuario corre `./paso0-d3.sh 4` y `PASADA=9 ./paso0-d3.sh 5`. **Espera al usuario.** |
+| 8 | Las dos sesiones: cerca de 1,2 USD de lista por tarea, de 13 a 16 USD en total. |
+| 9 | Lee las filas de la pasada 9, y de la pasada 1 si aparece otro oculto sin compilar. |
+| 11 | El análisis da c sobre la pasada 1, con y sin las cinco filas viejas, y la pasada 9 aparte. |
+
+Los demás pasos siguen igual. **No hay preguntas nuevas para el usuario.**
