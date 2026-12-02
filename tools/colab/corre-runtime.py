@@ -14,6 +14,7 @@ ROOT_CORRE_PLAZO_S, ROOT_TOKEN_ARCHIVO, ROOT_CORRE_HOME_USUARIO.
 El r00t hijo corre con HOME=/srv/root-usuario (ROOT_CORRE_HOME_USUARIO lo cambia para tests).
 El r00t hijo recibe ROOT_PROC_BUILDER=/proc: el procfs del runtime, que el builder ve en solo lectura.
 La vuelta trae, dentro de oculto/, los .stderr nuevos de oraculos y el diff del repo de la corrida.
+Cada .stderr entra truncado a 1 MiB. Un diff de más de 50 MiB se omite y la meta lo anota.
 """
 
 import hashlib
@@ -41,6 +42,11 @@ CODIGO_PLAZO = 124
 OCULTO = b"[oculto]"
 # Tope de cada comando git del diff. Si se pasa, la parte del diff se omite.
 GIT_PLAZO_S = 60
+# Cada .stderr entra con como mucho este tope. Lo que pasa se corta y se anota su tamaño.
+LIMITE_REGISTRO = 1024 * 1024
+# Un diff de más de este tamaño se omite. La meta lo anota.
+LIMITE_DIFF = 50 * 1024 * 1024
+OMITIDO_POR_TAMANO = "omitido por tamaño"
 
 
 class ErrorCorrida(Exception):
@@ -86,15 +92,37 @@ def transcripts_de(home):
 
 
 def registros_de(home, tarea):
-    """Nombres de los *.stderr de oraculos/<tarea>/registros/. Vacío si no hay carpeta."""
+    """Los *.stderr de oraculos/<tarea>/registros/, como nombre -> (tamaño, mtime_ns). Vacío si no
+    hay carpeta. Enlaces y lo que no es archivo regular se omiten."""
     carpeta = os.path.join(home, "oraculos", tarea, "registros")
     if not os.path.isdir(carpeta):
-        return set()
-    return {
-        n
-        for n in os.listdir(carpeta)
-        if n.endswith(".stderr") and os.path.isfile(os.path.join(carpeta, n))
-    }
+        return {}
+    registros = {}
+    for nombre in os.listdir(carpeta):
+        if not nombre.endswith(".stderr"):
+            continue
+        try:
+            st = os.lstat(os.path.join(carpeta, nombre))
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            registros[nombre] = (st.st_size, st.st_mtime_ns)
+    return registros
+
+
+def leer_registro(ruta, tope=LIMITE_REGISTRO):
+    """Lee como mucho `tope` bytes de un .stderr regular. Si el archivo es más grande, lo corta y
+    agrega una línea con su tamaño original. El tamaño sale de fstat, sin seguir enlaces ni
+    bloquearse en un fifo."""
+    fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("no es un archivo regular")
+        datos = f.read(tope)
+    if st.st_size > tope:
+        datos += f"\n[truncado: el registro tenía {st.st_size} bytes]\n".encode()
+    return datos
 
 
 def id_de_corrida(filas, tarea):
@@ -138,13 +166,13 @@ GIT_OPCIONES = [
 GIT_CONFIG_MINIMA = b"[core]\n\trepositoryformatversion = 0\n"
 
 
-def _git(args, entorno, cwd):
+def _git(args, entorno, cwd, salida=subprocess.PIPE):
     return subprocess.run(
         ["git"] + GIT_OPCIONES + args,
         cwd=cwd,
         env=entorno,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=salida,
         stderr=subprocess.DEVNULL,
         timeout=GIT_PLAZO_S,
         check=True,
@@ -229,11 +257,12 @@ def _entorno_git(repo, gitdir, tmp):
     return entorno
 
 
-def diff_del_repo(repo):
+def diff_del_repo(repo, tope=LIMITE_DIFF):
     """Diff del repo contra su primer commit, con los archivos nuevos sin commit. Excluye target/.
     No cambia el repo ni ejecuta nada de su .git: git corre con un GIT_DIR temporal armado con
     copias planas de HEAD, packed-refs y refs/. El índice y los objetos nuevos van al temporal.
-    Devuelve bytes, o None si algo falla o no hay nada que sacar."""
+    El diff se escribe a un archivo del temporal, así que solo se lee a memoria si cabe en `tope`.
+    Devuelve (tamaño, bytes), con bytes None si pasa `tope`. None si algo falla o no hay nada."""
     try:
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "objetos"))
@@ -256,18 +285,27 @@ def diff_del_repo(repo):
                 entorno,
                 repo,
             )
-            return _git(
-                [
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--cached",
-                    "--binary",
-                    primero,
-                ],
-                entorno,
-                repo,
-            )
+            with open(os.path.join(tmp, "diff"), "w+b") as salida:
+                _git(
+                    [
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--cached",
+                        "--binary",
+                        primero,
+                    ],
+                    entorno,
+                    repo,
+                    salida=salida,
+                )
+                tamaño = os.fstat(salida.fileno()).st_size
+                if tamaño == 0:
+                    return None
+                if tamaño > tope:
+                    return tamaño, None
+                salida.seek(0)
+                return tamaño, salida.read()
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
@@ -362,6 +400,16 @@ def agregar(tar, nombre, datos):
     tar.addfile(info, io.BytesIO(datos))
 
 
+def meta_del_diff(diff):
+    """Claves de la meta que anotan el diff. Si pasó el tope, la omisión y su tamaño en bytes."""
+    if diff is None:
+        return {"repo_diff": False}
+    tamaño, datos = diff
+    if datos is None:
+        return {"repo_diff": OMITIDO_POR_TAMANO, "repo_diff_bytes": tamaño}
+    return {"repo_diff": True}
+
+
 def armar_vuelta(
     meta,
     runs,
@@ -374,11 +422,12 @@ def armar_vuelta(
     diff=None,
 ):
     """Arma el tar.gz de la vuelta en memoria. Todo pasa por ocultar().
-    registros: pares (nombre, bytes) de los .stderr nuevos. diff: bytes del diff del repo, o None.
-    Ambos van en oculto/. La meta anota cuántos registros entraron y si hay diff."""
+    registros: pares (nombre, bytes) de los .stderr nuevos. diff: None, o (tamaño, bytes) del diff
+    del repo; bytes None si se omite por tamaño. Registros y diff van en oculto/. La meta anota
+    cuántos registros entraron y qué pasó con el diff."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        meta = dict(meta, registros=len(registros), repo_diff=diff is not None)
+        meta = dict(meta, registros=len(registros), **meta_del_diff(diff))
         texto_meta = json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
         agregar(tar, "vuelta.json", texto_meta.encode())
         agregar(tar, "runs.jsonl", ocultar(b"".join(runs), secretos))
@@ -396,8 +445,8 @@ def armar_vuelta(
                     )
         for nombre, datos in registros:
             agregar(tar, "oculto/registros/" + nombre, ocultar(datos, secretos))
-        if diff is not None:
-            agregar(tar, "oculto/repo.diff", ocultar(diff, secretos))
+        if diff is not None and diff[1] is not None:
+            agregar(tar, "oculto/repo.diff", ocultar(diff[1], secretos))
         agregar(tar, "salida.txt", ocultar(salida, secretos))
     return buffer.getvalue()
 
@@ -455,11 +504,12 @@ class Corrida:
         return entorno
 
     def diff_de_la_corrida(self, tarea, runs):
-        """Diff del repo de la corrida. None si no hay repo, no hay id o el diff sale vacío."""
+        """(tamaño, bytes) del diff del repo de la corrida, como diff_del_repo. None si no hay repo,
+        no hay id o el diff sale vacío."""
         ruta = ruta_repo(self.home_usuario, id_de_corrida(runs, tarea))
         if ruta is None or not os.path.isdir(ruta):
             return None
-        return diff_del_repo(ruta) or None
+        return diff_del_repo(ruta)
 
     def correr_una(self, tarea):
         inicio = ahora()
@@ -499,10 +549,18 @@ class Corrida:
         eventos = leer_filas(eventos_ruta)[eventos_antes:]
         nuevos = sorted(transcripts_de(self.home) - transcripts_antes)
         carpeta_registros = os.path.join(self.home, "oraculos", tarea, "registros")
-        registros = [
-            (nombre, leer_bytes(os.path.join(carpeta_registros, nombre)))
-            for nombre in sorted(registros_de(self.home, tarea) - registros_antes)
-        ]
+        registros = []
+        despues = registros_de(self.home, tarea)
+        for nombre in sorted(despues):
+            # Nuevo si no estaba antes, o si cambió su tamaño o su mtime durante la corrida.
+            if registros_antes.get(nombre) == despues[nombre]:
+                continue
+            try:
+                datos = leer_registro(os.path.join(carpeta_registros, nombre))
+            except (OSError, ValueError):
+                # Lo borró o lo cambió alguien entre el listado y la lectura: no entra.
+                continue
+            registros.append((nombre, datos))
         diff = self.diff_de_la_corrida(tarea, runs)
         meta = {
             "tarea": tarea,

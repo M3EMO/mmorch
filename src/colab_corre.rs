@@ -3861,11 +3861,29 @@ COMPORTAMIENTO
     const REGISTRO_NUEVO: &str = r#"mkdir -p "$ROOT_HOME/oraculos/$tarea/registros"
 printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""#;
 
+    /// vuelta.json de una vuelta extraída.
+    fn meta_de(extraida: &Path) -> serde_json::Value {
+        let texto = fs::read_to_string(extraida.join("vuelta.json")).expect("vuelta.json");
+        serde_json::from_str(&texto).expect("vuelta.json es JSON")
+    }
+
     /// Lee el valor "registros" de vuelta.json en una vuelta extraída.
     fn registros_en_meta(extraida: &Path) -> serde_json::Value {
-        let texto = fs::read_to_string(extraida.join("vuelta.json")).expect("vuelta.json");
-        let meta: serde_json::Value = serde_json::from_str(&texto).expect("vuelta.json es JSON");
-        meta["registros"].clone()
+        meta_de(extraida)["registros"].clone()
+    }
+
+    /// Bytes pseudoaleatorios (xorshift). zlib casi no los comprime, así el diff binario pesa lo mismo.
+    fn datos_poco_compresibles(n: usize) -> Vec<u8> {
+        let mut estado: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut salida = Vec::with_capacity(n + 8);
+        while salida.len() < n {
+            estado ^= estado << 13;
+            estado ^= estado >> 7;
+            estado ^= estado << 17;
+            salida.extend_from_slice(&estado.to_le_bytes());
+        }
+        salida.truncate(n);
+        salida
     }
 
     #[test]
@@ -3910,6 +3928,138 @@ printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""
         assert!(
             !extraida.join("oculto/registros/viejo.stderr").exists(),
             "un .stderr viejo no debe entrar en la vuelta"
+        );
+    }
+
+    /// Topes de la vuelta. Iguales a los del guion.
+    const TOPE_REGISTRO: usize = 1024 * 1024;
+    const TOPE_DIFF: u64 = 50 * 1024 * 1024;
+
+    #[test]
+    fn corre_runtime_registro_de_2_mib_entra_truncado_con_su_tamano() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_registro_de_2_mib_entra_truncado_con_su_tamano"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.r00t_falso(&format!(
+            r#"mkdir -p "$ROOT_HOME/oraculos/$tarea/registros"
+head -c 2097152 /dev/zero | tr '\0' x > "$ROOT_HOME/oraculos/$tarea/registros/grande.stderr"
+{FILA_CON_ID}"#
+        ));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let datos = fs::read(extraida.join("oculto/registros/grande.stderr"))
+            .expect("el registro grande debe entrar");
+        let marca = "\n[truncado: el registro tenía 2097152 bytes]\n";
+        assert_eq!(
+            datos.len(),
+            TOPE_REGISTRO + marca.len(),
+            "el registro no quedó en 1 MiB más la línea de truncado"
+        );
+        assert!(
+            datos.ends_with(marca.as_bytes()),
+            "falta la línea de truncado con los bytes originales"
+        );
+        assert_eq!(registros_en_meta(&extraida), 1);
+    }
+
+    #[test]
+    fn corre_runtime_registro_reescrito_con_el_mismo_nombre_entra() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_registro_reescrito_con_el_mismo_nombre_entra"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let registros = c.home.join("oraculos/t1/registros");
+        fs::create_dir_all(&registros).expect("crea registros");
+        fs::write(registros.join("oculto-1.stderr"), "viejo\n").expect("escribe el viejo");
+        c.r00t_falso(&format!(
+            r#"printf 'nuevo distinto\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr"
+{FILA_CON_ID}"#
+        ));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let contenido = fs::read_to_string(extraida.join("oculto/registros/oculto-1.stderr"))
+            .unwrap_or_default();
+        assert_eq!(
+            contenido, "nuevo distinto\n",
+            "el .stderr reescrito con el mismo nombre no entró"
+        );
+        assert_eq!(registros_en_meta(&extraida), 1);
+    }
+
+    #[test]
+    fn corre_runtime_registro_con_mismo_tamano_y_otro_mtime_entra() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_registro_con_mismo_tamano_y_otro_mtime_entra"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let registros = c.home.join("oraculos/t1/registros");
+        fs::create_dir_all(&registros).expect("crea registros");
+        fs::write(registros.join("oculto-1.stderr"), "abc\n").expect("escribe el viejo");
+        // Mismo tamaño que el viejo. Solo cambia el mtime, que se fija en el pasado.
+        c.r00t_falso(&format!(
+            r#"printf 'xyz\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr"
+touch -d '2000-01-01 00:00:00' "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr"
+{FILA_CON_ID}"#
+        ));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let contenido = fs::read_to_string(extraida.join("oculto/registros/oculto-1.stderr"))
+            .unwrap_or_default();
+        assert_eq!(
+            contenido, "xyz\n",
+            "el .stderr con mismo tamaño y otro mtime no entró"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_diff_de_mas_de_50_mib_no_entra_y_la_meta_lo_anota() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_de_mas_de_50_mib_no_entra_y_la_meta_lo_anota"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        // 45 MiB de datos que no se comprimen: el diff binario pasa los 50 MiB.
+        fs::write(
+            repo.join("grande.bin"),
+            datos_poco_compresibles(45 * 1024 * 1024),
+        )
+        .expect("escribe grande.bin");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        assert!(
+            !extraida.join("oculto/repo.diff").exists(),
+            "un diff de más de 50 MiB no debe entrar en la vuelta"
+        );
+        let meta = meta_de(&extraida);
+        assert_eq!(meta["repo_diff"], "omitido por tamaño");
+        let bytes = meta["repo_diff_bytes"]
+            .as_u64()
+            .expect("repo_diff_bytes es un número");
+        assert!(
+            bytes > TOPE_DIFF,
+            "repo_diff_bytes no pasa el tope: {bytes}"
         );
     }
 
