@@ -102,6 +102,145 @@ pub enum Comando {
     },
     /// Inicia el servidor MCP por stdio.
     Mcp,
+    /// Mide el contexto de arranque de Claude Code (spec B1 del compresor).
+    Arranque {
+        #[command(subcommand)]
+        accion: ArranqueAccion,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ArranqueAccion {
+    /// Mediana del arranque por versión y entrada, sobre los transcripts de un proyecto.
+    Medir {
+        /// Carpeta del proyecto en `~/.claude/projects`.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Sesiones mínimas por grupo (B1 pide 10).
+        #[arg(long, default_value_t = 10)]
+        minimo: usize,
+        /// Solo sesiones que empezaron desde esta hora (RFC 3339).
+        #[arg(long)]
+        desde: Option<String>,
+        /// Solo sesiones que empezaron antes de esta hora (RFC 3339).
+        #[arg(long)]
+        hasta: Option<String>,
+    },
+    /// Cuenta cada fuente del arranque de un transcript con `count_tokens`.
+    Fuentes {
+        #[arg(long)]
+        transcript: PathBuf,
+        /// Modelo del tokenizador. Sin él, el modelo de la sesión.
+        #[arg(long)]
+        modelo: Option<String>,
+    },
+    /// Guarda el contexto original (listado de skills y `.md`) del arranque de un transcript.
+    Contexto {
+        #[arg(long)]
+        transcript: PathBuf,
+        #[arg(long)]
+        salida: PathBuf,
+    },
+    /// Escribe los candidatos de ruteo reales del gold, sin aprobar (spec B5).
+    Gold {
+        /// Carpeta con los transcripts: `~/.claude/projects`.
+        #[arg(long)]
+        proyectos: PathBuf,
+        /// Contexto de `r00t arranque contexto`: da los nombres válidos.
+        #[arg(long)]
+        contexto: PathBuf,
+        /// Archivo JSON Lines nuevo. Nunca se pisa uno existente.
+        #[arg(long)]
+        salida: PathBuf,
+        /// Pedidos sin skill que entran como candidatos.
+        #[arg(long, default_value_t = 40)]
+        sin_skill: usize,
+    },
+    /// Qué skills del listado quedan visibles y cuáles oculta el compresor (spec B3).
+    Visibles {
+        /// Carpeta con los transcripts: `~/.claude/projects`.
+        #[arg(long)]
+        proyectos: PathBuf,
+        /// Contexto de `r00t arranque contexto`: da el listado.
+        #[arg(long)]
+        contexto: PathBuf,
+        /// Ventana de uso en días.
+        #[arg(long, default_value_t = 30)]
+        dias: u64,
+        /// Carpetas de skills o comandos propios (`~/.claude/skills`, `~/.claude/commands`).
+        #[arg(long)]
+        propias: Vec<PathBuf>,
+    },
+    /// Haiku redacta los borradores de reglas y de ruteo del gold, sin aprobar (spec B5).
+    Redactar {
+        /// Contexto de `r00t arranque contexto`.
+        #[arg(long)]
+        contexto: PathBuf,
+        /// Salida de `r00t arranque visibles`: una skill visible por línea, con tabulador.
+        #[arg(long)]
+        visibles: PathBuf,
+        /// Carpeta del gold. Los borradores nunca pisan un archivo existente.
+        #[arg(long)]
+        salida: PathBuf,
+        #[arg(long, default_value_t = 100)]
+        reglas: usize,
+        #[arg(long, default_value_t = 75)]
+        ruteo: usize,
+    },
+    /// Haiku responde 3 veces cada caso aprobado del gold con un contexto; un checker decide (spec B4).
+    Bateria {
+        /// Contexto a medir: el original o el comprimido, con la forma de `r00t arranque contexto`.
+        #[arg(long)]
+        contexto: PathBuf,
+        /// Archivos de gold. Solo entran los casos con `aprobada: true`.
+        #[arg(long, required = true)]
+        gold: Vec<PathBuf>,
+        /// Resultados en JSON Lines. Si existe, la corrida sigue desde los casos que faltan.
+        #[arg(long)]
+        salida: PathBuf,
+        /// Resultados de la línea base: con esto se calcula la retención y el piso.
+        #[arg(long)]
+        base: Option<PathBuf>,
+    },
+    /// Corre con `claude -p` las tareas aprobadas del gate y las juzga con un checker (spec B4).
+    Gate {
+        /// Contexto a medir: sus `.md` de proyecto van al repo de juguete de cada tarea.
+        #[arg(long)]
+        contexto: PathBuf,
+        /// Tareas en JSON Lines. Solo corren las de `aprobada: true`.
+        #[arg(long)]
+        tareas: PathBuf,
+        /// Resultados en JSON Lines. Nunca pisa un archivo existente.
+        #[arg(long)]
+        salida: PathBuf,
+        /// Carpeta de los repos de juguete, uno por tarea. Se borra y se rearma en cada corrida.
+        #[arg(long)]
+        trabajo: PathBuf,
+        /// Resultados de la línea base: con esto se listan las regresiones.
+        #[arg(long)]
+        base: Option<PathBuf>,
+    },
+    /// Escribe la lista `.md` de revisión de un archivo de gold o de tareas (spec B5).
+    Lista {
+        /// Archivo de gold o de tareas en JSON Lines.
+        #[arg(long)]
+        gold: PathBuf,
+        /// Lista `.md`. Nunca pisa un archivo existente: puede tener marcas del usuario.
+        #[arg(long)]
+        salida: PathBuf,
+    },
+    /// Copia las marcas del usuario de una lista `.md` a un archivo de gold nuevo (spec B5).
+    Aprobar {
+        /// Archivo de gold o de tareas de donde salió la lista.
+        #[arg(long)]
+        gold: PathBuf,
+        /// Lista `.md` marcada por el usuario.
+        #[arg(long)]
+        lista: PathBuf,
+        /// Gold con las marcas. Nunca pisa un archivo existente.
+        #[arg(long)]
+        salida: PathBuf,
+    },
 }
 
 /// Roles que acepta `route` y `llama`.
@@ -546,6 +685,18 @@ impl Comando {
                 FichaAccion::Tarea { .. } => "ficha tarea",
             },
             Comando::Mcp => "mcp",
+            Comando::Arranque { accion } => match accion {
+                ArranqueAccion::Medir { .. } => "arranque medir",
+                ArranqueAccion::Fuentes { .. } => "arranque fuentes",
+                ArranqueAccion::Contexto { .. } => "arranque contexto",
+                ArranqueAccion::Gold { .. } => "arranque gold",
+                ArranqueAccion::Visibles { .. } => "arranque visibles",
+                ArranqueAccion::Redactar { .. } => "arranque redactar",
+                ArranqueAccion::Bateria { .. } => "arranque bateria",
+                ArranqueAccion::Gate { .. } => "arranque gate",
+                ArranqueAccion::Lista { .. } => "arranque lista",
+                ArranqueAccion::Aprobar { .. } => "arranque aprobar",
+            },
         }
     }
 }

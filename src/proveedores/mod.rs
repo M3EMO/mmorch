@@ -960,7 +960,7 @@ fn reintentar(
 /// Cliente HTTP. Un 4xx o 5xx llega como respuesta, no como error, para clasificar el estado.
 /// `inactividad` corta cada lectura que se queda sin bytes; `total` corta el intento entero, cuerpo
 /// incluido, así que un modelo que nunca termina no cuelga la llamada.
-fn agente(inactividad: Duration, total: Duration) -> ureq::Agent {
+pub(crate) fn agente(inactividad: Duration, total: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_per_read(Some(inactividad))
@@ -1071,7 +1071,7 @@ fn error_de_lectura(err: io::Error) -> ErrorProveedor {
 /// Falla al enviar el pedido. La resolución, el timeout de conexión, la conexión rechazada o
 /// fallida y el host no encontrado pasan antes de enviar: no cuestan y se reintentan. Lo demás
 /// puede haber costado: se trata como falla después de enviar.
-fn error_al_enviar(err: ureq::Error) -> ErrorProveedor {
+pub(crate) fn error_al_enviar(err: ureq::Error) -> ErrorProveedor {
     let antes_de_enviar = match &err {
         ureq::Error::Timeout(plazo) => {
             matches!(plazo, ureq::Timeout::Resolve | ureq::Timeout::Connect)
@@ -1097,7 +1097,7 @@ fn error_despues_de_enviar(err: ureq::Error) -> ErrorProveedor {
 }
 
 /// 401 y 403 son `Auth`. Los otros 4xx salvo 429 son `Pedido`. 429, 5xx y lo demás son `Http`.
-fn error_de_estado(estado: u16, proveedor: String) -> ErrorProveedor {
+pub(crate) fn error_de_estado(estado: u16, proveedor: String) -> ErrorProveedor {
     match estado {
         401 | 403 => ErrorProveedor::Auth { estado, proveedor },
         400..=499 if estado != 429 => ErrorProveedor::Pedido { estado, proveedor },

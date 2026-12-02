@@ -1,6 +1,7 @@
 //! Biblioteca de Root: evalúa, rutea y observa corridas.
 
 pub mod aprende;
+pub mod arranque;
 pub mod borrado;
 pub mod cli;
 pub mod config;
@@ -144,6 +145,7 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                 .map(|()| 0)
                 .map_err(Error::Mcp)
         }
+        Comando::Arranque { accion } => arranque::ejecutar(cli.json, accion),
         _ => ejecutar_sin_codigo(cli).map(|()| 0),
     }
 }
