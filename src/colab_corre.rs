@@ -1278,9 +1278,9 @@ fn etiqueta_estado(estado: Estado) -> &'static str {
     }
 }
 
-/// Dice si un id de fila sirve como nombre de carpeta: no vacío y sin separadores ni `..`.
+/// Dice si un id de fila sirve como nombre de carpeta: no vacío, sin separadores, sin NUL y sin `..`.
 fn id_de_carpeta_valido(id: &str) -> bool {
-    !id.is_empty() && !id.contains(['/', '\\']) && id != "." && id != ".."
+    !id.is_empty() && !id.contains(['/', '\\', '\0']) && id != "." && id != ".."
 }
 
 /// Clave de un evento para no duplicarlo: corrida, `extra.reserva` (o ausente), `ts` y tipo.
@@ -1498,7 +1498,21 @@ fn crear_carpeta_privada(ruta: &Path) -> Result<(), ErrorOraculo> {
     fs::set_permissions(ruta, fs::Permissions::from_mode(0o700)).map_err(error)
 }
 
-/// Copia `origen` a `destino` con modo 0600. Sobrescribe si ya existe. Los errores solo dan rutas.
+/// `O_NOFOLLOW` (std no lo expone y `libc` no es dependencia directa del proyecto).
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+compile_error!("falta el valor de O_NOFOLLOW para este sistema");
+
+/// Copia `origen` a `destino` con modo 0600. Sobrescribe si ya existe. Si `destino` es un enlace
+/// simbólico, da error y no escribe donde apunta (`O_NOFOLLOW`). Los errores solo dan rutas.
 fn copiar_privado(origen: &Path, destino: &Path) -> Result<(), ErrorOraculo> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let error = |e: io::Error| {
@@ -1514,10 +1528,14 @@ fn copiar_privado(origen: &Path, destino: &Path) -> Result<(), ErrorOraculo> {
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
         .open(destino)
         .map_err(error)?;
     io::copy(&mut entrada, &mut salida).map_err(error)?;
-    fs::set_permissions(destino, fs::Permissions::from_mode(0o600)).map_err(error)
+    // Por el descriptor (fchmod), no por la ruta: tampoco sigue un enlace que aparezca después del open.
+    salida
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(error)
 }
 
 /// Lee `colab-corre.json`. Sin archivo, el registro está vacío. Un archivo ilegible es error de infraestructura.
@@ -3061,6 +3079,44 @@ mod tests {
             otro => panic!("se esperaba Uso, llegó {otro:?}"),
         }
         assert!(instantanea(i.home()).is_empty());
+    }
+
+    #[test]
+    fn id_de_carpeta_valido_rechaza_nul() {
+        assert!(!id_de_carpeta_valido("a\0b"));
+        assert!(!id_de_carpeta_valido("\0"));
+        assert!(id_de_carpeta_valido("f1"));
+    }
+
+    #[test]
+    fn importar_corre_id_con_nul_da_uso_y_no_escribe_nada() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "nul.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("a\0b", "tarea-a", crate::tipos::Estado::Verde)],
+            &[gasto("c1", 10.0, 0.5)],
+            &[],
+        );
+        match i.importa(&i.pedido_de(&vuelta)) {
+            Err(ErrorOraculo::Uso(mensaje)) => assert!(mensaje.contains("carpeta"), "{mensaje}"),
+            otro => panic!("se esperaba Uso, llegó {otro:?}"),
+        }
+        assert!(instantanea(i.home()).is_empty());
+    }
+
+    #[test]
+    fn copiar_privado_no_escribe_a_traves_de_un_enlace_simbolico() {
+        let dir = tempfile::tempdir().expect("dir");
+        let origen = dir.path().join("origen");
+        fs::write(&origen, "nuevo\n").expect("origen");
+        let objetivo = dir.path().join("objetivo");
+        fs::write(&objetivo, "original\n").expect("objetivo");
+        let destino = dir.path().join("destino");
+        symlink(&objetivo, &destino).expect("enlace");
+        assert!(copiar_privado(&origen, &destino).is_err());
+        assert_eq!(fs::read_to_string(&objetivo).expect("lee"), "original\n");
     }
 
     /// Importa la vuelta completa de `tarea-a` (fila f1, un gasto, un transcript) y devuelve su ruta.
