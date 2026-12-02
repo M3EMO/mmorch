@@ -13,6 +13,7 @@ Variables para testear, todas con defecto: ROOT_CORRE_R00T, ROOT_CORRE_HOME, ROO
 ROOT_CORRE_PLAZO_S, ROOT_TOKEN_ARCHIVO, ROOT_CORRE_HOME_USUARIO.
 El r00t hijo corre con HOME=/srv/root-usuario (ROOT_CORRE_HOME_USUARIO lo cambia para tests).
 El r00t hijo recibe ROOT_PROC_BUILDER=/proc: el procfs del runtime, que el builder ve en solo lectura.
+La vuelta trae, dentro de oculto/, los .stderr nuevos de oraculos y el diff del repo de la corrida.
 """
 
 import hashlib
@@ -23,6 +24,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 
@@ -36,6 +38,8 @@ PLAZO_DEFECTO = "7200"
 # Código que se anota cuando el plazo corta la vuelta. Es el de `timeout`.
 CODIGO_PLAZO = 124
 OCULTO = b"[oculto]"
+# Tope de cada comando git del diff. Si se pasa, la parte del diff se omite.
+GIT_PLAZO_S = 60
 
 
 class ErrorCorrida(Exception):
@@ -78,6 +82,97 @@ def transcripts_de(home):
     if os.path.isdir(carpeta):
         return set(os.listdir(carpeta))
     return set()
+
+
+def registros_de(home, tarea):
+    """Nombres de los *.stderr de oraculos/<tarea>/registros/. Vacío si no hay carpeta."""
+    carpeta = os.path.join(home, "oraculos", tarea, "registros")
+    if not os.path.isdir(carpeta):
+        return set()
+    return {
+        n
+        for n in os.listdir(carpeta)
+        if n.endswith(".stderr") and os.path.isfile(os.path.join(carpeta, n))
+    }
+
+
+def id_de_corrida(filas, tarea):
+    """id de la última fila de la tarea con id string. None si no hay."""
+    id_corrida = None
+    for fila in filas:
+        try:
+            dato = json.loads(fila)
+        except ValueError:
+            continue
+        if (
+            isinstance(dato, dict)
+            and dato.get("tarea") == tarea
+            and isinstance(dato.get("id"), str)
+        ):
+            id_corrida = dato["id"]
+    return id_corrida
+
+
+def ruta_repo(home_usuario, id_corrida):
+    """Carpeta del repo de la corrida. None si el id no sirve como nombre de carpeta."""
+    if not id_corrida or "/" in id_corrida or "\x00" in id_corrida:
+        return None
+    if id_corrida in (".", ".."):
+        return None
+    return os.path.join(home_usuario, ".cache", "root", "corridas", id_corrida, "repo")
+
+
+def _git(args, entorno, cwd):
+    return subprocess.run(
+        ["git", "-c", "safe.directory=*", "-C", cwd] + args,
+        env=entorno,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=GIT_PLAZO_S,
+        check=True,
+    ).stdout
+
+
+def diff_del_repo(repo):
+    """Diff del repo contra su primer commit, con los archivos nuevos sin commit. Excluye target/.
+    No cambia el repo: el índice y los objetos nuevos van a un temporal. Devuelve bytes, o None
+    si algo falla o no hay nada que sacar."""
+    # Sin variables GIT_* heredadas: un GIT_DIR ajeno cambiaría de repo.
+    entorno_base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        raices = _git(["rev-list", "--max-parents=0", "HEAD"], entorno_base, repo).split()
+        if not raices:
+            return None
+        primero = raices[-1].decode()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "objetos"))
+            entorno = dict(entorno_base)
+            entorno.update(
+                {
+                    "GIT_INDEX_FILE": os.path.join(tmp, "index"),
+                    "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objetos"),
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.join(
+                        repo, ".git", "objects"
+                    ),
+                }
+            )
+            _git(["read-tree", primero], entorno, repo)
+            _git(
+                [
+                    "add",
+                    "-A",
+                    "--",
+                    ".",
+                    ":(exclude)target",
+                    ":(exclude,glob)**/target/**",
+                ],
+                entorno,
+                repo,
+            )
+            return _git(["diff", "--cached", "--binary", primero], entorno, repo)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def hecho_de(carpeta, tarea):
@@ -170,10 +265,23 @@ def agregar(tar, nombre, datos):
     tar.addfile(info, io.BytesIO(datos))
 
 
-def armar_vuelta(meta, runs, eventos, transcripts_dir, nuevos, salida, secretos):
-    """Arma el tar.gz de la vuelta en memoria. Todo pasa por ocultar()."""
+def armar_vuelta(
+    meta,
+    runs,
+    eventos,
+    transcripts_dir,
+    nuevos,
+    salida,
+    secretos,
+    registros=(),
+    diff=None,
+):
+    """Arma el tar.gz de la vuelta en memoria. Todo pasa por ocultar().
+    registros: pares (nombre, bytes) de los .stderr nuevos. diff: bytes del diff del repo, o None.
+    Ambos van en oculto/. La meta anota cuántos registros entraron y si hay diff."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        meta = dict(meta, registros=len(registros), repo_diff=diff is not None)
         texto_meta = json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
         agregar(tar, "vuelta.json", texto_meta.encode())
         agregar(tar, "runs.jsonl", ocultar(b"".join(runs), secretos))
@@ -189,6 +297,10 @@ def armar_vuelta(meta, runs, eventos, transcripts_dir, nuevos, salida, secretos)
                         "transcripts/" + rel,
                         ocultar(leer_bytes(ruta), secretos),
                     )
+        for nombre, datos in registros:
+            agregar(tar, "oculto/registros/" + nombre, ocultar(datos, secretos))
+        if diff is not None:
+            agregar(tar, "oculto/repo.diff", ocultar(diff, secretos))
         agregar(tar, "salida.txt", ocultar(salida, secretos))
     return buffer.getvalue()
 
@@ -245,6 +357,13 @@ class Corrida:
         )
         return entorno
 
+    def diff_de_la_corrida(self, tarea, runs):
+        """Diff del repo de la corrida. None si no hay repo, no hay id o el diff sale vacío."""
+        ruta = ruta_repo(self.home_usuario, id_de_corrida(runs, tarea))
+        if ruta is None or not os.path.isdir(ruta):
+            return None
+        return diff_del_repo(ruta) or None
+
     def correr_una(self, tarea):
         inicio = ahora()
         runs_ruta = os.path.join(self.home, "runs.jsonl")
@@ -252,6 +371,7 @@ class Corrida:
         runs_antes = len(leer_filas(runs_ruta))
         eventos_antes = len(leer_filas(eventos_ruta))
         transcripts_antes = transcripts_de(self.home)
+        registros_antes = registros_de(self.home, tarea)
 
         cmd = [self.r00t, "corre", "--tarea", tarea, "--config", self.config]
         self.proceso = subprocess.Popen(
@@ -281,6 +401,12 @@ class Corrida:
         runs = leer_filas(runs_ruta)[runs_antes:]
         eventos = leer_filas(eventos_ruta)[eventos_antes:]
         nuevos = sorted(transcripts_de(self.home) - transcripts_antes)
+        carpeta_registros = os.path.join(self.home, "oraculos", tarea, "registros")
+        registros = [
+            (nombre, leer_bytes(os.path.join(carpeta_registros, nombre)))
+            for nombre in sorted(registros_de(self.home, tarea) - registros_antes)
+        ]
+        diff = self.diff_de_la_corrida(tarea, runs)
         meta = {
             "tarea": tarea,
             "codigo": codigo,
@@ -296,6 +422,8 @@ class Corrida:
             nuevos,
             salida or b"",
             self.secretos,
+            registros=registros,
+            diff=diff,
         )
         escribir_atomico(os.path.join(self.carpeta, f"vuelta-{tarea}.tar.gz"), vuelta)
 
