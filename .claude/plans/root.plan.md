@@ -20376,3 +20376,51 @@ Recomiendo la (a). El minado no gasta nada y avanza en paralelo, y los 30 pares 
 Los pasos del hito 1 siguen igual.
 
 Fuentes: [Multi-SWE-bench](https://arxiv.org/abs/2504.02605), [Multi-SWE-bench en Hugging Face](https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-bench), [Rust-SWE-bench](https://arxiv.org/abs/2602.22764), [PanicFI y Panic4R](https://arxiv.org/html/2408.03262v2).
+
+## Vuelta del 2026-12-02 (132): el brief de minería de D4
+
+**Decisión del usuario.** P144: "a) Lista, piloto y 30 (Recommended)".
+
+**Estado.** Las vueltas 130 y 131 están en cc9a1bb8. M3 quedó construida y verificada. `tres_vias.py` v3 está aplicada en `colab-pruebas/home-dataset`, con 28 de 28 controles. `home-reevalua` está armado. `cadena-m3` corre `verificar_dataset.py` en 3 tareas y `reevaluar.py --seco`. Las sesiones 4 y 5 siguen en Colab.
+
+## 1. Un repo sale de la lista: quedan 15
+
+`mineria/armar_dataset.py` guarda los nombres de los repos del final en la constante `FINAL`, sin sellar. Ahí está `smallvec`, y los registros de r4 y r5 lo nombran como `smallvec/smallvec`. Es el mismo crate que `servo/rust-smallvec`, de la lista de la vuelta 131.
+
+**Por eso `servo/rust-smallvec` sale de D4.** La vuelta 131 se equivocó al decir que ningún repo estaba en el final. El sorteo elige 8 de los 15 que quedan. Sacar un repo achica la lista aprobada, así que no pide otra pregunta.
+
+**La regla para el chequeo:** un repo sale si su nombre, sin el prefijo `rust-`, está en `FINAL`. Así, el chequeo no abre el sello.
+
+## 2. El brief
+
+Escribí `docs/builds/brief-mineria-d4.md`, para un builder Haiku organizado por Sonnet, en `~/.cache/root-wt/mineria-d4/`.
+
+| Parte | Quién | Qué |
+|---|---|---|
+| Antes del builder | Orquestador | Licencia y estrellas con `gh repo view`; el chequeo de `FINAL`; el sorteo con `sha256("20261202/<dueño>/<repo>")`; y `colab-pruebas/home-d4` |
+| `elegir_d4.py` | Builder | F con "fix", "bug", "regression" o "perf" en el mensaje, un `#[test]` nuevo, desde 2022, sin merge |
+| `szz.py` | Builder | B con `git blame -w -M -C` sobre las líneas que F cambia o borra. Sin B, el par sale. Con varios B, gana el de más líneas, y si empatan, el más reciente. Un merge sale. |
+| `filtro_d4.py` | Builder | B con 300 líneas o menos sin tests; el arreglo de F entra limpio sobre B; los tests de F van a un `.sellado.diff` |
+| `spec_d4.py` | El builder lo escribe y el orquestador lo corre | El mensaje y la PR de B, sin las líneas que nombran a F ni a sus tests. Sin el cuerpo de la PR si se editó después de F. |
+| `armar_d4.py` y `tres_vias_d4.py` | Builder | Por par, una tarea a ciegas y una de etiqueta en `home-d4`, más `bug.diff` y `control.diff`. `tres_vias_d4.py` toma la base de F^ con `--base-de`. |
+| La verificación | Orquestador | En podman: B compila, los tests de F fallan en B y pasan en el control, y `criterios.py` da los ids de los requisitos |
+
+**El builder puede clonar solo los 8 sorteados.** Nunca corre podman, `r00t`, Colab, `gh`, `cargo` ni una API, y nunca ejecuta código de un clon.
+
+**Los tests de F son la etiqueta.** Van solo a archivos `.sellado`, y ninguna salida los imprime.
+
+## 3. El tamaño del piloto
+
+Cada filtro deja pasar cerca de la mitad, así que quedan cerca de 9 pares por cada 100 F. **El piloto mina 120 F,** 15 por repo, en el orden de la semilla. Si después de podman quedan menos de 10 pares, el orquestador pide 15 F más por repo.
+
+**Los 30 pares,** después de la validez, piden cerca de 350 F. El mismo embudo dirá la tasa real.
+
+## 4. Cambios en la tabla
+
+| Paso | Cambio |
+|---|---|
+| D4, minado | El paso 1 del orquestador; después, el builder de D4: cerca de 0,6 USD de lista y 1 hora; después, `spec_d4.py`. Corre en paralelo con D3. |
+| D4, verificación | En podman, cuando quede libre de `cadena-m3`. 0 USD, de 1 a 2 días. |
+| D4, piloto | Después del análisis de D3, como en la vuelta 131. |
+
+Los pasos del hito 1 siguen igual. **No hay preguntas nuevas para el usuario.**
