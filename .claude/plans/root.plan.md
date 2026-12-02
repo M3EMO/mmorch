@@ -19283,3 +19283,120 @@ Recomiendo la (a). Las tres corridas que se repiten son justo las que pueden vol
 
 **El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota.
 **Después del hito 1:** los arreglos chicos de las vueltas anteriores, y un oculto que no dependa de un parche sobre archivos de producción, si las fallas del parche se repiten.
+
+## Vuelta del 2026-12-01 (122): la 185b, y el camino a Z6
+
+**Estado.**
+- **La PR M3EMO/mmorch#9 (Tarea 185) se mezcló como 8893de69. Ese commit es Z5.**
+- **La frase del usuario, del 2026-12-01, literal:** "No quiero que esperes mi decision a correr cosas, hace cosas del codigo como corresponda. Lo unico que hay que preguntarme es la direccion."
+- **Una revisión de la 185 encontró un defecto HIGH:** `diff_del_repo` corre git sobre el repo del builder, y git lee su `.git/config`: fsmonitor, filtros y diff externo. **Z5 no se usa para sesiones.**
+- **El orquestador escribió el brief corto de la 185b,** por la regla de la vuelta 106 (commit ed9b948f).
+- **El builder terminó:** `laptop/tarea-185b` (2e1f5322), con base 8d56b195. Costó 0,639 USD de lista y 25 minutos. Tocó solo los tres archivos de la tabla.
+- **La suite con podman de `laptop/cadena-185b` corre ahora.**
+
+**Lo que cambia para mí desde esta vuelta.** Las preguntas al usuario son solo de dirección: qué mide Root, qué promete, cuánto gasta, y las claves. Si una PR entra, cuándo se mezcla, o en qué orden corren las tareas, lo decido yo, o el orquestador, y lo dejamos escrito. Por eso, una pregunta como P139 ya no iría al usuario.
+
+## 1. El brief de la 185b, contra la regla de la vuelta 106
+
+| Condición | ¿Cumple? |
+|---|---|
+| 1. Arregla un test que falla, o un defecto visto al verificar | **Sí:** el HIGH y dos hallazgos más de la revisión de la 185 |
+| 2. Toca solo archivos de la tabla de la tarea madre | **Sí:** `corre-runtime.py` y `colab_corre.rs`, de la tabla de la 185 |
+| 3. No cambia ninguna conducta que la tarea madre no pidiera | **Sí, con una observación:** los topes de tamaño son conducta nueva, chica. Un `.stderr` entra cortado a 1 MiB, y un diff de más de 50 MiB no entra. Los acepto porque cierran un defecto de recursos que encontró la revisión, y no tocan lo que mide Root |
+| 4. Queda en `registro.md`, y el planner lo revisa antes de la PR | **Sí:** esta vuelta es la revisión |
+
+**No falta nada de fondo.** El brief no repite las secciones de siempre, pero remite al brief de la 185, que las trae. Para un arreglo de dos archivos alcanza.
+
+## 2. El diff contra el brief
+
+Leí `git diff 8d56b195 laptop/tarea-185b`: 237 líneas en `corre-runtime.py`, 410 en `colab_corre.rs`, y el informe.
+
+### ¿Algún comando git todavía lee config, hooks o atributos del builder?
+
+**La configuración, no.**
+- Git corre con un `GIT_DIR` temporal propio, con un `config` mínimo que escribe el runtime. El `config` del builder nunca se copia.
+- El entorno saca toda variable `GIT_*` heredada, y suma `GIT_CONFIG_NOSYSTEM=1` y `GIT_CONFIG_GLOBAL=/dev/null`. Así, ni la configuración del sistema, ni la global, ni la de `XDG` entran.
+- Cada comando suma `core.fsmonitor=false`, `core.hooksPath=/dev/null` y `core.attributesFile=/dev/null`. `git diff` suma `--no-ext-diff` y `--no-textconv`.
+
+**Los atributos del árbol, sí, pero sin daño.** Git siempre lee los `.gitattributes` del árbol de trabajo. Un atributo como `filter=x` o `diff=x` solo ejecuta algo si la configuración define ese filtro o ese driver. Esa configuración ya no existe. El test de `filter.x.clean` lo prueba.
+
+**Dos caminos chicos que quedan, sin ejecución de código:**
+- **`refs/replace/`:** las refs se copian del builder, y git usa los objetos de reemplazo por defecto. Un builder podría cambiar qué commit sale como raíz, y así el contenido del diff. No ejecuta nada, y el diff es para diagnosticar, no para medir. Sumar `GIT_NO_REPLACE_OBJECTS=1` lo cierra.
+- **`objects/info/alternates`:** git lee ese archivo dentro de `.git/objects` del builder, que llega como `GIT_ALTERNATE_OBJECT_DIRECTORIES`. Un builder podría apuntar a otra carpeta de objetos. Git solo leería objetos de git desde ahí: no ejecuta nada, y `ROOT_HOME` no tiene objetos de git.
+
+**Los dos van a la lista de después de la validez.** No frenan la PR.
+
+**Una nota sobre las carreras.** Cuando el runtime arma el diff, el builder ya terminó, y sus procesos murieron con su espacio de pids (P133 b). Nadie del builder puede cambiar `.git` en el medio. Las copias hechas con `lstat` no tienen un rival.
+
+### ¿La copia de HEAD, packed-refs y refs sigue enlaces simbólicos?
+
+**No.**
+- `HEAD` se lee con `O_NOFOLLOW` y `O_NONBLOCK`, y se pide que sea un archivo regular.
+- `packed-refs` se copia solo si `lstat` dice que es un archivo regular.
+- `refs/` se recorre con `lstat`: entran carpetas y archivos regulares, y los enlaces se saltan sin seguirlos.
+- Si `.git` no es una carpeta real, el diff no se arma.
+
+### ¿Los tests rojos prueban de verdad el ataque?
+
+**Sí, los tres:** un repo real de git, con `core.fsmonitor`, con `filter.x.clean` y su `.gitattributes`, o con `diff.external`, apunta a un script que crea un testigo. Después del diff, el testigo no debe existir.
+
+**Un riesgo de esos tests:** se saltan si falta `python3` o `git`, con un aviso "se saltea". Un test saltado da verde. **El orquestador revisa en la salida de la suite con podman** que ninguno de los tres diga "se saltea", y corre uno de ellos sobre la base 8d56b195 para verlo en rojo.
+
+## 3. Las seis preguntas de la 185b
+
+| # | Pregunta | Decisión |
+|---|---|---|
+| 1 | El corte de 1 MiB va antes de `ocultar()`. Si una clave cae justo en el corte, queda un prefijo sin tapar | **No hace falta un arreglo antes de la PR.** El stderr sale del oráculo, que corre sin secretos: la clave vive en el entorno de `r00t`, y el token en el del builder. Ninguno llega al contenedor del oráculo. **El arreglo, para después de la validez:** leer 1 MiB más 4 KiB, tapar los secretos sobre ese bloque, y recién después cortar en 1 MiB. Así, un secreto que empieza antes del corte queda tapado entero |
+| 2 | `.git/info/exclude` del builder ya no se respeta | **Queda.** Los `.gitignore` del árbol siguen, y `target/` sale por la ruta. Un archivo excluido solo ahí entra al diff. El tope de 50 MiB acota el tamaño |
+| 3 | El diff pasa por un archivo temporal antes de medirse | **Queda.** Es mejor que cargar un diff enorme en memoria. El plazo de 60 s de git acota lo que escribe |
+| 4 | `O_NOFOLLOW` como una constante local por sistema, sin `libc` | **Queda.** Los valores son los de Linux x86_64, de Linux arm y aarch64, y de macOS. Un sistema sin valor no compila. Usar `libc` es otra tarea, después de la validez |
+| 5 | `set_permissions` de `copiar_privado` pasó a ir por el descriptor | **Queda.** Así no sigue un enlace que aparezca después de abrir el archivo |
+| 6 | Dos tests de `mcp` fallan en la base, en el runtime del builder | **Lo revisa el orquestador en la suite con podman de la laptop.** Si ahí pasan, es una diferencia del runtime del builder, y queda anotada. Si ahí fallan, la cadena no está verde, y va al planner antes de la PR |
+
+## 4. ¿La 185b entra a la PR como está?
+
+**Sí, como está,** si la suite con podman de `laptop/cadena-185b` da verde con tres condiciones:
+1. los tres tests del ataque corren, sin "se saltea";
+2. uno de ellos da rojo sobre la base 8d56b195;
+3. los dos tests de `mcp` pasan en la laptop.
+
+**Los arreglos de la sección 2 y de la pregunta 1** van a la lista de después de la validez.
+
+## 5. Los pasos de Z6
+
+**Por la frase del usuario, el orquestador abre y mezcla la PR cuando las verificaciones pasan,** y lo deja en `registro.md`.
+
+1. **La suite con podman** de `laptop/cadena-185b`, con las tres condiciones de la sección 4.
+2. **La PR** de la 185b sobre `claude/root-e7813e`, con el modelo de las anteriores. **Su mezcla es Z6.**
+3. **El árbol** de Z6 es el de `laptop/cadena-185b`. `git diff 8893de69 <Z6>` toca solo `tools/colab/corre-runtime.py`, `src/colab_corre.rs` y el informe.
+4. **El diff contra Z3,** `git diff 8a27a0f8 <Z6>`, sale vacío en `rubricas/`, `imagenes/`, `src/oracle/perfiles/`, `src/oracle/previos.rs`, `src/oracle/calibra.rs`, `src/oracle/calibra/`, `src/oracle/juez.rs` y `src/oracle/informe.rs`. En `src/corre/`, solo `corrida.rs`. En `tools/colab/`, solo `corre-runtime.py`.
+5. **El binario** va a `colab-pruebas/congelado-<Z6>/r00t`, con su SHA en `registro.md`.
+6. **El estado** con Z6 calibra las mismas seis dimensiones que Z3.
+7. **`d3/z.env`** pasa a Z6. El viejo queda como `d3/z.env.8893de6`.
+8. **La solución de referencia de d-eyre,** si todavía no corrió: su contrato con Z6.
+9. **Las anulaciones de la sesión 2,** de la vuelta 121: las siete sin lock, d-watchexec-1df6e97ccc, las tres de infraestructura, y d-eyre si su referencia falla. Primero en la copia, después en el real, con un respaldo.
+10. **El usuario corre `paso0-d3.sh 2 3`:** el paquete de las repetidas y el de la sesión 3.
+11. **En la primera sesión con Z6,** el orquestador mira la primera vuelta de una tarea sin lock y la primera de watchexec. Revisa que la vuelta traiga `oculto/repo.diff` y los registros, solo por el nombre y el tamaño.
+
+## 6. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La suite con podman de la cadena 185b, con las tres condiciones | Nada | Laptop, orquestador | 0 USD | En curso | No |
+| 2 | La PR de la 185b, su mezcla como Z6, y los pasos 3 a 9 de Z6 | El paso 1 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 3 | `paso0-d3.sh 2 3`: las repetidas y la sesión 3 | El paso 2 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: lo corre el usuario** |
+| 4 | Las sesiones con Z6: 11 o 12 repetidas, y 10 de la sesión 3 | El paso 3 | Colab | De 22 a 37 USD de lista, de 1,8 a 4 USD de API, y de 1 a 2 unidades | De 10 a 13 horas, en 2 o 3 ventanas de cupo | No |
+| 5 | Las tareas cortadas, en un paquete extra | El paso 4 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes: el paquete lo arma el usuario** |
+| 6 | El análisis de D3: el criterio de c fijado, el número aparte sin las abstenciones por "no compila", y la versión de cada fila | Los pasos 4 y 5 | Planner | Cupo | Una vuelta | No |
+| 7 | Si el análisis lo pide: una segunda pasada | El paso 6 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí: es dinero** |
+| 8 | P98 c: abrir el final | El paso 6, o el 7 | Laptop | Según la regla del final | Según el final | No |
+| 9 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 8 | Colab | Según el final | Según el final | No |
+| 10 | El informe de cierre del hito 1 | El paso 9 | Planner | Cupo | Una vuelta | No |
+| 11 | El borrado de memora y brasa, si el dataset calibra | El paso 9 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
+
+**Después del hito 1,** la lista suma: `GIT_NO_REPLACE_OBJECTS=1` en el diff; tapar los secretos antes del corte de 1 MiB; y `libc`, o una crate ya presente, para `O_NOFOLLOW`.
+**El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota.
+
+## 7. Preguntas al usuario
+
+**Ninguna.** Las decisiones de esta vuelta son de código y de logística. Por la frase del usuario, no van a él.
