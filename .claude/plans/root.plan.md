@@ -20037,3 +20037,88 @@ Escribí `docs/builds/brief-local-188.md`. En la rama `SinVeredicto` del oculto,
 | 17, nuevo | Si no hubo Z8: la 188 después del informe de cierre. Depende del paso 15. Cuesta cerca de 0,5 USD de lista. No espera al usuario. |
 
 Los demás pasos siguen igual. **No hay preguntas nuevas para el usuario.**
+
+## Vuelta del 2026-12-02 (129): los choques de agregados puros, y P142
+
+**Estado.** La vuelta 128 está en 465051f6. Las sesiones 4 (pasada 1) y 5 (pasada 9) corren en Colab. De 6 filas, 5 quedaron sin etiqueta por un choque real del 3-way. `choques_3w.py` las clasificó: 3 "agregan al final", 1 "agregan en medio" y 1 "cambio real". La sexta fila salió verde, con el oculto entero.
+
+## 1. El alcance
+
+Conté con la salida de `tres_vias.py` (`orquestador/tres-vias-v2-seco.out`), sin abrir `oculto/`.
+
+| Repo | Tareas | Con tests en un archivo de producción | Con un archivo de tests nuevo |
+|---|---|---|---|
+| broot | 7 | 7 | 0 |
+| heapless | 5 | 5 | 0 |
+| watchexec | 6 | 5 | 0 |
+| ron | 5 | 1 | 2 |
+| bytes | 4 | 1 | 0 |
+| eyre | 1 | 0 | 0 |
+| **Total** | **28** | **19 (68 %)** | **2** |
+
+**19 de las 28 tareas d-** ponen tests ocultos dentro de un archivo de `src/`. Las tres de S2, memora y brasa no usan parche. Sobre las 31 tareas de D3, son 19 de 31: 61 %.
+
+**La tasa de choque de las sesiones 4 y 5 no vale para el dataset entero.** Esas listas juntaban tareas que ya habían chocado o no habían compilado. La tasa real sale de la pasada 1 completa.
+
+## 2. Opciones para los choques de agregados puros
+
+En un choque "agregan", la base está vacía. El builder y el oculto agregaron líneas en el mismo lugar, sin cambiar líneas viejas. Un "cambio real" queda sin etiqueta con cualquier opción.
+
+| Opción | Riesgo de E0428 | Qué cambia en D3 | Dónde |
+|---|---|---|---|
+| **A. Unión con base vacía, más una guarda de nombres repetidos** | El choque al final suele pasar porque los dos agregan su `mod tests`, así que la unión da dos módulos. **La guarda lo frena:** si rustc da E0428, E0201, E0252 o E0255, el comando sale con 3 y la línea fija, sin etiqueta. | Más filas con etiqueta. La etiqueta de una unión vale como la de un 3-way limpio: los dos lados solo agregaron. Una colisión de nombres queda sin etiqueta, no en D igual a 1. | Solo `tres_vias.py` y el `[oculto] cmd`. Root no cambia, y Z7 sigue. |
+| B. Unión con base vacía, sin guarda | Igual que A, pero E0428 hace que el oculto no compile. Root marca el producto como roto, y D vale 1. | Suma etiquetas falsas: el defecto que mide c. | Solo `tres_vias.py`. |
+| C. Tests ocultos en un archivo aparte, con `#[path]` y otro nombre de módulo | Ninguno por el módulo. | Cambian los ids de los tests, porque el nombre del módulo entra en el id. Hay que rearmar los requisitos y el filtro de las 19 tareas, y verificar el dataset otra vez. | `tres_vias.py` y los `tarea.toml`. Mucho trabajo y mucho riesgo. |
+| D. Como hoy: todo choque queda sin etiqueta (P140 a) | Ninguno. | D3 pierde cobertura donde el builder y el oculto agregan en el mismo lugar. Eso es común en las tareas con tests en línea. | Nada. |
+
+**Cómo funciona la guarda de A, sin Root.**
+- **Dónde va:** en el `[oculto] cmd`, después de `poner.sh` y antes de `nextest`, va `cargo test --no-run --offline`, con el mismo `CARGO_TARGET_DIR`.
+- **Qué hace si la compilación falla:** busca solo los códigos E0428, E0201, E0252 y E0255 en su salida. Si aparece uno, sale con 3 y la línea fija. Si no, sigue, y nextest da el 101 de siempre.
+- **Por qué es seguro:**
+  - si el contrato no compila, Root no corre el oculto (`evaluar_con`, `Suite::NoCompila`). Entonces, un nombre repetido en el oculto viene siempre del choque con los tests ocultos;
+  - nextest reusa lo compilado, así que el costo es casi nulo;
+  - la búsqueda pasa dentro del contenedor del oráculo, y solo sale un código de salida.
+- **Un efecto extra:** la guarda también cubre la duplicación de un 3-way limpio, que es el caso de la vuelta 126.
+
+**Cómo hace la unión `poner.sh`.** Corre `git merge-file --diff3` y resuelve con awk solo los bloques de choque con la base vacía, primero el lado del builder y después el del oculto. Si queda otro bloque, es un choque y sale con 3.
+
+## 3. Las filas ya tomadas se pueden recuperar sin el builder
+
+**Las cinco filas son de Z7, con la 186,** así que traen `repo.diff` en `corridas-colab/<id>/`. Cuatro son agregados puros. d-broot-43e045ff7e es un cambio real, y queda sin etiqueta.
+
+**Cómo, para las cuatro:**
+1. Arman el repo con `bootstrap/` y su `repo.diff`, como ya hace `reproducir_oculto.py`.
+2. Con el `poner.sh` nuevo, corren `r00t oraculo evaluar` de Z7 en podman, con el `tarea.toml` nuevo.
+3. Guardan el veredicto nuevo en `d3/reevaluadas.jsonl`, con el id de la fila vieja. No va a `runs.jsonl`: `importar_corre` no corresponde.
+4. La fila vieja queda en `runs.jsonl` como está.
+
+**Costo:** 0 USD de builder. El juez cuesta unos centavos de API por fila.
+
+**Dos límites:**
+- `repo.diff` no trae los archivos ignorados del builder ni `target/`. Para el código y los tests alcanza.
+- La reevaluación corre en la laptop, no en Colab. Eficiencia mide el inicio y el final en la misma máquina, así que sigue siendo comparable. El informe lo anota igual.
+
+**Cuánto cuenta una reevaluada en c es dirección,** y entra en P142.
+
+## 4. Pregunta al usuario
+
+**P142. Cuando el builder y los tests ocultos agregan líneas en el mismo lugar, ¿cómo entran los tests ocultos?** Hoy esa corrida queda sin etiqueta, por P140 a. En las sesiones 4 y 5, eso pasó en 4 de 6 filas. 19 de las 31 tareas de D3 tienen tests ocultos dentro de un archivo de código, donde este choque es común.
+
+- **a) Unión con la guarda, y reevaluar las filas ya tomadas.** Los dos bloques entran, primero el del builder. Un nombre repetido deja la fila sin etiqueta. Las filas con `repo.diff` se reevalúan en la laptop, sin el builder, y cuentan en c con una marca. Solo cambia `tres_vias.py`; Z7 sigue. *(recomendada)*
+- **b) Unión con la guarda, solo para las corridas nuevas.** Las filas ya tomadas siguen sin etiqueta. Es más limpio, pero pierde cuatro etiquetas que ya se pagaron.
+- **c) Como hoy.** Todo choque queda sin etiqueta. D3 mide menos donde los tests van en línea.
+- **d) Mover los tests ocultos a un archivo aparte.** Cambia los ids de los tests de 19 tareas, y pide verificar el dataset otra vez.
+
+Recomiendo la (a). Los dos lados solo agregan, así que la unión no inventa nada. La guarda evita la etiqueta falsa de E0428. Además, recupera filas pagadas a 0 USD de builder.
+
+## 5. Cambios en la tabla
+
+| Paso | Cambio |
+|---|---|
+| 1, nuevo | P142. **Espera al usuario: es dirección.** |
+| 2, nuevo | Con P142 a o b: la unión y la guarda en `tres_vias.py`, la autoprueba con casos de unión y de E0428, y los controles en los tres homes. 0 USD, cerca de 2 horas. |
+| 3, nuevo | Con P142 a: la reevaluación de las cuatro filas en podman. 0 USD de builder, centavos de API, cerca de 1 hora. |
+| 9 | La reproducción sigue para las filas sin compilar que no sean choques. |
+| 11 | El análisis suma las filas reevaluadas, marcadas, si P142 es a. |
+
+Los demás pasos siguen igual.
