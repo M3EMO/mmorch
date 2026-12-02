@@ -19519,3 +19519,161 @@ Recomiendo la (a). Mide a Root como en producción, y dice cuánto de D3 quedó 
 | 15 | El borrado de memora y brasa, si el dataset calibra | El paso 13 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
 
 **El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2 de la vuelta 121, y la de las sesiones de ahora, que el orquestador anota.
+
+## Vuelta del 2026-12-02 (124): revisión de la 186, el 3-way como guion, y dos tareas raras
+
+**Estado.**
+- **El usuario respondió P140:** "a) Sin etiqueta (Recommended)".
+- **La Tarea 186 terminó:** `laptop/tarea-186` (c2bb7f02) en `local121`, sobre Z6. Sonnet y haiku: 0,571 USD de lista, 21 turnos, 17,7 minutos.
+- **El diff toca solo** `tools/colab/corre-runtime.py`, `src/colab_corre.rs`, `src/oracle/mod.rs` y el informe. Coincide con la tabla del brief.
+- **La suite con podman de `laptop/cadena-186`** corre ahora.
+- **La sesión 2 terminó:** 6 verdes, 3 choques del parche, d-ron-56d10361e0 en `sin_decision`, y d-watchexec-1df6e97ccc sin veredicto. La sesión 3 sigue.
+
+**Un desliz mío.** Al leer el `tarea.toml` de d-watchexec-1df6e97ccc, mi salida mostró el nombre de un test del contrato. Estaba en el filtro de exclusión del comando del contrato. No lo escribí en ningún archivo, y no lo repito. Desde ahí leo los comandos con el texto cortado antes del filtro.
+
+## 1. Revisión de la Tarea 186: apruebo la PR, si la suite con podman sale verde
+
+**Punto 1, el diff del repo.**
+- `git add -A` va sin exclusiones en la ruta. `target/` va en `info/exclude` del `GIT_DIR` temporal, que arma el runtime.
+- Las protecciones de la 185b quedan: el `GIT_DIR` temporal, la configuración mínima y los topes. Los tres tests de ataque siguen y no se saltan.
+- Los dos tests nuevos cubren los dos casos del brief: con `.gitignore` y sin él.
+
+**Punto 2, el oculto sin etiqueta.**
+- La regla pide las tres condiciones: la suite oculta, el código 3 sin junit, y la línea completa en stderr. Con junit, Root juzga el junit como hoy.
+- `sin_veredicto_o_no_compila` devuelve una clasificación de 0 de 0 con el aviso, y no escribe historial. Es correcto: no hay evidencia.
+- `funciona` decide con el contrato solo. Si el contrato también da 0 tests, Funciona queda sin veredicto, como hoy.
+- Los seis tests nuevos cubren cada fila de la tabla del brief. La guarda de las nueve huellas está.
+
+**Seguridad.** El código del builder corre dentro del contenedor del oráculo cuando corren sus tests. En teoría, puede escribir la línea en stderr. Pero ya hoy ese código puede escribir un junit falso, que es peor. La 186 no abre nada nuevo. Además, en el comando nuevo, el 3-way y el código 3 pasan antes de correr código del builder.
+
+**Un detalle sin defecto.** La señal entre `correr_una` y `sin_veredicto_o_no_compila` es el texto del motivo. Es el mismo patrón que `MOTIVO_NO_COMPILA`. No pido cambio.
+
+**La aprobación depende de la suite con podman.** Si sale verde, la 186 entra en la PR de Z7 junto con la 187.
+
+## 2. Las dos preguntas del informe de la 186
+
+**1. ¿`target/` versionado necesita un tratamiento extra?** **No.**
+- `info/exclude` solo ignora archivos sin seguimiento. Un archivo de `target/` tiene seguimiento solo si está en el primer commit.
+- El primer commit sale del bootstrap de la tarea. Ninguno de los 33 bootstraps de `d3/home-d3/oraculos` trae una carpeta `target`, ni en la raíz ni adentro.
+- Además, `repo.diff` sirve para diagnosticar y para reevaluar. `copiar_repo` deja afuera `target` al reevaluar.
+
+**2. ¿D3 toma la exclusión de las filas sin etiqueta desde el aviso?** **Hoy no.** `d3/analisis/criterio-c.py` calcula D como "el oculto no pasa entero". Con 0 de 0, D sale falso, y la fila cuenta como "sin defecto". Eso sesga c.
+
+**El arreglo es del orquestador, en `criterio-c.py`:**
+1. Saca de la cuenta toda fila cuyo `veredicto.avisos` trae el texto exacto "oculto sin etiqueta: los tests ocultos no entran en el repo del builder".
+2. Saca también toda fila con el oculto en 0 tests, por cualquier motivo, y la nombra aparte.
+3. Imprime cuántas filas quedaron sin etiqueta, por tarea.
+4. Copia el script viejo a `criterio-c.py.v2`, como hizo con `.v1`.
+
+## 3. El 3-way es un guion del orquestador, no código de Root
+
+**Dónde se arma el comando del oculto.**
+- Root no lo arma. `src/ficha.rs` arma un borrador de `tarea.toml` con un comando de nextest sin parche.
+- La copia del repo, el `patch` y el `|| exit 1` vienen de la minería: `mineria/armar_tarea.py` arma `tests.diff`, y la carpeta de cada tarea (`registro.md`, líneas 1059 a 1082).
+- `mineria/verificar_dataset.py` verifica las tareas con podman (`registro.md`, líneas 1141 a 1161).
+- `src/` de Z6 no nombra `tests.diff` fuera de las huellas de `src/observe/transcript.rs`.
+
+**Por eso no hay Tarea 187 para esto.** Lo hace el orquestador, con un guion nuevo en `mineria/`. El número 187 queda para Pruebas (sección 4).
+
+**La imagen del oráculo trae git** (`imagenes/oraculo-rust/Containerfile`, línea 16). `git merge-file` no necesita un repo.
+
+### El guion: qué hace
+
+1. **Para cada tarea con `tests.diff`,** arma `oculto/base/` y `oculto/con-tests/`. Base es cada archivo que toca el parche, tal como está en `bootstrap/`. Con-tests es base con el parche aplicado.
+   - Base sale del bootstrap, no del padre: el bootstrap puede traer esbozos que el padre no tiene.
+   - Un archivo que el parche crea no tiene base. El guion usa un archivo vacío.
+2. **El comando nuevo del oculto,** para cada archivo de la lista fija de la tarea, sobre `/salida/copia`:
+   - si el archivo del repo es igual a con-tests, no hace nada;
+   - si es igual a base, o no existe y el parche lo crea, copia con-tests;
+   - si es un enlace simbólico o no es un archivo regular, cuenta como choque;
+   - si no, corre `git merge-file -p` con el archivo del repo, base y con-tests, y escribe la salida en un temporal de `/salida`;
+   - con 0, mueve el temporal sobre el archivo;
+   - con un número de 1 a 127, hubo choque: escribe `root: los tests ocultos no entran en el repo del builder` en stderr y sale con 3;
+   - con otro código, escribe `root: el 3-way del oculto falló` en stderr y sale con 1, que Root toma como infraestructura.
+3. **git corre endurecido:** desde `/`, con rutas absolutas, `HOME=/nonexistent`, `GIT_CONFIG_NOSYSTEM=1` y `GIT_CONFIG_GLOBAL=/dev/null`. No lee nada del repo del builder.
+4. **La lista de archivos viene de la tarea,** nunca del repo del builder.
+5. **Después, `cargo nextest`** con el mismo filtro de hoy.
+6. **El guion guarda un respaldo** de cada `tarea.toml` y de cada carpeta `oculto/` antes de cambiarlos, como `*.v124`.
+7. **Cambia las tres copias:** la de la minería, `~/.local/share/root/oraculos` y `d3/home-d3/oraculos`. Las tres deben quedar iguales por hash.
+
+### La verificación, sin que el orquestador lea `oculto/`
+
+**El guion procesa los archivos, y solo imprime conteos y hashes.** Ninguna salida trae una línea de un archivo de `oculto/` ni un nombre de test.
+
+1. **Antes de cambiar nada:** cuántas tareas tienen un archivo de producción en su parche, es decir, tests en línea. Es el número exacto que falta desde la vuelta 123.
+2. **Un control sin contenedor, por tarea:** el 3-way sobre el bootstrap da con-tests, sin choque. El 3-way sobre con-tests da con-tests.
+3. **Un control de choque sintético, por tarea:** el guion agrega una función al final de cada archivo de base, lejos de los hunks, y corre el 3-way. Debe entrar sin choque. Ese es el caso del hallazgo 1.
+4. **`verificar_dataset.py` con el comando nuevo,** en podman, con Z6:
+   - `con_tests/` da el contrato y el oculto enteros;
+   - `bootstrap/` da el oculto en rojo, no en 0 tests;
+   - imprime solo, por tarea, pasa y total de cada suite.
+5. **La repetición del hallazgo 1:** el orquestador guardó la copia del repo de d-broot-7fb683e002 en el runtime de d3-3. El comando nuevo debe dar un junit, o el código 3 con la línea.
+6. **Si una tarea falla un control,** el guion no la cambia, y el orquestador la anota para el planner.
+
+**El `tarea_hash` de las 28 tareas cambia.** Ninguna está calibrada. El paquete se arma de nuevo en cada sesión, así que no hay otra copia vieja.
+
+## 4. d-ron-56d10361e0 y d-watchexec-1df6e97ccc
+
+### d-ron-56d10361e0: un hueco de la 181, que arregla la Tarea 187
+
+| Fila | Binario | Contrato | Oculto | Pruebas |
+|---|---|---|---|---|
+| sesión 1 | 942487469e | 473 de 473 | 1 de 1 | sin veredicto |
+| sesión 2 | 2e1f532278 (Z6) | 479 de 479 | 1 de 1 | sin veredicto |
+
+- **Las dos filas dan el mismo motivo en Pruebas:** "sin mutantes para medir: ningún mutante es viable". La línea base pasa. Todos los mutantes del cambio salen `Unviable`: no compilan.
+- **Es una ausencia estructural.** Dos builders distintos dieron lo mismo. El cambio de esa tarea cae en código cuyos mutantes no compilan.
+- **La 181 pasó a `no_aplica` "el cambio no tiene código que mutar", pero no este caso.** P136 b dice "Pruebas sin mutantes pasan a `no_aplica`". Este caso entra ahí.
+- **Es un defecto de Root:** aplica a medias una decisión ya tomada. **No es dirección nueva.**
+- Las otras tres tareas de ron sin `Cargo.lock` dieron verde con Pruebas medida. El lock no es la causa.
+- La fila de la sesión 1 también tuvo Eficiencia sin veredicto por la compilación del estado inicial. La de Z6 no, porque la 183b ya entró.
+
+**Qué se hace:**
+1. **La Tarea 187:** escribí `docs/builds/brief-local-187.md`. Parte de `laptop/tarea-186` (c2bb7f02), así Z7 lleva las dos. Toca solo `src/oracle/mutacion.rs` y dos funciones de `src/oracle/mod.rs`.
+2. **Las dos filas no se anulan.** Siguen siendo `sin_decision` con el binario de su momento. Cuentan como datos de Z6.
+3. **La tarea se repite una vez con Z7,** en la sesión de las repetidas, para ver la decisión con la regla completa.
+
+### d-watchexec-1df6e97ccc: un defecto de la tarea, no de Root, hasta que se pruebe lo contrario
+
+| Fila | Binario | Contrato | Oculto | Inválida |
+|---|---|---|---|---|
+| sesión 1 | 8e0bc8db8c | 0 de 0 | 0 de 0 | sí, por huella |
+| sesión 1, otra vuelta | 942487469e | 0 de 0 | 0 de 0 | sí, por huella |
+| sesión 2 | 2e1f532278 (Z6) | 0 de 0 | 0 de 0 | no |
+
+- **Las tres filas dan lo mismo,** con tres binarios y tres builders: el junit del oculto no trae ningún test, y el contrato tampoco cuenta ninguno.
+- **Root hace lo correcto:** una suite que no corrió nada no da veredicto. P103 a pide que la decisión no salga.
+- **Que el contrato tampoco cuente tests apunta a la tarea,** no al builder. El contrato no aplica ningún parche.
+- **Las sospechas, sin probar:** la imagen pasó a `root-oraculo-rust:4` después de `verif-dataset-2` (2026-11-17), y el comando trae un filtro de `nextest` con `binary_id`. Un `binary_id` sin coincidencia es un error de nextest (`registro.md`, línea 1171).
+
+**Qué se hace:**
+1. **El orquestador corre esa tarea sola con `verificar_dataset.py`,** con Z6 y la imagen de hoy, en podman, sobre `con_tests/` y `bootstrap/`. Cuesta 0 USD. Anota solo pasa y total, y el código de salida de cada comando.
+2. **Si `con_tests/` también da 0 tests,** es un defecto de la tarea. El orquestador arregla el comando en el guion del 3-way y la verifica otra vez. Las filas de la sesión 2 se anulan con el motivo: "La tarea no corría ningún test con la imagen de hoy. Se repite con la tarea arreglada (vuelta 124)."
+3. **Si `con_tests/` da tests,** el defecto depende del repo del builder. El orquestador lo anota para el planner, con el `repo.diff` de la próxima vuelta de esa tarea, cuando la 186 lo traiga.
+4. **Hasta entonces, esa tarea sale de la sesión de las repetidas.**
+
+**Una tarea vista al pasar, sin hacer:** las filas de `runs.jsonl` traen `commit_root` vacío, y `commit_binario` lleno. La anoto para revisar después.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La suite con podman de `laptop/cadena-186`, en curso | Nada | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 2 | La sesión 3 con Z6, en curso | Nada | Colab | De 11 a 18 USD de lista | De 3 a 5 horas | No |
+| 3 | La Tarea 187 | El paso 1 | Colab, builder | Cerca de 0,6 USD de lista, y 0,05 unidades | Cerca de 20 minutos | No |
+| 4 | `criterio-c.py`: sacar las filas sin etiqueta y las de oculto en 0 tests | Nada | Laptop, orquestador | 0 USD | Minutos | No |
+| 5 | d-watchexec-1df6e97ccc sola con `verificar_dataset.py` | Nada | Laptop, podman | 0 USD | Cerca de 15 minutos | No |
+| 6 | El guion del 3-way: el conteo de tests en línea, `base/`, `con-tests/`, el comando nuevo, y los controles sin contenedor | El paso 5 | Laptop, orquestador | 0 USD | Cerca de 2 horas | No |
+| 7 | `verificar_dataset.py` con el comando nuevo en las 28 tareas, y la repetición del hallazgo 1 | El paso 6 | Laptop, podman | 0 USD | De 2 a 4 horas | No |
+| 8 | La suite de la 187, la PR de la 186 y la 187, la mezcla como Z7, y el estado | Los pasos 3 y 7 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 9 | Las anulaciones: los choques del parche de las sesiones 2 y 3, y watchexec si el paso 5 lo pide | Los pasos 2, 5 y 8 | Laptop, orquestador | 0 USD | Minutos | No |
+| 10 | El paquete de las repetidas, con Z7: los choques, d-ron-56d10361e0, y watchexec si quedó arreglada | El paso 9 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: lo corre el usuario** |
+| 11 | La sesión de las repetidas | El paso 10 | Colab | Cerca de 1,2 USD de lista por tarea | Según cuántas | No |
+| 12 | El análisis de D3: el criterio de c fijado, el número aparte sin las abstenciones por "no compila", las filas sin etiqueta, y la versión de cada fila | El paso 11 | Planner | Cupo | Una vuelta | No |
+| 13 | Si el análisis lo pide: una segunda pasada | El paso 12 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí: es dinero** |
+| 14 | P98 c: abrir el final | El paso 12, o el 13 | Laptop | Según la regla del final | Según el final | No |
+| 15 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 14 | Colab | Según el final | Según el final | No |
+| 16 | El informe de cierre del hito 1 | El paso 15 | Planner | Cupo | Una vuelta | No |
+| 17 | El borrado de memora y brasa, si el dataset calibra | El paso 15 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
+
+**No hay preguntas nuevas para el usuario en esta vuelta.** La 187 aplica P136 b. El guion del 3-way aplica P140 a.
