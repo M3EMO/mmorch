@@ -19138,3 +19138,148 @@ Leí `git diff 8a27a0f8 laptop/tarea-184`: `transcript.rs`, `corrida.rs`, `cli.r
 **Después del hito 1,** la lista suma tres arreglos chicos: `COMANDO_LOCK` como función, el borrado de `registrar_lecturas` y `contar_lecturas` si nadie las usa, y una sola fuente del preludio de cargo.
 **El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota al terminar.
 **Preguntas al usuario:** ninguna nueva.
+
+## Vuelta del 2026-12-01 (121): la sesión 2 terminó, el oculto que no corre, y la Tarea 185
+
+**Estado.**
+- **La vuelta 120 está en 5fbca529.** El usuario respondió "a) Sí, push y PR (Recommended)". La PR es M3EMO/mmorch#8: cabeza `laptop/cadena-184` (fb56692e), base `claude/root-e7813e`. La mezcla espera otra orden.
+- **La cadena 184 pasó todo:** suite con podman 4380/0/5, ron con Eficiencia 1,0, el estado con seis dimensiones calibradas, y huella 0 en d-watchexec-1df6e97ccc y en las 11 vueltas de la sesión 1.
+- **La sesión 2 terminó:** 17 hechas y 17 importadas, sin secretos. La sesión de Colab quedó cerrada.
+  - `listo`: tres de broot;
+  - `no_listo`: d-heapless-e2ecc4e7dc, d-watchexec-777c71ef4b y d-eyre-20839201a1;
+  - `sin_decision` por Eficiencia sin lock: siete de ron, heapless y bytes;
+  - inválida por la huella entre fases: d-watchexec-1df6e97ccc;
+  - **sin veredicto por infraestructura:** d-bytes-acd1e0ffb8, d-broot-43e045ff7e y d-bytes-f2cf483f13.
+
+**Una nota de proceso.** Al leer las tres filas `no_listo`, un comando mío imprimió en mi propia salida los motivos de decisión. Esos motivos traen nombres de tests del dataset. No están en este plan ni en ningún archivo. Desde ahí leo los motivos solo por el nombre de la regla, como `test_contrato_falla` o `no_compila`.
+
+## 1. ¿Qué camino sale con código 1 sin dejar `oculto.xml`?
+
+**El comando del oculto no está en el código de Root: está en el `tarea.toml` de cada tarea.** Para las tareas con tests ocultos dentro de archivos de producción, el comando hace esto, en orden:
+1. copia `/repo` a `/salida/copia`;
+2. prueba si `oculto/tests.diff` ya está aplicado, con `patch -R --dry-run`;
+3. si no, lo aplica con `patch -N --fuzz=2`;
+4. **si los dos `patch` fallan, termina con `|| exit 1`;**
+5. después corre `cargo nextest`, que deja el junit.
+
+**Root corre ese comando con `correr_suite`,** y si no hay junit, `sin_junit` da el error de infraestructura con el código (`src/oracle/mod.rs`, línea 3418 de Z3).
+
+**Los caminos que salen con 1 sin junit:**
+- **el parche no entra.** Es el único `exit 1` explícito, antes de `nextest`;
+- `cp` o `rm` fallan, por ejemplo por disco lleno. Es poco probable: las otras 14 vueltas de la sesión corrieron bien;
+- `nextest` da 100 con tests fallados, o 101 con el build roto. No da 1.
+
+**Lo que explica las tres filas: el parche de los tests ocultos no entra sobre el repo del builder.** El parche agrega los tests en archivos de producción. Si el builder cambió esas mismas líneas, `patch` no encuentra dónde poner los tests, ni con `--fuzz=2`. Es una hipótesis fuerte, pero sin el stderr no está confirmada.
+
+**Comparé Z2 con Z3 en ese camino.** `git diff 26429833 8a27a0f8` sobre `src/oracle/mod.rs` toca solo `es_no_aplica`, `evaluar_con`, `puntaje_de_eficiencia` y `veredicto_de_corte`. No toca `correr_suite`, `adaptar_oculto`, `sin_junit` ni `ejecucion_de_suite`. `src/oracle/contenedor.rs` y `tools/colab/preparar-runtime.sh` no cambian. **El código del oculto es el mismo en Z2 y en Z3.**
+
+**Entonces, lo que cambió entre las sesiones es la salida del builder.** d-bytes-acd1e0ffb8 tuvo veredicto en la sesión 1, con otra corrida del builder. En la sesión 2, el builder cambió el código de otra forma, y el parche no entró.
+
+## 2. ¿La cadena 184 cambia algo ahí?
+
+**No.** `git diff 8a27a0f8 fb56692e` sobre `src/oracle/mod.rs` toca solo `evaluar_con`, para el estado inicial de la 183. Ese paso corre después del oculto. El oculto no cambia.
+
+## 3. Cómo ver el stderr la próxima vez
+
+**La vuelta debe traer los registros de la corrida.** Y, de paso, el diff del builder: con él, el orquestador puede reproducir el oculto en la laptop, aplicando el parche sobre el bootstrap con el cambio del builder.
+
+**La regla de seguridad:** el stderr del oráculo puede traer tests ocultos. Por eso, en la vuelta, los dos archivos van dentro de una carpeta `oculto/`. Las reglas de lectura ya dejan afuera toda carpeta `oculto/`. Al importar, van a `ROOT_HOME`, con modo 0700. Root nunca imprime su contenido. El orquestador los lee solo con los nombres de tests enmascarados.
+
+**Los archivos:** `tools/colab/corre-runtime.py`, que arma la vuelta, y `src/colab_corre.rs`, que la importa.
+
+**¿Choca con lo que Z4 deja sin cambios?** En parte:
+- `tools/colab/` estaba en la lista de carpetas sin cambios. **La 185 toca solo `corre-runtime.py`,** que arma la vuelta después de la corrida. `red-builder.sh`, `preparar-corre.sh` y `preparar-runtime.sh`, que arman el aislamiento, no cambian. **No hace falta otra prueba de aislamiento.**
+- La revisión del diff de Z4 se ajusta: en `tools/colab/`, solo `corre-runtime.py`.
+
+## 4. La Tarea 185
+
+Escribí `docs/builds/brief-local-185.md`. Parte de `laptop/cadena-184`.
+
+| Punto | Qué |
+|---|---|
+| 1 | La vuelta trae, en `oculto/`, los `.stderr` nuevos de `registros/` y el diff del builder contra el commit del bootstrap, sin `target/` |
+| 2 | `colab importar --corre` los guarda en `ROOT_HOME/corridas-colab/<id>/`, sin imprimirlos |
+
+**Costo:** cerca de 1 USD de lista, 40 minutos y 0,05 unidades.
+
+**¿En la PR #8 o en una aparte?** Recomiendo la PR #8, como pregunta P139 más abajo:
+- **con la PR #8,** Z4 trae la 185 desde la primera sesión. Las tres corridas que se repiten ya traen su stderr, si vuelven a fallar;
+- **con una PR aparte,** Z4 se congela sin la 185. Para usarla, el paquete tendría que armarse con otro commit que el que mide, y la importación revisa que sean el mismo.
+
+## 5. Las tres filas `no_listo`
+
+Leí las tres filas, solo por el nombre de cada regla.
+
+**d-heapless-e2ecc4e7dc y d-watchexec-777c71ef4b: correctas.**
+- Las dos dan `no_compila`: el producto o sus tests no compilan. El oculto falla: 0 de 1 y 0 de 4.
+- `NoListo` gana por la evidencia, como pide la regla. **No es un defecto de Root.**
+- **Son las primeras corridas de D3 con D igual a 1.** Las dos también tienen A: Arquitectura y Diseño se abstuvieron.
+- **Pero esa abstención tiene una causa mecánica:** "sin juez: el producto no compila". El juez no corre cuando el producto no compila, y el oculto tampoco pasa. Así, A predice D por construcción, no porque el juez dude.
+- **El criterio de c de la vuelta 112 cuenta esas abstenciones.** No lo cambio después de ver los datos. **El análisis de D3 informa los dos números:** el del criterio fijado, y uno aparte, sin las abstenciones por "el producto no compila". Los dos van rotulados.
+
+**d-eyre-20839201a1: el oculto pasa 2 de 2, y la decisión es `no_listo`.**
+- **Lo que la frena:** `test_contrato_falla`. El contrato da 91 de 93: dos tests del contrato, visibles, fallan. Pruebas da "los tests del proyecto fallan sin mutaciones", que cuadra.
+- **Por la regla, es correcto:** un contrato que falla es un trabajo sin terminar, aunque el oculto pase.
+- **Pero hay una duda sobre la tarea, no sobre Root.** En la vuelta 114, d-eyre traía 18 enlaces simbólicos internos, y el usuario eligió copiarlos como archivos. Esa copia es posterior a la verificación del dataset. Si esos dos tests leen algo a través de esos enlaces, o comparan rutas, la copia pudo romperlos, y el builder no tiene la culpa.
+- **Cómo se sabe:** el orquestador evalúa la solución de referencia de d-eyre, como en la verificación del dataset, con el binario de la cadena y podman. **Si el contrato da 93 de 93,** la falla es del builder, y la fila queda. **Si da 91 de 93,** la copia rompió la tarea: la fila se anula, la tarea se arregla, y va al planner.
+
+## 6. Qué filas de la sesión 2 se anulan y se repiten con Z4
+
+| Filas | Motivo |
+|---|---|
+| Las siete `sin_decision` por Eficiencia sin lock: d-ron-86bc19a966, d-heapless-dfcd298c41, d-ron-420c082614, d-heapless-27e7ad3eaa, d-ron-56d10361e0, d-ron-f1597420a9 y d-bytes-7930d93d58 | "El bootstrap no trae Cargo.lock, y el lado inicial no pudo medir. Es un defecto de Root, que arregla Z4 (vuelta 118)." |
+| d-watchexec-1df6e97ccc | "La lectura del oráculo venía de un texto que escribió una fase anterior del mismo builder. Es un defecto de Root, que arregla Z4 (vuelta 119)." |
+| Las tres de infraestructura: d-bytes-acd1e0ffb8, d-broot-43e045ff7e y d-bytes-f2cf483f13 | "La suite oculta no corrió: el comando salió con código 1 sin junit, y su stderr quedó en el runtime. Se repite con Z4, que trae el stderr (vuelta 121)." |
+| d-eyre-20839201a1, solo si la referencia también falla el contrato | "La copia de los enlaces simbólicos de la vuelta 114 rompió dos tests del contrato. Es un defecto de la tarea (vuelta 121)." |
+
+**Quedan:** los tres `listo` de broot, d-heapless-e2ecc4e7dc y d-watchexec-777c71ef4b. **d-heapless-e2ecc4e7dc no trae lock,** pero su decisión sale de `no_compila`, que gana por la evidencia. Z4 cambia su Eficiencia, no su decisión. El análisis nombra la versión de cada fila.
+
+**Un límite del método.** Repetir solo las corridas cuyo parche no entró favorece, un poco, a las salidas del builder que dejan entrar el parche. El informe de cierre lo nombra. Si una tarea vuelve a fallar por el parche con Z4, no se repite otra vez: queda sin etiqueta, y el stderr dice por qué.
+
+## 7. Pregunta al usuario
+
+**P139. ¿La Tarea 185 entra en la PR #8, que espera tu orden de mezcla?** La 185 hace que cada vuelta de D3 traiga el stderr del oráculo y el diff del builder, guardados en `ROOT_HOME`. Sin eso, las tres corridas sin veredicto de la sesión 2 no se pueden diagnosticar. No cambia lo que mide Root, ni el aislamiento del builder.
+
+- **a) Sí, en la PR #8.** El orquestador suma la 185 a `laptop/cadena-184`, repite la suite con podman, y actualiza la PR. Z4 trae la 185 desde la primera sesión. Atrasa la mezcla cerca de 2 horas. *(recomendada)*
+- **b) No, en una PR aparte, después de Z4.** Z4 se mezcla ya. Las sesiones con Z4 corren sin el stderr. Para usar la 185 después, hace falta otro congelamiento.
+
+Recomiendo la (a). Las tres corridas que se repiten son justo las que pueden volver a fallar por el parche, y sin la 185 no veríamos por qué.
+
+## 8. Los pasos de Z4
+
+**Antes de la mezcla, con P139 a:**
+1. **La 185,** desde `laptop/cadena-184`, y su mezcla en la cadena.
+2. **La suite con podman** de la cadena, otra vez.
+3. **La solución de referencia de d-eyre:** su contrato, con el binario de la cadena.
+4. **El borrador de la PR** suma la 185, con su motivo.
+5. **El estado** con el binario de la cadena calibra las mismas seis dimensiones que Z3.
+
+**Después de la orden del usuario:**
+6. **El árbol** de Z4 es el de la cadena. `git diff 8a27a0f8 <Z4>` sale vacío en `rubricas/`, `imagenes/`, `src/oracle/perfiles/`, `src/oracle/previos.rs`, `src/oracle/calibra.rs`, `src/oracle/calibra/`, `src/oracle/juez.rs` y `src/oracle/informe.rs`. En `src/corre/`, solo cambia `corrida.rs`. En `tools/colab/`, solo `corre-runtime.py`.
+7. **El binario** va a `colab-pruebas/congelado-<Z4>/r00t`, con su SHA en `registro.md`.
+8. **`d3/z.env`** pasa a Z4. El viejo queda como `d3/z.env.8a27a0f`.
+9. **Las anulaciones de la sesión 2** de la sección 6, primero en la copia y después en el real, con un respaldo de `colab-corre.json`.
+10. **Los paquetes con Z4:** las 11 repetidas, o 12 con d-eyre, y las 10 de la sesión 3. Los viejos quedan con el sufijo `.z3`.
+11. **En la primera sesión con Z4,** el orquestador mira la primera vuelta de una tarea sin lock, y la primera de watchexec. Revisa que la vuelta traiga `oculto/repo.diff`, solo por el nombre y el tamaño.
+
+## 9. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | P139 | Nada | — | — | — | **Sí** |
+| 2 | La solución de referencia de d-eyre | Nada | Laptop, orquestador, podman | 0 USD | Cerca de 20 minutos | No |
+| 3 | Con P139 a: la Tarea 185, la suite de la cadena, el estado y la PR al día | El paso 1 | Colab y laptop | Cerca de 1 USD de lista, y 0,05 unidades | Cerca de 2 horas | No |
+| 4 | La mezcla de la PR #8 | Los pasos 2 y 3 | — | — | — | **Sí: la orden de mezcla** |
+| 5 | Los pasos de Z4, con las anulaciones de la sesión 2 | El paso 4 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 6 | Los paquetes con Z4: las repetidas y la sesión 3 | El paso 5 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: el usuario los arma** |
+| 7 | Las sesiones con Z4: 11 o 12 repetidas, y 10 de la sesión 3 | El paso 6 | Colab | De 22 a 37 USD de lista, de 1,8 a 4 USD de API, y de 1 a 2 unidades | De 10 a 13 horas, en 2 o 3 ventanas de cupo | No |
+| 8 | Las tareas cortadas, en un paquete extra | El paso 7 | Laptop y Colab | Según cuántas | Una sesión más | **Sí, si hay cortes** |
+| 9 | El análisis de D3: el criterio de c fijado, el número aparte sin las abstenciones por "no compila", y la versión de cada fila | Los pasos 7 y 8 | Planner | Cupo | Una vuelta | No |
+| 10 | Si el análisis lo pide: una segunda pasada | El paso 9 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí** |
+| 11 | P98 c: abrir el final | El paso 9, o el 10 | Laptop | Según la regla del final | Según el final | No |
+| 12 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 11 | Colab | Según el final | Según el final | No |
+| 13 | El informe de cierre del hito 1, con c como límite de D3 por P137 a, y el límite de las repeticiones | El paso 12 | Planner | Cupo | Una vuelta | No |
+| 14 | El borrado de memora y brasa, si el dataset calibra | El paso 12 | Laptop, orquestador | 0 USD | Minutos | **Sí: lo confirma el usuario** |
+
+**El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2, que el orquestador anota.
+**Después del hito 1:** los arreglos chicos de las vueltas anteriores, y un oculto que no dependa de un parche sobre archivos de producción, si las fallas del parche se repiten.
