@@ -19400,3 +19400,122 @@ Leí `git diff 8d56b195 laptop/tarea-185b`: 237 líneas en `corre-runtime.py`, 4
 ## 7. Preguntas al usuario
 
 **Ninguna.** Las decisiones de esta vuelta son de código y de logística. Por la frase del usuario, no van a él.
+
+## Vuelta del 2026-12-02 (123): los tests ocultos que no entran, y la Tarea 186
+
+**Estado.**
+- **Z6 es 1b6c3839** (PR #10, la 185b). La suite con podman dio 4405/0/5. El ataque de git se reprodujo contra la base, y la 185b lo cierra. Seis dimensiones calibradas. `d3/z.env` y `reparto/wt` apuntan a Z6.
+- **El usuario corrió `paso0-d3.sh 2 3`:** la sesión 2 con 11 tareas repetidas, y la 3 con 10. La clave y el token dieron 0 archivos.
+- **`serie-d3-2` y `serie-d3-3` corren en paralelo** en Colab. `d3-colab.sh` suma `flock` en las dos importaciones.
+- **El hallazgo 1:** la primera vuelta de la sesión 3, d-broot-7fb683e002, salió sin veredicto: "el comando no produjo /salida/oculto.xml (código 1)", con stderr vacío. El orquestador lo reprodujo en el runtime vivo: el parche de los tests ocultos toca 1 archivo con 2 hunks. Sobre el bootstrap entra entero. Sobre el repo del builder, el hunk 1 falla. El builder sumó 180 líneas a ese archivo.
+- **El hallazgo 2:** `repo.diff` nunca llega, porque `git add -A` sale con 1 cuando `target` está en `.gitignore`.
+
+## 1. La causa del hallazgo 1: confirmada
+
+**El comando del oculto vive en el `tarea.toml` de cada tarea, no en el código de Root.** Root lo corre con `correr_suite`, y solo adapta la ruta del junit (`adaptar_oculto`). Si no hay junit, `sin_junit` da el error de infraestructura.
+
+**El comando, en las tareas del dataset:** copia `/repo` a `/salida/copia`, prueba si `oculto/tests.diff` ya está aplicado, y si no, lo aplica con `patch -p1 -N -s -f --fuzz=2`. Si los dos `patch` fallan, termina con `|| exit 1`. Con `-s`, `patch` no escribe nada. **Por eso el stderr sale vacío y el código es 1.**
+
+**El repo que recibe el oculto no trae `.git`.** `copiar_repo` deja afuera `target` y `.git` (`EXCLUIDOS`, en `src/oracle/mod.rs`, línea 69). Así, el comando no tiene el commit del bootstrap para un 3-way.
+
+**Cuántas tareas lo sufren:**
+- **Las 28 tareas del dataset aplican un parche** en su oculto: las 7 de broot, 4 de bytes, 1 de eyre, 5 de heapless, 5 de ron y 6 de watchexec. Las 3 de S2, memora y brasa no.
+- **El riesgo real está en las que tienen los tests ocultos en un archivo de producción.** `registro.md` anota "tests en línea en 16 de 27" al armar las tareas, con `-U3` de contexto. Un archivo de tests aparte casi nunca choca: el builder rara vez lo edita.
+- **El número exacto sale de la minería,** que esta vuelta no leo.
+
+**El hallazgo 1 explica, con alta probabilidad, las tres filas de infraestructura de la sesión 2** (vuelta 121). Es el mismo código, el mismo stderr vacío, y builders que editaron el archivo de los tests.
+
+## 2. El arreglo: un 3-way contra la versión base, en el comando de la tarea
+
+**El parche falla por el contexto, no por un choque de verdad.** `patch` busca las líneas de contexto del parche. Si el builder movió o cambió esas líneas, no las encuentra, aunque sus cambios estén lejos de donde van los tests. Un 3-way compara las tres versiones, y solo choca si los dos cambios tocan las mismas líneas.
+
+**Por qué en el comando de la tarea, y no en Root:**
+- Root no tiene dónde hacer el 3-way: el repo llega sin `.git`, y el bootstrap no se monta para el oculto.
+- Si Root mezclara los tests antes, el `patch` del comando igual correría después, y fallaría sobre los tests ya puestos.
+- **El cambio va en la minería,** que arma el `[oculto] cmd` y los archivos de `oculto/`.
+
+**El trabajo de minería, del orquestador:**
+1. **Para cada tarea con `tests.diff`,** guarda en `oculto/base/` la versión del bootstrap de cada archivo que toca el parche, y en `oculto/con-tests/` la misma versión con el parche aplicado.
+2. **El comando nuevo,** para cada archivo del parche:
+   - si el archivo del repo ya es igual a `con-tests`, no hace nada;
+   - si es igual a `base`, o no existe y el parche lo crea, copia `con-tests`;
+   - si no, corre `git merge-file` con el archivo del repo, `base` y `con-tests`;
+   - **si `git merge-file` choca,** escribe en stderr la línea fija `root: los tests ocultos no entran en el repo del builder`, sin contenido, y sale con 3.
+3. **Después, `cargo nextest`,** como hoy.
+4. **La verificación del dataset otra vez:** la solución de referencia da el oculto entero, y el bootstrap da rojo, en las 28 tareas.
+
+**Una nota de seguridad.** `git merge-file` corre dentro del contenedor del oráculo, sobre archivos sueltos, sin un repo de git. No lee ninguna configuración del builder. El contenedor del oráculo ya corre el código del builder cuando corre sus tests, así que no se abre nada nuevo.
+
+**El `tarea_hash` de las 28 tareas cambia.** Ninguna se calibró: la calibración usa S2, que no cambia. Las filas de D3 se leen por tarea, no por hash.
+
+**La línea en stderr** es el punto 3 del pedido: el próximo choque ya no sale mudo. Root la reconoce en la Tarea 186.
+
+### Qué pasa si el 3-way choca
+
+| Opción | Qué mide D3 | Riesgo |
+|---|---|---|
+| **a) Sin etiqueta** | Root decide con el resto de la evidencia, como en producción. La fila no cuenta para la exactitud de D3 ni para c. D3 informa cuántas filas quedaron sin etiqueta | D3 mide sobre las corridas donde los tests ocultos entran. Si los choques fueran más comunes en un tipo de trabajo, el resto queda sesgado |
+| b) Falla del builder | La fila cuenta con D igual a 1 | Castiga un trabajo legítimo: el builder puede editar el archivo donde van los tests |
+| c) Infraestructura | La corrida se repite hasta que entre | Gasta cupo en cada repetición, y elige las salidas que dejan entrar los tests |
+
+**Esa elección cambia qué mide D3, así que va al usuario: P140.**
+
+## 3. La Tarea 186
+
+Escribí `docs/builds/brief-local-186.md`. Parte de Z6, 1b6c3839.
+
+| Punto | Qué | Archivos |
+|---|---|---|
+| 1 | El hallazgo 2: `git add -A` sin las exclusiones de `target` en la ruta, y `target/` en `info/exclude` del `GIT_DIR` temporal | `tools/colab/corre-runtime.py` |
+| 2 | Con el código 3 y la línea fija, la suite oculta queda sin etiqueta: la evaluación sigue, el oculto da 0 de 0, y el veredicto trae un aviso. Vale con P140 a | `src/oracle/mod.rs` |
+
+**El punto 2 queda dormido hasta el trabajo de minería:** con el comando viejo, el código sigue siendo 1, y Root sigue dando infraestructura.
+
+**Costo:** cerca de 1 USD de lista, 40 minutos y 0,05 unidades.
+
+## 4. Las sesiones 2 y 3, que corren ahora
+
+**Siguen.** Es una decisión de logística, y la tomo yo:
+- **frenarlas** pierde las vueltas en curso, y pide limpiar el token y la clave a mitad de sesión;
+- **seguirlas** da filas válidas en toda corrida donde el parche entra. Las que chocan se anulan y se repiten después, con el comando nuevo. Cada una cuesta cerca de 1,2 USD de cupo.
+
+**¿Las filas de Z6 sin choque siguen valiendo después de la 186 y del comando nuevo?** **Sí.**
+- **Si el parche entró,** el comando nuevo daría lo mismo: los tests ocultos quedan en el mismo lugar, y `nextest` corre igual.
+- **El punto 2 de la 186** solo cambia lo que pasa con el código 3, que el comando viejo nunca da.
+- **El punto 1 de la 186** solo cambia lo que trae la vuelta, no el veredicto.
+
+**Las filas con choque** son las que salen sin veredicto con "el comando no produjo /salida/oculto.xml (código 1)" y un stderr vacío. Se anulan con el motivo: "Los tests ocultos no entraron por el contexto del parche, no por un choque de verdad. Se repite con el comando nuevo, un 3-way (vuelta 123)." Las tres de la sesión 2 de la vuelta 121 entran en esta lista.
+
+**Esas filas no se pueden reevaluar sin el builder:** sin el hallazgo 2 arreglado, sus vueltas no traen `repo.diff`. Se repiten con el builder.
+
+## 5. Pregunta al usuario
+
+**P140. Cuando los tests ocultos chocan de verdad con el cambio del builder, ¿qué cuenta esa corrida en D3?** Con el comando nuevo, un choque pasa solo si el builder y los tests ocultos cambiaron las mismas líneas del mismo archivo. Los tests ocultos son la etiqueta de D3: si no entran, no hay etiqueta. En producción, Root no tiene tests ocultos, y decide con el resto de la evidencia.
+
+- **a) Sin etiqueta.** Root decide igual, con el resto de la evidencia, y la fila queda con un aviso. No cuenta para la exactitud de D3 ni para c. D3 informa cuántas quedaron así. *(recomendada)*
+- **b) Una falla del builder.** La fila cuenta con D igual a 1. Castiga un trabajo legítimo.
+- **c) Infraestructura.** La corrida se repite hasta que los tests entren. Gasta cupo, y elige las salidas que los dejan entrar.
+
+Recomiendo la (a). Mide a Root como en producción, y dice cuánto de D3 quedó sin etiqueta. Con el 3-way, los choques deberían ser pocos.
+
+## 6. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | P140 | Nada | — | — | — | **Sí: es dirección** |
+| 2 | Las sesiones 2 y 3 con Z6, en curso | Nada | Colab | De 22 a 37 USD de lista, de 1,8 a 4 USD de API | De 6 a 9 horas | No |
+| 3 | La Tarea 186 | Nada | Colab, builder | Cerca de 1 USD de lista, y 0,05 unidades | Cerca de 40 minutos | No |
+| 4 | El trabajo de minería: `base/`, `con-tests/` y el comando con el 3-way, en las 28 tareas | El paso 1 | Laptop, orquestador | 0 USD | Cerca de 2 horas | No |
+| 5 | La verificación del dataset con el comando nuevo | El paso 4 | Laptop o Colab, podman o bwrap | 0 USD | De 2 a 4 horas | No |
+| 6 | La suite de la 186, la PR, la mezcla como Z7, y el estado | Los pasos 3 y 5 | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 7 | Las anulaciones: las filas con choque de las sesiones 2 y 3, y las otras de la vuelta 121 que sigan pendientes | Los pasos 2 y 6 | Laptop, orquestador | 0 USD | Minutos | No |
+| 8 | El paquete de las repetidas, con Z7 | El paso 7 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: lo corre el usuario** |
+| 9 | La sesión de las repetidas | El paso 8 | Colab | Cerca de 1,2 USD de lista por tarea | Según cuántas | No |
+| 10 | El análisis de D3: el criterio de c fijado, el número aparte sin las abstenciones por "no compila", las filas sin etiqueta, y la versión de cada fila | El paso 9 | Planner | Cupo | Una vuelta | No |
+| 11 | Si el análisis lo pide: una segunda pasada | El paso 10 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí: es dinero** |
+| 12 | P98 c: abrir el final | El paso 10, o el 11 | Laptop | Según la regla del final | Según el final | No |
+| 13 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 12 | Colab | Según el final | Según el final | No |
+| 14 | El informe de cierre del hito 1 | El paso 13 | Planner | Cupo | Una vuelta | No |
+| 15 | El borrado de memora y brasa, si el dataset calibra | El paso 13 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
+
+**El saldo de S2:** cerca de 11,53 USD menos la API de la sesión 2 de la vuelta 121, y la de las sesiones de ahora, que el orquestador anota.
