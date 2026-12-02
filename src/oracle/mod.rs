@@ -2308,11 +2308,12 @@ fn es_no_aplica(motivo: &str) -> bool {
         eficiencia::MOTIVO_SIN_LINEA_BASE,
         mutacion::MOTIVO_SIN_CODIGO_REPO,
         mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
+        mutacion::MOTIVO_SIN_VIABLES,
     ]
     .contains(&motivo)
 }
 
-/// Suma a `v.avisos` un aviso por cada puntaje que no aplica por un motivo de ausencia de código o de línea base.
+/// Suma a `v.avisos` un aviso por cada puntaje que no aplica por un motivo de ausencia de código, de línea base o de mutantes viables.
 /// El texto es `<Dimensión> no aplica: <motivo>`, sin punto final. No repite un aviso que ya está en `v.avisos`.
 /// Los demás motivos de no aplica no suman aviso.
 fn sumar_avisos_de_no_aplica(v: &mut Veredicto) {
@@ -2325,6 +2326,7 @@ fn sumar_avisos_de_no_aplica(v: &mut Veredicto) {
                 eficiencia::MOTIVO_SIN_LINEA_BASE,
                 mutacion::MOTIVO_SIN_CODIGO_REPO,
                 mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
+                mutacion::MOTIVO_SIN_VIABLES,
             ]
             .contains(&motivo);
             if !de_ausencia {
@@ -3699,6 +3701,11 @@ mod tests {
         assert!(!es_no_aplica("otro motivo cualquiera"));
     }
 
+    #[test]
+    fn es_no_aplica_da_verdadero_cuando_ningun_mutante_compila() {
+        assert!(es_no_aplica(mutacion::MOTIVO_SIN_VIABLES));
+    }
+
     /// Tarea sin disco para `puntaje_de`, que solo lee su lenguaje, sus requisitos y su eficiencia.
     fn tarea_sin_disco() -> Tarea {
         Tarea {
@@ -3764,6 +3771,60 @@ mod tests {
         let puntaje = puntaje_pruebas_sin_valor(motivo);
         assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
         assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    #[test]
+    fn pruebas_sonda_sin_viables_da_no_aplica() {
+        let motivo = mutacion::MOTIVO_SIN_VIABLES;
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
+        assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    /// Ejecutor de mutación sin contenedor: responde el listado y la corrida dados.
+    struct MutacionFalsa {
+        listado: String,
+        corrida: String,
+    }
+
+    impl EjecutorHerramienta for MutacionFalsa {
+        fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+            let mut s = SalidaHerramienta::default();
+            if cmd.starts_with("command -v") {
+                return Ok(s);
+            }
+            if cmd.contains("--list") {
+                s.archivos
+                    .insert("listado.json".into(), self.listado.clone());
+            } else {
+                s.archivos
+                    .insert(mutacion::ARCHIVO_OUTCOMES.into(), self.corrida.clone());
+            }
+            Ok(s)
+        }
+    }
+
+    #[test]
+    fn pruebas_sin_viables_de_punta_a_punta_da_no_aplica() {
+        // Dos mutantes que no compilan: la sonda real da el motivo y el puntaje queda no aplica.
+        let listado = json!([{"name": "a"}, {"name": "b"}]).to_string();
+        let corrida = json!({"total_mutants": 2, "outcomes": [
+            {"scenario": "Baseline", "summary": "Success"},
+            {"scenario": {"Mutant": {"name": "a", "file": "src/a.rs",
+                "span": {"start": {"line": 1}}}}, "summary": "Unviable"},
+            {"scenario": {"Mutant": {"name": "b", "file": "src/a.rs",
+                "span": {"start": {"line": 2}}}}, "summary": "Unviable"}
+        ]})
+        .to_string();
+        let ej = MutacionFalsa { listado, corrida };
+        let sonda = mutacion::sonda_mutacion(&ej, &tarea_sin_disco());
+        let motivo = sonda.sonda.motivo.clone().unwrap_or_default();
+        assert_eq!(motivo, mutacion::MOTIVO_SIN_VIABLES);
+        let puntaje = puntaje_pruebas_sin_valor(&motivo);
+        assert_eq!(
+            puntaje.no_aplica.as_deref(),
+            Some(mutacion::MOTIVO_SIN_VIABLES)
+        );
     }
 
     #[test]
@@ -3839,6 +3900,22 @@ mod tests {
         assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
         let aviso = format!("Pruebas no aplica: {motivo}");
         assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn no_aplica_pruebas_sin_viables_suma_aviso_y_deja_listo() {
+        let base = tempfile::tempdir().expect("base");
+        let motivo = mutacion::MOTIVO_SIN_VIABLES;
+        let mut v = veredicto_con_no_aplica(Dimension::Pruebas, motivo);
+        sumar_avisos_de_no_aplica(&mut v);
+        let i = informe_de_no_aplica(&v, base.path());
+        assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+        assert!(
+            v.avisos
+                .contains(&"Pruebas no aplica: ningún mutante del cambio compila".to_string()),
+            "{:?}",
+            v.avisos
+        );
     }
 
     #[test]

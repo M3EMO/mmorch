@@ -25,6 +25,8 @@ const SONDA: &str = "cargo-mutants";
 pub(crate) const MOTIVO_SIN_CODIGO_REPO: &str = "el repo no tiene código que mutar";
 /// Motivo de "no aplica" cuando ningún mutante cae dentro del cambio.
 pub(crate) const MOTIVO_SIN_CODIGO_CAMBIO: &str = "el cambio no tiene código que mutar";
+/// Motivo de "no aplica" cuando todos los mutantes de la muestra son Unviable (no compilan).
+pub(crate) const MOTIVO_SIN_VIABLES: &str = "ningún mutante del cambio compila";
 /// Reporte que deja el comando dentro de `/salida`. Ver `comando_de_corrida`.
 pub(crate) const ARCHIVO_OUTCOMES: &str = "outcomes.json";
 /// Líneas `test ... FAILED` de cada log de la corrida, con su ruta. Ver `comando_de_corrida`.
@@ -526,13 +528,19 @@ pub fn parsear_outcomes(
     }
     let viables = de_la_muestra(viables, pedidos);
     if viables.is_empty() {
+        // Sin mutantes en el reporte es un caso distinto de "todos no compilan".
+        let motivo = if del_reporte.is_empty() {
+            "sin mutantes para medir: ningún mutante es viable".into()
+        } else {
+            MOTIVO_SIN_VIABLES.into()
+        };
         return Ok(ResultadoMutacion {
             base_segundos,
             fuera_de_la_muestra,
             ..desde_sonda(ResultadoSonda {
                 dimension: DIMENSION,
                 valor: None,
-                motivo: Some("sin mutantes para medir: ningún mutante es viable".into()),
+                motivo: Some(motivo),
                 hallazgos: Vec::new(),
             })
         });
@@ -1523,13 +1531,44 @@ mod tests {
             {"scenario":{"Mutant":{"name":"m","file":"src/a.rs"}},"summary":"Unviable"}]}"#;
         let r = parsear_outcomes(json, 60, &[], &nombres_del_reporte(json)).expect("parsea");
         assert_eq!(r.sonda.valor, None);
-        assert!(
-            r.sonda
-                .motivo
-                .unwrap_or_default()
-                .starts_with("sin mutantes para medir"),
-        );
+        assert_eq!(r.sonda.motivo.as_deref(), Some(MOTIVO_SIN_VIABLES));
         assert_eq!(r.muestra, 0);
+    }
+
+    #[test]
+    fn mutacion_todos_unviable_da_motivo_sin_viables() {
+        let json = reporte_con(&[("m1", "Unviable"), ("m2", "Unviable")]);
+        let r = parsear_outcomes(&json, 60, &[], &nombres_del_reporte(&json)).expect("parsea");
+        assert_eq!(r.sonda.valor, None);
+        assert_eq!(r.sonda.motivo.as_deref(), Some(MOTIVO_SIN_VIABLES));
+        assert_eq!(r.muestra, 0);
+    }
+
+    #[test]
+    fn mutacion_unviable_y_cazado_cuenta_solo_el_cazado() {
+        let json = reporte_con(&[("u", "Unviable"), ("c", "CaughtMutant")]);
+        let r = parsear_outcomes(&json, 60, &[], &nombres_del_reporte(&json)).expect("parsea");
+        assert_eq!(r.muestra, 1);
+        assert_eq!(r.sonda.valor, Some(1.0));
+    }
+
+    #[test]
+    fn mutacion_unviable_y_timeout_cuenta_el_timeout() {
+        // Un Timeout sigue siendo viable: entra en la muestra.
+        let json = reporte_con(&[("u", "Unviable"), ("t", "Timeout")]);
+        let r = parsear_outcomes(&json, 60, &[], &nombres_del_reporte(&json)).expect("parsea");
+        assert_eq!(r.muestra, 1);
+    }
+
+    #[test]
+    fn mutacion_sin_viables_con_listado_y_corrida_da_motivo_sin_viables() {
+        let ej = con_listado_y_corrida(
+            listado_json(&["a", "b"]),
+            reporte_con(&[("a", "Unviable"), ("b", "Unviable")]),
+        );
+        let r = sonda_mutacion(&ej, &tarea_pruebas(10));
+        assert_eq!(r.sonda.valor, None);
+        assert_eq!(r.sonda.motivo.as_deref(), Some(MOTIVO_SIN_VIABLES));
     }
 
     #[test]
