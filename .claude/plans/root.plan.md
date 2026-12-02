@@ -19677,3 +19677,142 @@ Recomiendo la (a). Mide a Root como en producción, y dice cuánto de D3 quedó 
 | 17 | El borrado de memora y brasa, si el dataset calibra | El paso 15 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
 
 **No hay preguntas nuevas para el usuario en esta vuelta.** La 187 aplica P136 b. El guion del 3-way aplica P140 a.
+
+## Vuelta del 2026-12-02 (125): la 187, y cinco arreglos al guion del 3-way antes de aplicarlo
+
+**Estado.**
+- **La vuelta 124 está en edeaada1.** La suite con podman de `laptop/cadena-186` dio 4413/0/5. **La 186 queda aprobada.**
+- **La Tarea 187 terminó:** `laptop/tarea-187` (7fa01e5b), sobre `laptop/tarea-186`. Sonnet y haiku: 0,416 USD de lista, 14 turnos, 9,1 minutos. El diff toca solo los dos archivos del brief y el informe.
+- **La suite con podman de `laptop/cadena-187`** espera en cola, detrás de `verif-3w`.
+- **`criterio-c.py` ya saca y nombra las filas sin etiqueta.** La copia vieja es `criterio-c.py.v2`.
+- **El guion del 3-way es `mineria/tres_vias.py`.** Sus cuatro controles sin contenedor dieron 28 de 28. 19 de 28 tareas tienen tests en un archivo de producción.
+- **El guion está aplicado solo en `colab-pruebas/home-dataset`.** `verif-3w` corre allí. `home-d3` y el home real esperan al cierre de la sesión 3.
+
+## 1. Revisión de la Tarea 187: apruebo que entre en la PR de Z7, si la suite sale verde
+
+- **`MOTIVO_SIN_VIABLES`** sale solo si el reporte trae mutantes y ninguno de la muestra es viable. Con un reporte sin mutantes, el texto viejo sigue, sin veredicto.
+- **`es_no_aplica` y `sumar_avisos_de_no_aplica`** suman el motivo. El aviso sale con el formato de siempre.
+- **Los tests cubren el brief:** todos `Unviable`, uno `Unviable` con uno cazado, uno `Unviable` con un `Timeout`, el camino de punta a punta, y la decisión `listo` con el aviso.
+- **Un test cambió de valor, y está bien:** leía el prefijo viejo del motivo, que esta tarea cambia.
+- **Ningún test de calibración cambió.** No hay huella nueva.
+- **Sin defectos de correctitud ni de seguridad.** La regla no toca la línea base, los plazos ni los errores del ejecutor.
+
+**La PR de Z7 lleva la 186 y la 187,** cuando la suite de `laptop/cadena-187` salga verde.
+
+## 2. La pregunta del informe de la 187: un reporte con cero mutantes
+
+**No pasa a `no_aplica`. No es dirección:** P136 b ya separa "no hay qué medir" de "no se pudo medir".
+- `sonda_mutacion` solo corre `cargo-mutants` si el listado trae al menos un mutante dentro del cambio. Sin mutantes en el listado, ya da `no_aplica` por la 181.
+- **Entonces, un reporte de la corrida sin mutantes contradice al listado.** Por ejemplo, un filtro `-F` que no elige nada, o una corrida cortada.
+- Eso es "no se pudo medir". Por P136 b, sigue sin veredicto, y frena.
+
+## 3. Revisión de `tres_vias.py` y `PONER`: cinco arreglos antes de aplicarlo
+
+**Lo que está bien:**
+- La lista de archivos viene del parche de la tarea, nunca del repo del builder. Una ruta con `..` o absoluta frena el guion.
+- `git merge-file` corre desde `/`, con `HOME=/nonexistent`, `GIT_CONFIG_NOSYSTEM=1` y `GIT_CONFIG_GLOBAL=/dev/null`. Fuera de un repo, no lee nada del builder.
+- Root monta `/repo` y `/oraculo/oculto` en solo lectura (`src/oracle/contenedor.rs`). Una escritura por un enlace hacia ahí falla, y sale como infraestructura.
+- `|| exit $?` deja pasar el 3 y el 1 tal cual. El respaldo va fuera de la tarea, y no pisa uno viejo.
+- El control de choque de verdad ahora cambia las líneas de alrededor del hunk, así git no puede deslizar la inserción. El caso de d-bytes-79fb85323c no era un defecto del 3-way: git mezcla bien una línea pegada al hunk.
+
+### Arreglo 1, bloqueante: los tests quedan dos veces en `oculto/`, y las huellas se pierden
+
+- `HuellasOraculo::armar` (`src/observe/transcript.rs`, líneas 182 a 263) lee todos los archivos bajo `oculto/`, recursivo.
+- **Una línea solo sirve de huella si aparece una sola vez** en todo `oculto/` (`*veces == 1`).
+- Con el guion, cada línea de test está en `tests.diff`, como línea agregada, y otra vez en `con-tests/`. Cuenta 2, y deja de ser huella.
+- **Resultado:** en las 28 tareas, Root deja de ver la copia de una línea de los tests ocultos. Solo quedan las rutas y los nombres.
+- **El arreglo:** con `--aplicar`, el guion saca `tests.diff` de `oculto/`. El respaldo de `respaldo-v124/` lo conserva. El comando nuevo ya no lo usa.
+
+### Arreglo 2, bloqueante: `archivos.txt`, `nuevos.txt` y los nombres de archivos nuevos dan falsos "leyó el oráculo"
+
+- **Cada línea de 40 caracteres o más de `oculto/` que el builder no ve en `bootstrap/` es una huella** (`LARGO_HUELLA`). Root la busca como subcadena en la salida del transcript.
+- `archivos.txt` trae rutas completas, como `crates/<paquete>/src/<archivo>.rs`. Muchas pasan de 40 caracteres. `bootstrap/` aporta los nombres sueltos de archivo, no las rutas.
+- **Un `git status`, un `ls` o un `cat` del builder imprime esa ruta, y Root marca la corrida como inválida.** Es el mismo falso positivo de las cabeceras de `tests.diff` en la sesión 1 (`registro.md`, línea 1263).
+- **Además, el nombre suelto de cada archivo de `oculto/` es un nombre vigilado,** si no aparece en `bootstrap/`. Un archivo nuevo de tests ocultos, por ejemplo con un nombre común, daría un falso positivo si el builder usa ese nombre.
+- **El arreglo, sin listas:**
+  - cada archivo va como `base/<ruta>.3w` y `con-tests/<ruta>.3w`. La ruta vive solo en las carpetas, y Root no vigila nombres de carpeta;
+  - el nombre vigilado queda como `<nombre>.3w`, que ningún builder escribe;
+  - un archivo que el parche crea no tiene `base/<ruta>.3w`. Así, `nuevos.txt` sobra;
+  - `poner.sh` arma la lista con `find "$O/con-tests" -type f -name '*.3w'`, sobre el montaje de solo lectura;
+  - para un archivo nuevo que el builder también creó, `git merge-file` usa `/dev/null` como base.
+
+### Arreglo 3: una carpeta intermedia puede ser un enlace simbólico
+
+- `[ -L "$r" ]` solo mira el último tramo de la ruta. `cp -a /repo /salida/copia` conserva los enlaces del builder.
+- Si una carpeta del camino es un enlace a `/salida`, `poner.sh` escribe los tests fuera de la copia. Nextest no los ve, y el oculto puede dar 0 tests.
+- **El arreglo:** `poner.sh` mira cada tramo de la ruta, desde `$R`. Si uno es un enlace simbólico, cuenta como choque. También vale antes del `mkdir -p` de un archivo nuevo.
+
+### Arreglo 4: dos fallas de infraestructura salen como choque
+
+- **git ausente da 127, y una redirección que falla da 1.** Los dos caen en el rango de 1 a 127, y salen como choque, con la línea fija.
+- **El arreglo:**
+  - al empezar, `command -v git` y `command -v find`. Sin ellos, la línea de infraestructura y el código 1;
+  - el temporal se crea con `mktemp` antes del 3-way. Si falla, la línea de infraestructura y el código 1.
+
+### Arreglo 5: el temporal de nombre fijo en `/salida`
+
+- El oculto corre varias repeticiones sobre el mismo `/salida`. En la repetición 2, el código del builder ya corrió en la 1.
+- Ese código puede dejar `/salida/root-3w.tmp` como un enlace, y la próxima escritura va adonde apunta.
+- **El arreglo:** `mktemp "$T/root-3w.XXXXXX"`, que crea el archivo nuevo sin seguir enlaces. Se borra al terminar cada archivo.
+- **Pesa poco:** ese código ya puede tocar `/salida/target`. Pero el arreglo cuesta una línea.
+
+### Un detalle menor
+
+`archivos_del_parche` toma toda línea que empieza con `--- ` o `+++ ` como cabecera. Una línea quitada que empieza con `-- ` se lee mal. El guion debe tomar solo las cabeceras antes del primer `@@` de cada archivo. Los controles de hoy pasan, así que no frena.
+
+### Dos controles nuevos, además de los cuatro de hoy
+
+1. **Las huellas antes y después, con la regla de Root, solo en conteos:** por tarea, cuántas líneas de 40 caracteres o más quedan únicas y fuera de `bootstrap/`, y qué nombres vigilados nuevos aparecen. Las líneas no pueden bajar. Los nombres nuevos solo pueden ser `poner.sh` y los `*.3w`.
+2. **`r00t corre revisar-lectura`** sobre los transcripts de las corridas válidas de estas tareas, con `ROOT_HOME` en `colab-pruebas/home-dataset`. Los conteos de ruta, huella y nombre deben ser iguales con el oculto viejo y con el nuevo. Imprime solo los conteos.
+
+**`verif-3w` sigue valiendo para el resultado de los tests:** los arreglos no cambian qué tests entran. Pero los arreglos 1 y 2 cambian la carpeta. Después de aplicarlos, el orquestador corre otra vez los seis controles sin contenedor, y `verificar_dataset.py` en 3 tareas: una con un archivo nuevo, una con tests en línea, y d-broot-7fb683e002.
+
+**Hasta esos arreglos, el guion no se aplica en `home-d3` ni en el home real.**
+
+## 4. El 3-way que mezcla sin choque, y duplica
+
+**Sí importa. El caso existe desde antes, pero el 3-way lo hace más común.**
+- Si el builder y los tests ocultos insertan lo mismo en el mismo lugar, git lo toma como un solo cambio, y no duplica.
+- Si se tocan, git da choque, y la fila queda sin etiqueta.
+- **El caso malo:** el builder agrega su propio bloque `#[cfg(test)] mod tests` lejos de donde van los tests ocultos. git mezcla sin choque, y el archivo queda con dos módulos `tests`. Un nombre repetido de test o de función de ayuda da lo mismo.
+- **Rust no compila eso:** "the name is defined multiple times" (E0428), o un método repetido (E0201).
+- `patch --fuzz=2` ya dejaba pasar ese caso. El 3-way deja pasar más casos, porque tolera cambios cercanos.
+
+**Qué hace Root hoy si el oculto no compila:**
+- Nextest sale con 101. Root da `MOTIVO_NO_COMPILA` ("la suite no compila").
+- Para la suite oculta, `sin_veredicto_o_no_compila` marca cada test oculto esperado como fallado: el oculto da 0 de N.
+- **D vale 1, y Funciona baja.** Si la causa es la mezcla, es una etiqueta falsa: castiga al builder por un choque de nombres, no por un defecto.
+- **Si la causa es otra,** por ejemplo que el builder cambió la firma que pide el SPEC, el 0 de N es correcto.
+
+**Cómo separar los dos casos, sin contenido.** El contrato compila el mismo código del builder sin los tests ocultos. Si el contrato compila y el oculto no, la causa está en lo que agregó el 3-way. El código de error de rustc dice cuál: E0428 o E0201 es un nombre repetido; otro código es una firma distinta.
+
+**Qué hago ahora: medir antes de construir.**
+1. **El orquestador marca cada fila de D3 con el contrato compilado y el oculto en "la suite no compila".** Con la 186, la vuelta trae `repo.diff`.
+2. **Para cada una, reproduce el oculto en podman** con el `repo.diff`, y anota solo los códigos de error de rustc. Nunca la línea ni el nombre.
+3. **Si aparece un nombre repetido,** el planner escribe una tarea: con el contrato compilado, el oculto en 101, y solo E0428 o E0201, el oculto queda sin etiqueta. Es "los tests ocultos no entran", así que entra en P140 a.
+4. **Hasta entonces, la etiqueta queda como hoy.**
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? |
+|---|---|---|---|---|---|---|
+| 1 | La sesión 3 con Z6, en curso | Nada | Colab | De 11 a 18 USD de lista | De 2 a 4 horas | No |
+| 2 | `verif-3w`: d-watchexec-1df6e97ccc sola, después las 28, en curso | Nada | Laptop, podman | 0 USD | De 2 a 4 horas | No |
+| 3 | La suite con podman de `laptop/cadena-187` | El paso 2 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 4 | Los cinco arreglos de `tres_vias.py` y `PONER`, y los dos controles nuevos | Nada | Laptop, orquestador | 0 USD | Cerca de 1,5 horas | No |
+| 5 | Los seis controles sin contenedor otra vez, y `verificar_dataset.py` en 3 tareas | Los pasos 2 y 4 | Laptop, podman | 0 USD | Cerca de 1 hora | No |
+| 6 | Según d-watchexec-1df6e97ccc en el paso 2: arreglar su comando, o anotarla para el planner | El paso 2 | Laptop, orquestador | 0 USD | Según la causa | No |
+| 7 | La PR de la 186 y la 187, la mezcla como Z7, y el estado | El paso 3 | Laptop, orquestador | 0 USD | Cerca de 1 hora | No |
+| 8 | El guion en `home-d3`, el home real y la minería, con los hashes iguales | Los pasos 1 y 5 | Laptop, orquestador | 0 USD | Minutos | No |
+| 9 | Las anulaciones: los choques del parche de las sesiones 2 y 3, y watchexec si el paso 6 lo pide | Los pasos 1, 6 y 8 | Laptop, orquestador | 0 USD | Minutos | No |
+| 10 | El paquete de las repetidas, con Z7: los choques, d-ron-56d10361e0, y watchexec si quedó arreglada | Los pasos 7 y 9 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: lo corre el usuario** |
+| 11 | La sesión de las repetidas | El paso 10 | Colab | Cerca de 1,2 USD de lista por tarea | Según cuántas | No |
+| 12 | Las filas con el contrato compilado y el oculto sin compilar: reproducir y anotar los códigos de rustc | El paso 11 | Laptop, podman | 0 USD | Según cuántas | No |
+| 13 | El análisis de D3: el criterio de c, el número aparte sin las abstenciones por "no compila", las filas sin etiqueta, y la versión de cada fila | Los pasos 11 y 12 | Planner | Cupo | Una vuelta | No |
+| 14 | Si el análisis lo pide: una segunda pasada | El paso 13 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí: es dinero** |
+| 15 | P98 c: abrir el final | El paso 13, o el 14 | Laptop | Según la regla del final | Según el final | No |
+| 16 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 15 | Colab | Según el final | Según el final | No |
+| 17 | El informe de cierre del hito 1 | El paso 16 | Planner | Cupo | Una vuelta | No |
+| 18 | El borrado de memora y brasa, si el dataset calibra | El paso 16 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
+
+**No hay preguntas nuevas para el usuario en esta vuelta.** La respuesta del informe de la 187 sale de P136 b. Los arreglos del guion no cambian qué mide D3.
