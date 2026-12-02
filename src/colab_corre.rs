@@ -3322,6 +3322,7 @@ mod tests {
 #[cfg(test)]
 mod runtime {
     use crate::prueba_ejecutable::escribir_ejecutable;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -3516,6 +3517,255 @@ COMPORTAMIENTO
             assert!(estado.success(), "tar no abre la vuelta de {tarea}");
             destino
         }
+
+        /// HOME de usuario del r00t hijo, dentro del temporal. Nunca toca /srv.
+        fn usuario(&self) -> PathBuf {
+            self.raiz.path().join("usuario")
+        }
+
+        /// Corre con ROOT_CORRE_HOME_USUARIO apuntando al temporal.
+        fn correr_aislado(&self, plazo: &str) -> Output {
+            let usuario = self.usuario();
+            fs::create_dir_all(&usuario).expect("crea HOME de usuario");
+            let ruta = usuario.to_str().expect("ruta en UTF-8");
+            self.correr_con(plazo, &[("ROOT_CORRE_HOME_USUARIO", ruta)])
+        }
+
+        /// Repo falso en el HOME de usuario, con id `corrida-x`. Tiene un commit inicial, un
+        /// cambio sin commit en a.txt y un target/ con un archivo. Devuelve su carpeta.
+        fn repo_falso(&self) -> PathBuf {
+            let repo = self.usuario().join(".cache/root/corridas/corrida-x/repo");
+            fs::create_dir_all(&repo).expect("crea el repo falso");
+            git(&repo, &["init", "-q"]);
+            fs::write(repo.join("a.txt"), "base\n").expect("escribe a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-q", "-m", "inicial"]);
+            fs::write(repo.join("a.txt"), "base\ncambio\n").expect("cambia a.txt");
+            fs::create_dir_all(repo.join("target")).expect("crea target");
+            fs::write(repo.join("target/salida.bin"), "binario-falso").expect("escribe target");
+            repo
+        }
+    }
+
+    /// Corre git con identidad falsa. Falla el test si git no sale bien.
+    fn git(dir: &Path, args: &[&str]) {
+        let estado = Command::new("git")
+            .args(["-c", "user.email=a@b", "-c", "user.name=t"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(dir)
+            .args(args)
+            .status()
+            .expect("lanza git");
+        assert!(estado.success(), "git falló en {}", dir.display());
+    }
+
+    fn git_disponible() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Salida de `git status --porcelain`.
+    fn porcelain(dir: &Path) -> String {
+        let salida = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["status", "--porcelain"])
+            .output()
+            .expect("lanza git");
+        assert!(salida.status.success(), "git status falló");
+        String::from_utf8_lossy(&salida.stdout).into_owned()
+    }
+
+    /// Todos los archivos de .git con su contenido. Sirve para ver si el repo cambió.
+    fn snapshot_git(git_dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn recorre(dir: &Path, base: &Path, mapa: &mut BTreeMap<String, Vec<u8>>) {
+            for entrada in fs::read_dir(dir).expect("lee .git") {
+                let ruta = entrada.expect("entrada").path();
+                if ruta.is_dir() {
+                    recorre(&ruta, base, mapa);
+                } else {
+                    let rel = ruta.strip_prefix(base).expect("ruta relativa");
+                    let datos = fs::read(&ruta).expect("lee archivo de .git");
+                    mapa.insert(rel.display().to_string(), datos);
+                }
+            }
+        }
+        let mut mapa = BTreeMap::new();
+        recorre(git_dir, git_dir, &mut mapa);
+        mapa
+    }
+
+    /// Fila de runs.jsonl con el id de la corrida. El r00t falso la agrega tras anotar la tarea.
+    const FILA_CON_ID: &str =
+        r#"printf '{"tarea":"%s","id":"corrida-x"}\n' "$tarea" >> "$ROOT_HOME/runs.jsonl""#;
+
+    /// Deja un .stderr nuevo en registros/ de la tarea. El texto es falso.
+    const REGISTRO_NUEVO: &str = r#"mkdir -p "$ROOT_HOME/oraculos/$tarea/registros"
+printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""#;
+
+    /// Lee el valor "registros" de vuelta.json en una vuelta extraída.
+    fn registros_en_meta(extraida: &Path) -> serde_json::Value {
+        let texto = fs::read_to_string(extraida.join("vuelta.json")).expect("vuelta.json");
+        let meta: serde_json::Value = serde_json::from_str(&texto).expect("vuelta.json es JSON");
+        meta["registros"].clone()
+    }
+
+    #[test]
+    fn corre_runtime_vuelta_trae_registros_nuevos_en_oculto() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_vuelta_trae_registros_nuevos_en_oculto"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.r00t_falso(&format!("{REGISTRO_NUEVO}\n{FILA_CON_ID}"));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let contenido = fs::read_to_string(extraida.join("oculto/registros/oculto-1.stderr"))
+            .unwrap_or_default();
+        assert!(
+            contenido == "error falso\n",
+            "el .stderr nuevo no llegó a oculto/registros/"
+        );
+        assert_eq!(registros_en_meta(&extraida), 1);
+    }
+
+    #[test]
+    fn corre_runtime_vuelta_no_trae_registros_viejos() {
+        if !python_disponible() {
+            eprintln!("sin python3: se saltea corre_runtime_vuelta_no_trae_registros_viejos");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        // El .stderr viejo ya existe antes de correr. No debe entrar en la vuelta.
+        let registros = c.home.join("oraculos/t1/registros");
+        fs::create_dir_all(&registros).expect("crea registros");
+        fs::write(registros.join("viejo.stderr"), "error viejo\n").expect("escribe el viejo");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        assert!(
+            !extraida.join("oculto/registros/viejo.stderr").exists(),
+            "un .stderr viejo no debe entrar en la vuelta"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_vuelta_trae_el_diff_del_repo_sin_target() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_vuelta_trae_el_diff_del_repo_sin_target"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.repo_falso();
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let diff = fs::read_to_string(extraida.join("oculto/repo.diff")).unwrap_or_default();
+        assert!(
+            diff.contains("+cambio"),
+            "el diff no trae el cambio versionado"
+        );
+        assert!(!diff.contains("target/"), "el diff trae target/");
+        assert!(
+            !diff.contains("binario-falso"),
+            "el diff trae el contenido de target/"
+        );
+        assert_eq!(registros_en_meta(&extraida), 0);
+    }
+
+    #[test]
+    fn corre_runtime_diff_incluye_archivos_nuevos_sin_commit() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_incluye_archivos_nuevos_sin_commit"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff")).unwrap_or_default();
+        assert!(
+            diff.contains("nuevo.txt"),
+            "el diff no trae el archivo nuevo"
+        );
+        assert!(
+            diff.contains("+archivo nuevo"),
+            "el diff no trae el contenido nuevo"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_armar_el_diff_no_cambia_el_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!("sin python3 o git: se saltea corre_runtime_armar_el_diff_no_cambia_el_repo");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        // Estado antes: git status primero, así su posible refresco del índice ya pasó.
+        let estado_antes = porcelain(&repo);
+        let git_antes = snapshot_git(&repo.join(".git"));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let estado_despues = porcelain(&repo);
+        let git_despues = snapshot_git(&repo.join(".git"));
+        assert!(
+            estado_antes == estado_despues,
+            "git status del repo cambió tras la corrida"
+        );
+        assert!(
+            git_antes == git_despues,
+            "la corrida cambió archivos de .git"
+        );
+        // Sin esto, la prueba pasaría si no se armara nada. Debe haber diff.
+        assert!(
+            c.extraer("t1").join("oculto/repo.diff").is_file(),
+            "falta oculto/repo.diff"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_sin_repo_la_vuelta_sale_sin_diff() {
+        if !python_disponible() {
+            eprintln!("sin python3: se saltea corre_runtime_sin_repo_la_vuelta_sale_sin_diff");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        // La fila trae id, pero no hay carpeta de repo.
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        assert_eq!(c.estado()["fin"], true, "la corrida debe terminar bien");
+        assert!(c.vuelta("t1").is_file(), "falta la vuelta");
+        assert!(
+            c.paquete.join("hechos/t1.json").is_file(),
+            "la tarea debe quedar hecha"
+        );
+        assert!(
+            !c.extraer("t1").join("oculto/repo.diff").exists(),
+            "sin repo no debe haber oculto/repo.diff"
+        );
     }
 
     #[test]
