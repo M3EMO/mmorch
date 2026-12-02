@@ -164,6 +164,8 @@ GIT_OPCIONES = [
 ]
 # config mínimo del GIT_DIR temporal. El config del repo del builder nunca se copia.
 GIT_CONFIG_MINIMA = b"[core]\n\trepositoryformatversion = 0\n"
+# info/exclude del GIT_DIR temporal: target/ queda fuera del diff sin tocar el .gitignore del repo.
+GIT_EXCLUDE_TARGET = b"/target/\ntarget/\n"
 
 
 def _git(args, entorno, cwd, salida=subprocess.PIPE):
@@ -224,8 +226,8 @@ def _copiar_regulares(origen, destino):
 
 def _gitdir_temporal(repo, tmp):
     """Arma tmp/gitdir con copias planas de HEAD, packed-refs y refs/ del .git del repo. No copia
-    config, hooks ni info/. Falla (ValueError u OSError) si .git no es una carpeta real o si HEAD
-    no es un archivo regular."""
+    config, hooks ni info/ del repo: el info/exclude es el del runtime (ignora target/). Falla
+    (ValueError u OSError) si .git no es una carpeta real o si HEAD no es un archivo regular."""
     origen = os.path.join(repo, ".git")
     if not stat.S_ISDIR(os.lstat(origen).st_mode):
         raise ValueError(".git no es una carpeta")
@@ -237,6 +239,8 @@ def _gitdir_temporal(repo, tmp):
     )
     _copiar_regulares(os.path.join(origen, "refs"), os.path.join(gitdir, "refs"))
     _escribir(os.path.join(gitdir, "config"), GIT_CONFIG_MINIMA)
+    os.makedirs(os.path.join(gitdir, "info"))
+    _escribir(os.path.join(gitdir, "info", "exclude"), GIT_EXCLUDE_TARGET)
     return gitdir
 
 
@@ -258,7 +262,8 @@ def _entorno_git(repo, gitdir, tmp):
 
 
 def diff_del_repo(repo, tope=LIMITE_DIFF):
-    """Diff del repo contra su primer commit, con los archivos nuevos sin commit. Excluye target/.
+    """Diff del repo contra su primer commit, con los archivos nuevos sin commit. Excluye target/
+    con el info/exclude del GIT_DIR temporal, así que no depende del .gitignore del repo.
     No cambia el repo ni ejecuta nada de su .git: git corre con un GIT_DIR temporal armado con
     copias planas de HEAD, packed-refs y refs/. El índice y los objetos nuevos van al temporal.
     El diff se escribe a un archivo del temporal, así que solo se lee a memoria si cabe en `tope`.
@@ -274,14 +279,7 @@ def diff_del_repo(repo, tope=LIMITE_DIFF):
             primero = raices[-1].decode()
             _git(["read-tree", primero], entorno, repo)
             _git(
-                [
-                    "add",
-                    "-A",
-                    "--",
-                    ".",
-                    ":(exclude)target",
-                    ":(exclude,glob)**/target/**",
-                ],
+                ["add", "-A", "--", "."],
                 entorno,
                 repo,
             )
