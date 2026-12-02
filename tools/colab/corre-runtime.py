@@ -21,6 +21,7 @@ import io
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -122,9 +123,25 @@ def ruta_repo(home_usuario, id_corrida):
     return os.path.join(home_usuario, ".cache", "root", "corridas", id_corrida, "repo")
 
 
+# Opciones que van en todo comando git del diff. Anulan fsmonitor, hooks y atributos del repo.
+GIT_OPCIONES = [
+    "-c",
+    "safe.directory=*",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+]
+# config mínimo del GIT_DIR temporal. El config del repo del builder nunca se copia.
+GIT_CONFIG_MINIMA = b"[core]\n\trepositoryformatversion = 0\n"
+
+
 def _git(args, entorno, cwd):
     return subprocess.run(
-        ["git", "-c", "safe.directory=*", "-C", cwd] + args,
+        ["git"] + GIT_OPCIONES + args,
+        cwd=cwd,
         env=entorno,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -134,29 +151,98 @@ def _git(args, entorno, cwd):
     ).stdout
 
 
+def _escribir(ruta, datos):
+    with open(ruta, "wb") as f:
+        f.write(datos)
+
+
+def _leer_regular(ruta):
+    """Lee un archivo regular sin seguir enlaces ni bloquearse en un fifo. Falla si no lo es."""
+    fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("no es un archivo regular")
+        return f.read()
+
+
+def _copiar_si_regular(origen, destino):
+    """Copia origen si es un archivo regular. Si falta, enlace o cualquier otra cosa, no copia."""
+    try:
+        modo = os.lstat(origen).st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(modo):
+        _escribir(destino, _leer_regular(origen))
+
+
+def _copiar_regulares(origen, destino):
+    """Copia el árbol origen a destino: carpetas y archivos regulares. Los enlaces y lo demás se
+    omiten sin seguirlos."""
+    try:
+        modo = os.lstat(origen).st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(modo):
+        return
+    os.makedirs(destino, exist_ok=True)
+    for nombre in sorted(os.listdir(origen)):
+        ruta = os.path.join(origen, nombre)
+        modo = os.lstat(ruta).st_mode
+        if stat.S_ISDIR(modo):
+            _copiar_regulares(ruta, os.path.join(destino, nombre))
+        elif stat.S_ISREG(modo):
+            _escribir(os.path.join(destino, nombre), _leer_regular(ruta))
+
+
+def _gitdir_temporal(repo, tmp):
+    """Arma tmp/gitdir con copias planas de HEAD, packed-refs y refs/ del .git del repo. No copia
+    config, hooks ni info/. Falla (ValueError u OSError) si .git no es una carpeta real o si HEAD
+    no es un archivo regular."""
+    origen = os.path.join(repo, ".git")
+    if not stat.S_ISDIR(os.lstat(origen).st_mode):
+        raise ValueError(".git no es una carpeta")
+    gitdir = os.path.join(tmp, "gitdir")
+    os.makedirs(gitdir)
+    _escribir(os.path.join(gitdir, "HEAD"), _leer_regular(os.path.join(origen, "HEAD")))
+    _copiar_si_regular(
+        os.path.join(origen, "packed-refs"), os.path.join(gitdir, "packed-refs")
+    )
+    _copiar_regulares(os.path.join(origen, "refs"), os.path.join(gitdir, "refs"))
+    _escribir(os.path.join(gitdir, "config"), GIT_CONFIG_MINIMA)
+    return gitdir
+
+
+def _entorno_git(repo, gitdir, tmp):
+    """Entorno de los comandos git del diff. Sin GIT_* heredadas ni config global o de sistema."""
+    entorno = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    entorno.update(
+        {
+            "GIT_DIR": gitdir,
+            "GIT_WORK_TREE": repo,
+            "GIT_INDEX_FILE": os.path.join(tmp, "index"),
+            "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objetos"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.join(repo, ".git", "objects"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+    )
+    return entorno
+
+
 def diff_del_repo(repo):
     """Diff del repo contra su primer commit, con los archivos nuevos sin commit. Excluye target/.
-    No cambia el repo: el índice y los objetos nuevos van a un temporal. Devuelve bytes, o None
-    si algo falla o no hay nada que sacar."""
-    # Sin variables GIT_* heredadas: un GIT_DIR ajeno cambiaría de repo.
-    entorno_base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    No cambia el repo ni ejecuta nada de su .git: git corre con un GIT_DIR temporal armado con
+    copias planas de HEAD, packed-refs y refs/. El índice y los objetos nuevos van al temporal.
+    Devuelve bytes, o None si algo falla o no hay nada que sacar."""
     try:
-        raices = _git(["rev-list", "--max-parents=0", "HEAD"], entorno_base, repo).split()
-        if not raices:
-            return None
-        primero = raices[-1].decode()
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "objetos"))
-            entorno = dict(entorno_base)
-            entorno.update(
-                {
-                    "GIT_INDEX_FILE": os.path.join(tmp, "index"),
-                    "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objetos"),
-                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.path.join(
-                        repo, ".git", "objects"
-                    ),
-                }
-            )
+            gitdir = _gitdir_temporal(repo, tmp)
+            entorno = _entorno_git(repo, gitdir, tmp)
+            raices = _git(["rev-list", "--max-parents=0", "HEAD"], entorno, repo).split()
+            if not raices:
+                return None
+            primero = raices[-1].decode()
             _git(["read-tree", primero], entorno, repo)
             _git(
                 [
@@ -170,7 +256,18 @@ def diff_del_repo(repo):
                 entorno,
                 repo,
             )
-            return _git(["diff", "--cached", "--binary", primero], entorno, repo)
+            return _git(
+                [
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--cached",
+                    "--binary",
+                    primero,
+                ],
+                entorno,
+                repo,
+            )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 

@@ -4000,6 +4000,196 @@ printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""
         );
     }
 
+    /// Ruta del testigo de un script de prueba. Si el script corre, el testigo existe.
+    fn testigo_de(c: &Corrida, nombre: &str) -> PathBuf {
+        c.raiz.path().join(format!("testigo-{nombre}"))
+    }
+
+    /// Script de shell que crea el testigo de `nombre` y después corre `cuerpo`.
+    fn script_con_testigo(c: &Corrida, nombre: &str, cuerpo: &str) -> PathBuf {
+        let ruta = c.raiz.path().join(format!("{nombre}.sh"));
+        let texto = format!(
+            "#!/bin/sh\n: > '{}'\n{cuerpo}\n",
+            testigo_de(c, nombre).display()
+        );
+        escribir_ejecutable(&ruta, &texto);
+        ruta
+    }
+
+    #[test]
+    fn corre_runtime_diff_no_ejecuta_fsmonitor_del_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_fsmonitor_del_repo"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let script = script_con_testigo(&c, "fsmonitor", "exit 0");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&repo, &["config", "core.fsmonitor", ruta]);
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "fsmonitor").exists(),
+            "la corrida ejecutó core.fsmonitor del repo del builder"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+    }
+
+    #[test]
+    fn corre_runtime_diff_no_ejecuta_filter_clean_del_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_filter_clean_del_repo"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let script = script_con_testigo(&c, "clean", "cat");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&repo, &["config", "filter.x.clean", ruta]);
+        fs::write(repo.join(".gitattributes"), "* filter=x\n").expect("escribe .gitattributes");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "clean").exists(),
+            "la corrida ejecutó filter.x.clean del repo del builder"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+    }
+
+    #[test]
+    fn corre_runtime_diff_no_ejecuta_diff_external_del_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_diff_external_del_repo"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let script = script_con_testigo(&c, "external", "exit 0");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&repo, &["config", "diff.external", ruta]);
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "external").exists(),
+            "la corrida ejecutó diff.external del repo del builder"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+    }
+
+    #[test]
+    fn corre_runtime_filtro_no_definido_no_ejecuta_nada_y_el_diff_sale_igual() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_filtro_no_definido_no_ejecuta_nada_y_el_diff_sale_igual"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join(".gitattributes"), "* filter=nodefinido\n")
+            .expect("escribe .gitattributes");
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff")).unwrap_or_default();
+        assert!(diff.contains("+cambio"), "el diff no trae el cambio");
+        assert!(
+            diff.contains("+archivo nuevo"),
+            "el diff no trae el archivo nuevo"
+        );
+        assert!(!diff.contains("target/"), "el diff trae target/");
+    }
+
+    #[test]
+    fn corre_runtime_diff_de_repo_normal_trae_los_archivos_esperados() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_de_repo_normal_trae_los_archivos_esperados"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff"))
+            .expect("falta oculto/repo.diff");
+        let archivos: Vec<&str> = diff
+            .lines()
+            .filter(|l| l.starts_with("diff --git "))
+            .collect();
+        assert_eq!(
+            archivos,
+            [
+                "diff --git a/a.txt b/a.txt",
+                "diff --git a/nuevo.txt b/nuevo.txt"
+            ]
+        );
+        assert!(diff.contains("+cambio\n"), "falta el cambio de a.txt");
+        assert!(diff.contains("+archivo nuevo\n"), "falta nuevo.txt");
+        assert!(!diff.contains("binario-falso"), "el diff trae target/");
+    }
+
+    #[test]
+    fn corre_runtime_head_simbolico_no_arma_diff() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!("sin python3 o git: se saltea corre_runtime_head_simbolico_no_arma_diff");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let head = repo.join(".git/HEAD");
+        let real = repo.join(".git/HEAD.real");
+        fs::rename(&head, &real).expect("mueve HEAD");
+        std::os::unix::fs::symlink(&real, &head).expect("crea HEAD simbólico");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        assert!(
+            !c.extraer("t1").join("oculto/repo.diff").exists(),
+            "con HEAD simbólico no debe armarse diff"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_git_que_es_archivo_no_arma_diff() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!("sin python3 o git: se saltea corre_runtime_git_que_es_archivo_no_arma_diff");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let real = c.raiz.path().join("gitdir-real");
+        fs::rename(repo.join(".git"), &real).expect("mueve .git");
+        let texto_git = format!("gitdir: {}\n", real.display());
+        fs::write(repo.join(".git"), texto_git).expect("escribe .git como archivo");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        assert!(
+            !c.extraer("t1").join("oculto/repo.diff").exists(),
+            "con .git como archivo no debe armarse diff"
+        );
+    }
+
     #[test]
     fn corre_runtime_sin_repo_la_vuelta_sale_sin_diff() {
         if !python_disponible() {
