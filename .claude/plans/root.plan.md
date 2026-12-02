@@ -20122,3 +20122,257 @@ Recomiendo la (a). Los dos lados solo agregan, así que la unión no inventa nad
 | 11 | El análisis suma las filas reevaluadas, marcadas, si P142 es a. |
 
 Los demás pasos siguen igual.
+
+## Vuelta del 2026-12-02 (130): el brief M3, y P143 por el juez
+
+**Estado.**
+- **El usuario respondió P142:** "a) Unión+guarda, reevaluar (Recommended)".
+- La vuelta 129 está en e4bd3474. Las sesiones 4 y 5 siguen en Colab con el `poner.sh` viejo. `verif-v2b` y la autoprueba en la imagen ocupan podman.
+
+## 1. El brief
+
+Escribí `docs/builds/brief-mineria-m3.md`, para un builder Haiku organizado por Sonnet. El builder trabaja en una copia, `~/.cache/root-wt/mineria-m3/`, porque `mineria/` y `d3/` no están bajo git. No corre podman, `r00t` ni una API.
+
+| Parte | Qué |
+|---|---|
+| `tres_vias.py` v3 | `poner.sh` resuelve con awk solo los bloques de `git merge-file --diff3` con base vacía, primero el builder. `guarda.sh`, nuevo, compila con `cargo test --no-run --offline` y sale con 3 ante E0428, E0201, E0252 o E0255. |
+| El `cmd` y el `reintento` | Al fragmento de `poner.sh` se le suma `; sh /oraculo/oculto/guarda.sh /salida/copia /salida \|\| exit $?`. El resto del comando no cambia. |
+| Las pruebas | Siguen los 7 casos y los 6 controles. Se suman 5 casos de unión, 6 de la guarda con un `cargo` falso en `PATH`, y el control 7 de la unión sintética. |
+| `reevaluar.py`, nuevo | Arma el repo con `bootstrap/` más el `repo.diff`, corre `r00t oraculo evaluar --json`, y escribe `d3/reevaluadas.jsonl` con el id de la fila vieja. Imprime solo conteos. |
+| `criterio-c.py` | Con `--reevaluadas`, da c dos veces, sin y con las reevaluadas, y marca cada una con `R`. La pasada 9 queda fuera de c. |
+
+**El binario y el HOME de la reevaluación:**
+- **El binario:** `colab-pruebas/congelado-0ccea86/r00t`, Z7. `reevaluar.py` frena si su sha256 no empieza con `ac95d423`.
+- **El HOME:** uno nuevo, `colab-pruebas/home-reevalua`. Copia de `home-d3` lleva `calibracion.json`, `root.toml`, `configs/`, `politica.json` y `oraculos/`, sin `runs.jsonl`. La caché de Rust sale de `colab-pruebas/home-dataset`, como en `reproducir_oculto.py`.
+- **Por qué un HOME aparte:** `oraculo evaluar` escribe historial y eventos. En `home-d3`, esas muestras se mezclarían con las de D3.
+- **Las filas salen de `home-d3`:** `--origen d3/home-d3`, porque ahí viven `runs.jsonl` y `corridas-colab/<id>/repo.diff`.
+
+## 2. El juez: hace falta una clave y gasto
+
+- Los jueces de la evaluación van por API. `JuezProveedor` rechaza el cupo (`juez_proveedor_rechaza_via_cupo`, en `src/oracle/juez.rs`). En Colab, la clave llega con la sesión.
+- **Las cinco filas sin etiqueta gastaron entre 0,066 y 0,080 USD de juez cada una** (`veredicto.costo_usd`).
+- **Sin clave,** el juez de diseño queda sin armar. Diseño y Arquitectura quedan sin veredicto sin calibrar, y esa es justo la abstención A del criterio de c. Una reevaluación sin juez sesga c.
+- **El gasto esperado:** cuatro filas de hoy más los choques de agregados de las sesiones 4 y 5. Son menos de 15 filas, cerca de 1 USD.
+
+**Eso es dinero y una clave, así que va al usuario: P143.**
+
+## 3. El orden de aplicación
+
+**Antes de cada paso, el orquestador revisa:**
+- que ninguna unidad `serie-*`, `verif-*` ni `builder-*` use ese home;
+- que `respaldo-v130/` no exista todavía en ese home;
+- que el sha256 de `congelado-0ccea86/r00t` empiece con `ac95d423`.
+
+| Paso | Dónde | Qué | Qué se verifica antes de seguir |
+|---|---|---|---|
+| 1 | `mineria-m3/` | Las autopruebas de los tres guiones | Salen bien |
+| 2 | Una copia de `home-d3` | `tres_vias.py` v3 en seco | 28 de 28 controles; el control 7 en cada tarea con inserción pura; huellas sin pérdida |
+| 3 | La imagen del oráculo | La autoprueba de `poner.sh` y `guarda.sh` con dash, con podman y sin red | Los mismos códigos que en la laptop |
+| 4 | `colab-pruebas/home-dataset` | `--aplicar`, con respaldo | 28 de 28; `verificar_dataset.py` en 3 tareas: con_tests verde y bootstrap rojo |
+| 5 | `colab-pruebas/home-reevalua` | El HOME nuevo, con los oráculos v3 de `home-dataset` | Los hashes de `oraculos/` son iguales a `home-dataset`; el estado de Z7 da las mismas seis dimensiones calibradas |
+| 6 | `home-reevalua` | `reevaluar.py --seco` sobre una fila | El repo se arma; el oculto entra por unión; el veredicto tiene estado |
+| 7 | `home-reevalua` | Con P143 a: `reevaluar.py` con la clave exportada, sobre las filas con `repo.diff` | Los conteos; el gasto bajo el tope |
+| 8 | `d3/home-d3` | `--aplicar`, después de que se importen y cierren las sesiones 4 y 5 | 28 de 28; los hashes iguales a `home-dataset` |
+| 9 | `~/.local/share/root` | `--aplicar` | 28 de 28; los hashes iguales a `home-d3` |
+| 10 | `home-reevalua` | Con P143 a: `reevaluar.py` sobre los choques nuevos de las sesiones 4 y 5 | Los conteos |
+| 11 | `d3/analisis/` | Instalar `criterio-c.py`, con la copia `.v3` | Sin `--reevaluadas`, da lo mismo que la versión vieja |
+
+**`home-d3` espera al cierre de las sesiones 4 y 5:** sus paquetes ya salieron con la v2. No revisé si la importación compara la tarea con la del home, así que el orquestador no cambia `home-d3` mientras importa.
+
+## 4. Pregunta al usuario
+
+**P143. La reevaluación de las filas sin etiqueta necesita el juez, y el juez va por API. ¿Cómo sigue?** Cada fila gastó cerca de 0,07 USD de juez en Colab. Hoy son 4 filas, y las sesiones 4 y 5 pueden sumar más. Sin juez, Diseño y Arquitectura quedan sin veredicto, y eso es justo la abstención que mide c.
+
+- **a) Exportar la clave del juez en la laptop solo para `reevaluar.py`, con un tope de 2 USD.** El orquestador nunca la escribe en un archivo. *(recomendada)*
+- **b) Reevaluar sin juez.** Las filas reevaluadas dan D, pero no cuentan para A. c usa la etiqueta, y la abstención sale de la fila vieja.
+- **c) No reevaluar.** Las filas ya tomadas siguen sin etiqueta. La unión y la guarda valen solo para corridas nuevas, como P142 b.
+
+Recomiendo la (a). El gasto es chico, y la reevaluación queda igual a una evaluación de Colab. La (b) mezcla dos evaluaciones en una fila.
+
+## 5. Cambios en la tabla
+
+| Paso | Cambio |
+|---|---|
+| 1 | P143. **Espera al usuario: es dinero y una clave.** |
+| 2 | El builder de M3 (Haiku y Sonnet, en la laptop): cerca de 0,5 USD de lista y 30 minutos. Después, los pasos 1 a 6 de la sección 3: 0 USD, cerca de 3 horas. |
+| 3 | Con P143 a: los pasos 7 y 10 de la sección 3, con menos de 2 USD de API. |
+| 8 y 9 de la sección 3 | Después del cierre de las sesiones 4 y 5. |
+| 11 | El análisis da c sin y con las reevaluadas. |
+
+Los demás pasos siguen igual.
+
+## Vuelta del 2026-12-02 (131): D4, defectos reales sin builder
+
+**Pedido nuevo del usuario:** "Probemos a sumar mas repos en previos a commits que descubrieron errores o bugs o mala eficiencia. para ver si root lo encuentra".
+
+**Estado.** La vuelta 130 está commiteada. Corre builder-m3, con P142 a y P143 a. D3 tiene 26 filas con etiqueta. Root dijo `listo` 19 veces, con 0 defectos, y `no_listo` o `bloqueado` 6 veces, con 5 defectos. Es poco: un solo builder, Haiku, y 6 repos.
+
+**Aviso de plan.** D4 no es parte del hito 1. No cambia D3 ni la validez, pero compite por podman y por Colab. La sección 6 propone el orden.
+
+## 1. El diseño de D4
+
+**El problema del diseño simple.** Si el código bajo prueba es el padre P del arreglo F, y el bootstrap también es P, Root no ve ningún cambio.
+- Pruebas da `no_aplica`, porque ningún mutante cae en el cambio.
+- Eficiencia compara P contra P, y da 1.
+- El juez de diseño no tiene diff que mirar.
+
+Root revisa un cambio contra su estado inicial. Entonces, D4 necesita un cambio que trajo el bug.
+
+**El diseño: el commit que trajo el bug, como si fuera la salida de un builder.**
+1. **F** es un arreglo con un test nuevo que falla en F^ y pasa en F.
+2. **B** es el commit que trajo el bug. Sale con SZZ: `git blame` sobre las líneas que F cambia o borra en F^. Es el método estándar de la literatura.
+3. **Bootstrap = B^.** El "builder" hizo B.
+4. **Lado con bug:** el repo en B.
+5. **Lado de control:** B con el arreglo de F, sin sus tests, puesto con el 3-way. Ahí Root debería decir `listo`.
+6. **La etiqueta:** los tests que agregó F, puestos con `poner.sh` sobre cada lado. En B deben fallar, y en el control deben pasar. Si no, el par sale.
+
+**Filtros de un par:**
+- F tiene "fix", "bug", "regression" o "perf" en el mensaje, y agrega al menos un test;
+- el diff de B, sin tests, tiene 300 líneas o menos;
+- el arreglo de F entra limpio sobre B;
+- el test de F falla en B y pasa en el control, en podman.
+
+**Qué mide:**
+- **El recall:** de los pares, en cuántos B Root dice `no_listo` o `bloqueado`.
+- **Las falsas alarmas:** de los controles, en cuántos Root no dice `listo`.
+- **Por dimensión:** qué dimensión frenó en cada B, y cuál frenó por error en cada control.
+- **Root corre a ciegas** (sección 2). La etiqueta nunca entra en su decisión.
+
+**Cuántos pares:**
+- **Un piloto de 10 pares,** para probar la cadena.
+- **Después, 30 pares,** es decir, 60 evaluaciones. Con 0 falsas alarmas en 30 controles, la tasa queda bajo 10 %, con 95 % de confianza (regla de tres). Con 30 B, el recall sale con un margen cercano a ±0,17.
+- SZZ acierta más o menos en la mitad de los casos. Por eso hacen falta cerca de 100 arreglos candidatos para llegar a 30 pares.
+
+**Los guiones que se reusan:**
+
+| Guion | Para qué |
+|---|---|
+| `criterios.py`, `elegir.py` | Elegir los commits F por mensaje, test agregado y tamaño |
+| `sorteo_r4.py` | Sortear los repos con semilla |
+| `armar_tarea.py`, `armar_dataset.py` | Armar la carpeta de cada tarea: `bootstrap/`, `tarea.toml` |
+| `tres_vias.py` | Poner los tests de F con el 3-way. Cambia una cosa: la base sale de F^, no del bootstrap |
+| `verificar_dataset.py` | Probar que el test de F falla en B y pasa en el control |
+| `reevaluar.py`, de M3 | Evaluar un repo armado con un bootstrap más un diff, en un HOME aparte |
+| `reproducir_oculto.py` | La corrida de la etiqueta, sin juez |
+
+**Un guion nuevo:** `szz.py`, que encuentra B.
+
+## 2. Cómo entra a Root sin cambiar Z7
+
+**Cada par es una tarea normal de Root:** `bootstrap/` es B^, y el repo evaluado es B o el control. `reevaluar.py` ya hace eso.
+
+**Root corre a ciegas.** En D3, el oculto entra en Funciona. En D4, eso le regalaría la respuesta.
+- **La evaluación de Root:** el `[oculto] cmd` corre la misma suite que el contrato. Root decide con el contrato, las sondas y el juez, como en producción.
+- **La etiqueta:** otra corrida aparte, con los tests de F, sin juez. Solo se leen pasa y total.
+
+**Qué recibe Root como spec:**
+- **El mensaje de B y el cuerpo de su PR.** Ese texto se escribió antes de que alguien supiera del bug, así que no menciona el defecto.
+- **Lo que sale del texto:** toda línea que nombre el número del issue o de la PR de F. También sale un cuerpo de PR editado después de la fecha de F.
+- **Nunca** el issue de F, el mensaje de F ni sus tests.
+- **Los requisitos de `tarea.toml`** salen de los tests que agregó B, que son visibles. Si B no agregó tests, Completitud queda `no_aplica`.
+
+**Un riesgo:** el juez puede reconocer un bug famoso de un repo conocido. Por eso conviene evitar los bugs con mucho eco.
+
+## 3. Los arreglos de eficiencia
+
+**Cómo mide Root hoy** (`src/oracle/eficiencia.rs`): compara el repo contra el bootstrap en cuatro medidas:
+- el tiempo de los tests;
+- el pico de memoria por proceso de test;
+- el tiempo de compilación;
+- el tamaño de los binarios.
+
+Usa medianas o mínimos, con un piso de ruido de 2 %. Más de 1,5 veces da `no_listo`, por P105 a.
+
+**Un commit de "perf" con benchmark no sirve como etiqueta de Eficiencia:**
+- Root mide la suite de tests del repo, no los benchmarks. Una mejora en una función rara vez mueve la suite.
+- Un arreglo de perf suele ganar entre 10 % y 50 %. Eso queda bajo el umbral de 1,5 veces.
+- Root no corre `cargo bench`.
+
+**Lo que sí sirve:** un arreglo de perf que agrega un test que se cuelga o vence en el padre, por ejemplo un caso cuadrático. Entra como un bug más, con etiqueta por test.
+
+**D4 v1 no mide Eficiencia aparte.** Medirla pediría correr la suite de tests en B^ y en B durante el minado, y quedarse solo con caídas de 1,5 veces o más. Son pocas y caras.
+
+## 4. Los candidatos
+
+**Las fuentes publicadas:**
+- **Multi-SWE-bench** (ByteDance, NeurIPS 2025): cerca de 239 tareas de Rust, cada una con su issue, su arreglo y sus tests.
+- **Rust-SWE-bench** (arXiv 2602.22764): 500 tareas de 34 repos, cada una validada con un test que falla antes y pasa después.
+- **Panic4R** (PanicFI): 102 bugs de pánico de crates populares.
+
+**Sirven para encontrar F más rápido,** con el test ya validado. SZZ sigue haciendo falta para B. Un riesgo: esas tareas son públicas y conocidas.
+
+**La lista, por P79 a.** Todos son de Rust, con licencia MIT o Apache-2.0 y 1000 estrellas o más. Ninguno está en D3, en S2 ni en el final sellado.
+
+| Repo | Licencia | Tipo |
+|---|---|---|
+| BurntSushi/ripgrep | Unlicense o MIT | CLI, búsqueda |
+| sharkdp/fd | MIT o Apache-2.0 | CLI, archivos |
+| clap-rs/clap | MIT o Apache-2.0 | Parser de argumentos |
+| serde-rs/json | MIT o Apache-2.0 | Parser JSON |
+| toml-rs/toml | MIT o Apache-2.0 | Parser TOML |
+| rust-lang/regex | MIT o Apache-2.0 | Expresiones regulares |
+| tokio-rs/tracing | MIT | Registro de eventos |
+| chronotope/chrono | MIT o Apache-2.0 | Fechas |
+| rust-itertools/itertools | MIT o Apache-2.0 | Iteradores |
+| indexmap-rs/indexmap | MIT o Apache-2.0 | Estructura de datos |
+| crossbeam-rs/crossbeam | MIT o Apache-2.0 | Concurrencia |
+| rayon-rs/rayon | MIT o Apache-2.0 | Paralelismo |
+| hyperium/hyper | MIT | HTTP |
+| servo/rust-smallvec | MIT o Apache-2.0 | Estructura de datos |
+| dtolnay/semver | MIT o Apache-2.0 | Versiones |
+| uuid-rs/uuid | MIT o Apache-2.0 | Identificadores |
+
+**El sorteo:** `sorteo_r4.py`, con la semilla 20261202, elige 8 de estos 16. Solo esos 8 se clonan. Antes del sorteo, el orquestador revisa la licencia y las estrellas con `gh`, sin clonar.
+
+**El orquestador revisa también, sin abrir el sello,** que ningún repo de la lista esté en el final sellado. Si el sello no permite revisarlo, el orquestador frena y pregunta.
+
+## 5. Costo y tiempo
+
+| Parte | Dónde | API | Colab | Tiempo |
+|---|---|---|---|---|
+| El minado: clones, SZZ y filtros | Laptop, red, sin podman | 0 USD | — | Cerca de 1 día |
+| La verificación de los pares: falla en B, pasa en el control | Laptop, podman | 0 USD | — | 1 o 2 días para 30 pares |
+| El piloto: 20 evaluaciones a ciegas y 20 de etiqueta | Colab o laptop | Cerca de 1,5 USD de juez | Cerca de 1 unidad | Cerca de 1 día |
+| Los 30 pares: 60 a ciegas y 60 de etiqueta | Colab | Cerca de 4,5 USD de juez | Cerca de 3 unidades | 2 o 3 días |
+
+- **El juez cuesta cerca de 0,07 USD por evaluación,** como en D3. La corrida de la etiqueta no usa juez.
+- **No hace falta cupo:** no hay builder.
+- **Hace falta permiso nuevo para la red y para el dinero:**
+  - P79 a cubre el minado, con la lista a la vista;
+  - P143 a cubre solo 2 USD para `reevaluar.py`;
+  - D4 pide un tope propio de API y de unidades de Colab.
+
+## 6. El orden con lo que corre ahora
+
+1. **Primero, M3 y la reevaluación** (P142 a y P143 a). Ya corren.
+2. **El cierre de las sesiones 4 y 5, y el análisis de D3.** Siguen como en la tabla.
+3. **El minado de D4,** en paralelo con el paso 2. Es red, sin podman ni API. Arranca cuando el usuario apruebe la lista.
+4. **La verificación de los pares de D4,** cuando podman quede libre de `verif-v2b`, de la autoprueba y de M3.
+5. **El piloto de D4,** después del análisis de D3. Si la cadena falla, el arreglo no frena el hito 1.
+6. **La validez y el cierre del hito 1,** como en el plan.
+7. **Los 30 pares de D4,** después de la validez. Así no compiten por Colab con la medición que cierra el hito.
+
+## 7. Pregunta al usuario
+
+**P144. ¿Arranco D4 con esta lista y este tope?** D4 mide si Root encuentra bugs reales que el commit B trajo, sin builder y sin ver los tests ocultos. La lista de 16 repos está en la sección 4. Un sorteo con semilla elige 8, y solo esos se clonan.
+
+- **a) Sí: la lista de 16, el sorteo de 8, el piloto de 10 pares y después 30 pares.** El tope es de 7 USD de API y de 5 unidades de Colab. El minado empieza ya, y los 30 pares van después de la validez. *(recomendada)*
+- **b) Sí, pero los 30 pares van antes de la validez.** Mismo tope. El hito 1 se demora 2 o 3 días.
+- **c) Solo el piloto de 10 pares,** con un tope de 2 USD y 1 unidad. Después, otra pregunta.
+- **d) No por ahora.** Primero, cerrar el hito 1.
+
+Recomiendo la (a). El minado no gasta nada y avanza en paralelo, y los 30 pares no frenan el cierre del hito 1.
+
+## 8. Cambios en la tabla
+
+| Paso | Cambio |
+|---|---|
+| Nuevo | P144. **Espera al usuario: es red y dinero.** |
+| Nuevo, con P144 a, b o c | El minado de D4 y `szz.py`, en la laptop, a 0 USD. |
+| Nuevo | La verificación de los pares, en podman, a 0 USD. |
+| Nuevo | El piloto de D4, cerca de 1,5 USD de API y 1 unidad. |
+| Nuevo, con P144 a o b | Los 30 pares de D4, cerca de 4,5 USD de API y 3 unidades. |
+
+Los pasos del hito 1 siguen igual.
+
+Fuentes: [Multi-SWE-bench](https://arxiv.org/abs/2504.02605), [Multi-SWE-bench en Hugging Face](https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-bench), [Rust-SWE-bench](https://arxiv.org/abs/2602.22764), [PanicFI y Panic4R](https://arxiv.org/html/2408.03262v2).
