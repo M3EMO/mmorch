@@ -798,6 +798,13 @@ pub struct ResumenImportarCorre {
     /// Gasto de API de la vuelta: suma de `cost_usd` de sus llamadas con `via == Api`, en
     /// completa y cortada. No suma reservas y no usa `usd_api` de la fila.
     pub gasto_usd: f64,
+    /// Cuántos registros del oráculo (`oculto/registros/*.stderr`) se guardaron en
+    /// `corridas-colab/<id>/registros/`. Cero si la vuelta no entró, no trae fila o no trae registros.
+    /// No dice nada del contenido.
+    pub registros_guardados: usize,
+    /// Si el diff del builder (`oculto/repo.diff`) se guardó en `corridas-colab/<id>/repo.diff`.
+    /// Falso si la vuelta no entró, no trae fila o no trae el diff. No dice nada del contenido.
+    pub diff_guardado: bool,
 }
 
 /// Archivo de registro en ROOT_HOME: qué vueltas entraron, por pasada y tarea.
@@ -1011,6 +1018,8 @@ fn importar_corre_desde(
             .map(|f| (f.veredicto.oculto.pasa, f.veredicto.oculto.total)),
         minutos: fila.as_ref().map(|f| f.resumen.minutos),
         gasto_usd,
+        registros_guardados: 0,
+        diff_guardado: false,
     };
 
     let sha = pedido.sha.to_ascii_lowercase();
@@ -1065,6 +1074,12 @@ fn importar_corre_desde(
     } else {
         agregar_eventos(home, &a_importar)?;
     }
+    // Lo privado de la vuelta, solo con fila. Va antes del registro: si falla, el reintento lo vuelve a copiar.
+    if fila.is_some() && id_de_carpeta_valido(&id) {
+        let (registros, diff) = guardar_oculto_de_la_vuelta(vuelta_dir, home, &id)?;
+        resumen.registros_guardados = registros;
+        resumen.diff_guardado = diff;
+    }
     registro
         .pasadas
         .entry(manifiesto.pasada.to_string())
@@ -1090,6 +1105,10 @@ const VUELTA_RUNS: &str = "runs.jsonl";
 const VUELTA_EVENTOS: &str = "eventos.jsonl";
 /// Carpeta de transcripts dentro de la vuelta y dentro de ROOT_HOME.
 const CARPETA_TRANSCRIPTS: &str = "transcripts";
+/// Carpeta de lo privado de la vuelta: registros del oráculo y diff del builder.
+const CARPETA_OCULTO: &str = "oculto";
+/// Carpeta dentro de ROOT_HOME con lo privado de cada corrida: `<id>/registros/` y `<id>/repo.diff`.
+const CARPETA_CORRIDAS_COLAB: &str = "corridas-colab";
 
 /// Lo que la importación lee de `vuelta.json`. Lo demás del archivo no hace falta.
 #[derive(Debug, Clone, Deserialize)]
@@ -1402,6 +1421,103 @@ fn copiar_carpeta(origen: &Path, destino: &Path) -> Result<(), ErrorOraculo> {
         }
     }
     Ok(())
+}
+
+/// Guarda lo privado de la vuelta en `home/corridas-colab/<id>/`: `oculto/registros/*.stderr` en
+/// `registros/` y `oculto/repo.diff`. Sin nada que guardar, no crea carpetas. Devuelve cuántos
+/// registros copió y si copió el diff. Sobrescribe lo que ya esté. Nunca lee ni imprime el contenido.
+fn guardar_oculto_de_la_vuelta(
+    vuelta_dir: &Path,
+    home: &Path,
+    id: &str,
+) -> Result<(usize, bool), ErrorOraculo> {
+    let oculto = vuelta_dir.join(CARPETA_OCULTO);
+    if !es_carpeta(&oculto) {
+        return Ok((0, false));
+    }
+    let mut registros: Vec<(PathBuf, String)> = Vec::new();
+    let carpeta_registros = oculto.join("registros");
+    if es_carpeta(&carpeta_registros) {
+        let entradas = fs::read_dir(&carpeta_registros).map_err(|e| {
+            ErrorOraculo::Infra(format!("leer {}: {e}", carpeta_registros.display()))
+        })?;
+        for entrada in entradas {
+            let entrada = entrada.map_err(|e| {
+                ErrorOraculo::Infra(format!("leer {}: {e}", carpeta_registros.display()))
+            })?;
+            let nombre = entrada.file_name().to_string_lossy().into_owned();
+            let es_archivo = entrada.file_type().map(|t| t.is_file()).unwrap_or(false);
+            if es_archivo && nombre.ends_with(".stderr") {
+                registros.push((entrada.path(), nombre));
+            }
+        }
+    }
+    registros.sort_by(|a, b| a.1.cmp(&b.1));
+    let diff = oculto.join("repo.diff");
+    let hay_diff = fs::symlink_metadata(&diff)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false);
+    if registros.is_empty() && !hay_diff {
+        return Ok((0, false));
+    }
+
+    let padre = home.join(CARPETA_CORRIDAS_COLAB);
+    let destino = padre.join(id);
+    crear_carpeta_privada(&padre)?;
+    crear_carpeta_privada(&destino)?;
+    if !registros.is_empty() {
+        let carpeta = destino.join("registros");
+        crear_carpeta_privada(&carpeta)?;
+        for (origen, nombre) in &registros {
+            copiar_privado(origen, &carpeta.join(nombre))?;
+        }
+    }
+    if hay_diff {
+        copiar_privado(&diff, &destino.join("repo.diff"))?;
+    }
+    Ok((registros.len(), hay_diff))
+}
+
+/// Dice si `ruta` es una carpeta real. Un enlace no cuenta.
+fn es_carpeta(ruta: &Path) -> bool {
+    fs::symlink_metadata(ruta)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
+}
+
+/// Crea una carpeta con modo 0700 si falta, y deja el modo 0700 aunque ya existiera.
+fn crear_carpeta_privada(ruta: &Path) -> Result<(), ErrorOraculo> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let error = |e: io::Error| ErrorOraculo::Infra(format!("crear {}: {e}", ruta.display()));
+    if !es_carpeta(ruta) {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(ruta)
+            .map_err(error)?;
+    }
+    fs::set_permissions(ruta, fs::Permissions::from_mode(0o700)).map_err(error)
+}
+
+/// Copia `origen` a `destino` con modo 0600. Sobrescribe si ya existe. Los errores solo dan rutas.
+fn copiar_privado(origen: &Path, destino: &Path) -> Result<(), ErrorOraculo> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let error = |e: io::Error| {
+        ErrorOraculo::Infra(format!(
+            "copiar {} a {}: {e}",
+            origen.display(),
+            destino.display()
+        ))
+    };
+    let mut entrada = fs::File::open(origen).map_err(error)?;
+    let mut salida = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(destino)
+        .map_err(error)?;
+    io::copy(&mut entrada, &mut salida).map_err(error)?;
+    fs::set_permissions(destino, fs::Permissions::from_mode(0o600)).map_err(error)
 }
 
 /// Lee `colab-corre.json`. Sin archivo, el registro está vacío. Un archivo ilegible es error de infraestructura.
@@ -2185,6 +2301,8 @@ mod tests {
 
     /// Arma una vuelta falsa en `dir` con `tar`: `vuelta.json`, `runs.jsonl`, `eventos.jsonl`,
     /// `salida.txt`, los transcripts y los enlaces simbólicos pedidos (nombre, destino).
+    /// `oculto` son archivos bajo `oculto/` (ruta relativa, texto).
+    #[allow(clippy::too_many_arguments)]
     fn armar_vuelta(
         dir: &Path,
         nombre: &str,
@@ -2193,6 +2311,7 @@ mod tests {
         eventos: &str,
         transcripts: &[(&str, &str)],
         enlaces: &[(&str, &str)],
+        oculto: &[(&str, &str)],
     ) -> PathBuf {
         let raiz = dir.join(format!("stage-{nombre}"));
         fs::create_dir_all(&raiz).expect("dir");
@@ -2207,6 +2326,11 @@ mod tests {
         }
         for (nombre_enlace, destino) in enlaces {
             symlink(destino, raiz.join(nombre_enlace)).expect("enlace");
+        }
+        for (relativa, texto) in oculto {
+            let ruta = raiz.join("oculto").join(relativa);
+            fs::create_dir_all(ruta.parent().expect("padre")).expect("dir");
+            fs::write(ruta, texto).expect("escribe");
         }
         let salida = dir.join(nombre);
         let estado = Command::new("tar")
@@ -2275,6 +2399,7 @@ mod tests {
                 &lineas(filas),
                 &lineas(eventos),
                 transcripts,
+                &[],
                 &[],
             )
         }
@@ -2381,6 +2506,136 @@ mod tests {
             eventos[0].extra.get("origen"),
             Some(&serde_json::json!("colab"))
         );
+    }
+
+    /// Vuelta de `tarea-a` con `oculto/` dado. Trae la fila f1 si `con_fila`; `cortada` es el motivo del corte.
+    fn vuelta_con_oculto(
+        i: &Importa,
+        nombre: &str,
+        cortada: Option<&str>,
+        con_fila: bool,
+        oculto: &[(&str, &str)],
+    ) -> PathBuf {
+        let meta = serde_json::json!({
+            "tarea": "tarea-a",
+            "codigo": 0,
+            "cortada": cortada,
+            "inicio": 1.0,
+            "fin": 2.0,
+        })
+        .to_string();
+        let runs = if con_fila {
+            lineas(&[fila("f1", "tarea-a", crate::tipos::Estado::Verde)])
+        } else {
+            String::new()
+        };
+        armar_vuelta(i.vueltas.path(), nombre, &meta, &runs, "", &[], &[], oculto)
+    }
+
+    /// Modo de permisos de `ruta`, sin los bits de tipo.
+    fn modo(ruta: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(ruta).expect("metadatos").permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn importar_corre_guarda_registros_y_diff_en_corridas_colab() {
+        let i = Importa::nuevo();
+        let vuelta = vuelta_con_oculto(
+            &i,
+            "o.tar.gz",
+            None,
+            true,
+            &[
+                ("registros/oculto-1.stderr", "uno\n"),
+                ("registros/oculto-2.stderr", "dos\n"),
+                ("repo.diff", "diff\n"),
+            ],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.registros_guardados, 2, "{r:?}");
+        assert!(r.diff_guardado, "{r:?}");
+        let carpeta = i.home().join("corridas-colab").join("f1");
+        assert!(carpeta.join("registros/oculto-1.stderr").is_file());
+        assert!(carpeta.join("registros/oculto-2.stderr").is_file());
+        assert!(carpeta.join("repo.diff").is_file());
+        assert_eq!(modo(&i.home().join("corridas-colab")), 0o700);
+        assert_eq!(modo(&carpeta), 0o700);
+        assert_eq!(modo(&carpeta.join("registros")), 0o700);
+        assert_eq!(modo(&carpeta.join("registros/oculto-1.stderr")), 0o600);
+        assert_eq!(modo(&carpeta.join("repo.diff")), 0o600);
+    }
+
+    #[test]
+    fn importar_corre_no_imprime_el_texto_de_un_registro() {
+        let i = Importa::nuevo();
+        let vuelta = vuelta_con_oculto(
+            &i,
+            "s.tar.gz",
+            None,
+            true,
+            &[("registros/oculto-1.stderr", "TEXTO-SECRETO-DEL-REGISTRO\n")],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(!format!("{r:?}").contains("TEXTO-SECRETO-DEL-REGISTRO"));
+        let json = serde_json::to_string(&r).expect("serializa");
+        assert!(!json.contains("TEXTO-SECRETO-DEL-REGISTRO"));
+    }
+
+    #[test]
+    fn importar_corre_vuelta_sin_oculto_se_importa_como_hoy() {
+        let i = Importa::nuevo();
+        let vuelta = vuelta_con_oculto(&i, "n.tar.gz", None, true, &[]);
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert!(!i.home().join("corridas-colab").exists());
+        assert_eq!(r.registros_guardados, 0, "{r:?}");
+        assert!(!r.diff_guardado, "{r:?}");
+    }
+
+    #[test]
+    fn importar_corre_cortada_con_fila_guarda_registros_y_diff() {
+        let i = Importa::nuevo();
+        let vuelta = vuelta_con_oculto(
+            &i,
+            "cf.tar.gz",
+            Some("plazo"),
+            true,
+            &[
+                ("registros/oculto-1.stderr", "uno\n"),
+                ("repo.diff", "diff\n"),
+            ],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert_eq!(r.registros_guardados, 1, "{r:?}");
+        assert!(r.diff_guardado, "{r:?}");
+        let carpeta = i.home().join("corridas-colab").join("f1");
+        assert!(carpeta.join("registros/oculto-1.stderr").is_file());
+        assert!(carpeta.join("repo.diff").is_file());
+    }
+
+    #[test]
+    fn importar_corre_cortada_sin_fila_no_guarda_nada() {
+        let i = Importa::nuevo();
+        let vuelta = vuelta_con_oculto(
+            &i,
+            "sf.tar.gz",
+            Some("plazo"),
+            false,
+            &[
+                ("registros/oculto-1.stderr", "uno\n"),
+                ("repo.diff", "diff\n"),
+            ],
+        );
+        let r = i.importa(&i.pedido_de(&vuelta)).expect("importa");
+        assert!(r.entro, "{r:?}");
+        assert_eq!(r.clase, ClaseCorrida::Cortada);
+        assert!(!i.home().join("corridas-colab").exists());
+        assert_eq!(r.registros_guardados, 0, "{r:?}");
+        assert!(!r.diff_guardado, "{r:?}");
     }
 
     #[test]
@@ -2799,6 +3054,7 @@ mod tests {
             "",
             &[],
             &[("liga", "/etc/hosts")],
+            &[],
         );
         match i.importa(&i.pedido_de(&vuelta)) {
             Err(ErrorOraculo::Uso(mensaje)) => assert!(mensaje.contains("liga"), "{mensaje}"),
@@ -3322,6 +3578,7 @@ mod tests {
 #[cfg(test)]
 mod runtime {
     use crate::prueba_ejecutable::escribir_ejecutable;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -3516,6 +3773,255 @@ COMPORTAMIENTO
             assert!(estado.success(), "tar no abre la vuelta de {tarea}");
             destino
         }
+
+        /// HOME de usuario del r00t hijo, dentro del temporal. Nunca toca /srv.
+        fn usuario(&self) -> PathBuf {
+            self.raiz.path().join("usuario")
+        }
+
+        /// Corre con ROOT_CORRE_HOME_USUARIO apuntando al temporal.
+        fn correr_aislado(&self, plazo: &str) -> Output {
+            let usuario = self.usuario();
+            fs::create_dir_all(&usuario).expect("crea HOME de usuario");
+            let ruta = usuario.to_str().expect("ruta en UTF-8");
+            self.correr_con(plazo, &[("ROOT_CORRE_HOME_USUARIO", ruta)])
+        }
+
+        /// Repo falso en el HOME de usuario, con id `corrida-x`. Tiene un commit inicial, un
+        /// cambio sin commit en a.txt y un target/ con un archivo. Devuelve su carpeta.
+        fn repo_falso(&self) -> PathBuf {
+            let repo = self.usuario().join(".cache/root/corridas/corrida-x/repo");
+            fs::create_dir_all(&repo).expect("crea el repo falso");
+            git(&repo, &["init", "-q"]);
+            fs::write(repo.join("a.txt"), "base\n").expect("escribe a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-q", "-m", "inicial"]);
+            fs::write(repo.join("a.txt"), "base\ncambio\n").expect("cambia a.txt");
+            fs::create_dir_all(repo.join("target")).expect("crea target");
+            fs::write(repo.join("target/salida.bin"), "binario-falso").expect("escribe target");
+            repo
+        }
+    }
+
+    /// Corre git con identidad falsa. Falla el test si git no sale bien.
+    fn git(dir: &Path, args: &[&str]) {
+        let estado = Command::new("git")
+            .args(["-c", "user.email=a@b", "-c", "user.name=t"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(dir)
+            .args(args)
+            .status()
+            .expect("lanza git");
+        assert!(estado.success(), "git falló en {}", dir.display());
+    }
+
+    fn git_disponible() -> bool {
+        Command::new("git")
+            .arg("--version")
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    /// Salida de `git status --porcelain`.
+    fn porcelain(dir: &Path) -> String {
+        let salida = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["status", "--porcelain"])
+            .output()
+            .expect("lanza git");
+        assert!(salida.status.success(), "git status falló");
+        String::from_utf8_lossy(&salida.stdout).into_owned()
+    }
+
+    /// Todos los archivos de .git con su contenido. Sirve para ver si el repo cambió.
+    fn snapshot_git(git_dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn recorre(dir: &Path, base: &Path, mapa: &mut BTreeMap<String, Vec<u8>>) {
+            for entrada in fs::read_dir(dir).expect("lee .git") {
+                let ruta = entrada.expect("entrada").path();
+                if ruta.is_dir() {
+                    recorre(&ruta, base, mapa);
+                } else {
+                    let rel = ruta.strip_prefix(base).expect("ruta relativa");
+                    let datos = fs::read(&ruta).expect("lee archivo de .git");
+                    mapa.insert(rel.display().to_string(), datos);
+                }
+            }
+        }
+        let mut mapa = BTreeMap::new();
+        recorre(git_dir, git_dir, &mut mapa);
+        mapa
+    }
+
+    /// Fila de runs.jsonl con el id de la corrida. El r00t falso la agrega tras anotar la tarea.
+    const FILA_CON_ID: &str =
+        r#"printf '{"tarea":"%s","id":"corrida-x"}\n' "$tarea" >> "$ROOT_HOME/runs.jsonl""#;
+
+    /// Deja un .stderr nuevo en registros/ de la tarea. El texto es falso.
+    const REGISTRO_NUEVO: &str = r#"mkdir -p "$ROOT_HOME/oraculos/$tarea/registros"
+printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""#;
+
+    /// Lee el valor "registros" de vuelta.json en una vuelta extraída.
+    fn registros_en_meta(extraida: &Path) -> serde_json::Value {
+        let texto = fs::read_to_string(extraida.join("vuelta.json")).expect("vuelta.json");
+        let meta: serde_json::Value = serde_json::from_str(&texto).expect("vuelta.json es JSON");
+        meta["registros"].clone()
+    }
+
+    #[test]
+    fn corre_runtime_vuelta_trae_registros_nuevos_en_oculto() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_vuelta_trae_registros_nuevos_en_oculto"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.r00t_falso(&format!("{REGISTRO_NUEVO}\n{FILA_CON_ID}"));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let contenido = fs::read_to_string(extraida.join("oculto/registros/oculto-1.stderr"))
+            .unwrap_or_default();
+        assert!(
+            contenido == "error falso\n",
+            "el .stderr nuevo no llegó a oculto/registros/"
+        );
+        assert_eq!(registros_en_meta(&extraida), 1);
+    }
+
+    #[test]
+    fn corre_runtime_vuelta_no_trae_registros_viejos() {
+        if !python_disponible() {
+            eprintln!("sin python3: se saltea corre_runtime_vuelta_no_trae_registros_viejos");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        // El .stderr viejo ya existe antes de correr. No debe entrar en la vuelta.
+        let registros = c.home.join("oraculos/t1/registros");
+        fs::create_dir_all(&registros).expect("crea registros");
+        fs::write(registros.join("viejo.stderr"), "error viejo\n").expect("escribe el viejo");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        assert!(
+            !extraida.join("oculto/registros/viejo.stderr").exists(),
+            "un .stderr viejo no debe entrar en la vuelta"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_vuelta_trae_el_diff_del_repo_sin_target() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_vuelta_trae_el_diff_del_repo_sin_target"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.repo_falso();
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let diff = fs::read_to_string(extraida.join("oculto/repo.diff")).unwrap_or_default();
+        assert!(
+            diff.contains("+cambio"),
+            "el diff no trae el cambio versionado"
+        );
+        assert!(!diff.contains("target/"), "el diff trae target/");
+        assert!(
+            !diff.contains("binario-falso"),
+            "el diff trae el contenido de target/"
+        );
+        assert_eq!(registros_en_meta(&extraida), 0);
+    }
+
+    #[test]
+    fn corre_runtime_diff_incluye_archivos_nuevos_sin_commit() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_incluye_archivos_nuevos_sin_commit"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff")).unwrap_or_default();
+        assert!(
+            diff.contains("nuevo.txt"),
+            "el diff no trae el archivo nuevo"
+        );
+        assert!(
+            diff.contains("+archivo nuevo"),
+            "el diff no trae el contenido nuevo"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_armar_el_diff_no_cambia_el_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!("sin python3 o git: se saltea corre_runtime_armar_el_diff_no_cambia_el_repo");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        // Estado antes: git status primero, así su posible refresco del índice ya pasó.
+        let estado_antes = porcelain(&repo);
+        let git_antes = snapshot_git(&repo.join(".git"));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let estado_despues = porcelain(&repo);
+        let git_despues = snapshot_git(&repo.join(".git"));
+        assert!(
+            estado_antes == estado_despues,
+            "git status del repo cambió tras la corrida"
+        );
+        assert!(
+            git_antes == git_despues,
+            "la corrida cambió archivos de .git"
+        );
+        // Sin esto, la prueba pasaría si no se armara nada. Debe haber diff.
+        assert!(
+            c.extraer("t1").join("oculto/repo.diff").is_file(),
+            "falta oculto/repo.diff"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_sin_repo_la_vuelta_sale_sin_diff() {
+        if !python_disponible() {
+            eprintln!("sin python3: se saltea corre_runtime_sin_repo_la_vuelta_sale_sin_diff");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        // La fila trae id, pero no hay carpeta de repo.
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        assert_eq!(c.estado()["fin"], true, "la corrida debe terminar bien");
+        assert!(c.vuelta("t1").is_file(), "falta la vuelta");
+        assert!(
+            c.paquete.join("hechos/t1.json").is_file(),
+            "la tarea debe quedar hecha"
+        );
+        assert!(
+            !c.extraer("t1").join("oculto/repo.diff").exists(),
+            "sin repo no debe haber oculto/repo.diff"
+        );
     }
 
     #[test]
