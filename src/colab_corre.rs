@@ -1278,9 +1278,9 @@ fn etiqueta_estado(estado: Estado) -> &'static str {
     }
 }
 
-/// Dice si un id de fila sirve como nombre de carpeta: no vacío y sin separadores ni `..`.
+/// Dice si un id de fila sirve como nombre de carpeta: no vacío, sin separadores, sin NUL y sin `..`.
 fn id_de_carpeta_valido(id: &str) -> bool {
-    !id.is_empty() && !id.contains(['/', '\\']) && id != "." && id != ".."
+    !id.is_empty() && !id.contains(['/', '\\', '\0']) && id != "." && id != ".."
 }
 
 /// Clave de un evento para no duplicarlo: corrida, `extra.reserva` (o ausente), `ts` y tipo.
@@ -1498,7 +1498,21 @@ fn crear_carpeta_privada(ruta: &Path) -> Result<(), ErrorOraculo> {
     fs::set_permissions(ruta, fs::Permissions::from_mode(0o700)).map_err(error)
 }
 
-/// Copia `origen` a `destino` con modo 0600. Sobrescribe si ya existe. Los errores solo dan rutas.
+/// `O_NOFOLLOW` (std no lo expone y `libc` no es dependencia directa del proyecto).
+#[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+compile_error!("falta el valor de O_NOFOLLOW para este sistema");
+
+/// Copia `origen` a `destino` con modo 0600. Sobrescribe si ya existe. Si `destino` es un enlace
+/// simbólico, da error y no escribe donde apunta (`O_NOFOLLOW`). Los errores solo dan rutas.
 fn copiar_privado(origen: &Path, destino: &Path) -> Result<(), ErrorOraculo> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let error = |e: io::Error| {
@@ -1514,10 +1528,14 @@ fn copiar_privado(origen: &Path, destino: &Path) -> Result<(), ErrorOraculo> {
         .create(true)
         .truncate(true)
         .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
         .open(destino)
         .map_err(error)?;
     io::copy(&mut entrada, &mut salida).map_err(error)?;
-    fs::set_permissions(destino, fs::Permissions::from_mode(0o600)).map_err(error)
+    // Por el descriptor (fchmod), no por la ruta: tampoco sigue un enlace que aparezca después del open.
+    salida
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(error)
 }
 
 /// Lee `colab-corre.json`. Sin archivo, el registro está vacío. Un archivo ilegible es error de infraestructura.
@@ -3063,6 +3081,44 @@ mod tests {
         assert!(instantanea(i.home()).is_empty());
     }
 
+    #[test]
+    fn id_de_carpeta_valido_rechaza_nul() {
+        assert!(!id_de_carpeta_valido("a\0b"));
+        assert!(!id_de_carpeta_valido("\0"));
+        assert!(id_de_carpeta_valido("f1"));
+    }
+
+    #[test]
+    fn importar_corre_id_con_nul_da_uso_y_no_escribe_nada() {
+        let i = Importa::nuevo();
+        let vuelta = i.vuelta(
+            "nul.tar.gz",
+            "tarea-a",
+            None,
+            &[fila("a\0b", "tarea-a", crate::tipos::Estado::Verde)],
+            &[gasto("c1", 10.0, 0.5)],
+            &[],
+        );
+        match i.importa(&i.pedido_de(&vuelta)) {
+            Err(ErrorOraculo::Uso(mensaje)) => assert!(mensaje.contains("carpeta"), "{mensaje}"),
+            otro => panic!("se esperaba Uso, llegó {otro:?}"),
+        }
+        assert!(instantanea(i.home()).is_empty());
+    }
+
+    #[test]
+    fn copiar_privado_no_escribe_a_traves_de_un_enlace_simbolico() {
+        let dir = tempfile::tempdir().expect("dir");
+        let origen = dir.path().join("origen");
+        fs::write(&origen, "nuevo\n").expect("origen");
+        let objetivo = dir.path().join("objetivo");
+        fs::write(&objetivo, "original\n").expect("objetivo");
+        let destino = dir.path().join("destino");
+        symlink(&objetivo, &destino).expect("enlace");
+        assert!(copiar_privado(&origen, &destino).is_err());
+        assert_eq!(fs::read_to_string(&objetivo).expect("lee"), "original\n");
+    }
+
     /// Importa la vuelta completa de `tarea-a` (fila f1, un gasto, un transcript) y devuelve su ruta.
     fn importa_completa_f1(i: &Importa) -> PathBuf {
         let vuelta = vuelta_completa(i, "v1.tar.gz", &[gasto("c1", 10.0, 0.5)]);
@@ -3861,11 +3917,29 @@ COMPORTAMIENTO
     const REGISTRO_NUEVO: &str = r#"mkdir -p "$ROOT_HOME/oraculos/$tarea/registros"
 printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""#;
 
+    /// vuelta.json de una vuelta extraída.
+    fn meta_de(extraida: &Path) -> serde_json::Value {
+        let texto = fs::read_to_string(extraida.join("vuelta.json")).expect("vuelta.json");
+        serde_json::from_str(&texto).expect("vuelta.json es JSON")
+    }
+
     /// Lee el valor "registros" de vuelta.json en una vuelta extraída.
     fn registros_en_meta(extraida: &Path) -> serde_json::Value {
-        let texto = fs::read_to_string(extraida.join("vuelta.json")).expect("vuelta.json");
-        let meta: serde_json::Value = serde_json::from_str(&texto).expect("vuelta.json es JSON");
-        meta["registros"].clone()
+        meta_de(extraida)["registros"].clone()
+    }
+
+    /// Bytes pseudoaleatorios (xorshift). zlib casi no los comprime, así el diff binario pesa lo mismo.
+    fn datos_poco_compresibles(n: usize) -> Vec<u8> {
+        let mut estado: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut salida = Vec::with_capacity(n + 8);
+        while salida.len() < n {
+            estado ^= estado << 13;
+            estado ^= estado >> 7;
+            estado ^= estado << 17;
+            salida.extend_from_slice(&estado.to_le_bytes());
+        }
+        salida.truncate(n);
+        salida
     }
 
     #[test]
@@ -3910,6 +3984,138 @@ printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""
         assert!(
             !extraida.join("oculto/registros/viejo.stderr").exists(),
             "un .stderr viejo no debe entrar en la vuelta"
+        );
+    }
+
+    /// Topes de la vuelta. Iguales a los del guion.
+    const TOPE_REGISTRO: usize = 1024 * 1024;
+    const TOPE_DIFF: u64 = 50 * 1024 * 1024;
+
+    #[test]
+    fn corre_runtime_registro_de_2_mib_entra_truncado_con_su_tamano() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_registro_de_2_mib_entra_truncado_con_su_tamano"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.r00t_falso(&format!(
+            r#"mkdir -p "$ROOT_HOME/oraculos/$tarea/registros"
+head -c 2097152 /dev/zero | tr '\0' x > "$ROOT_HOME/oraculos/$tarea/registros/grande.stderr"
+{FILA_CON_ID}"#
+        ));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let datos = fs::read(extraida.join("oculto/registros/grande.stderr"))
+            .expect("el registro grande debe entrar");
+        let marca = "\n[truncado: el registro tenía 2097152 bytes]\n";
+        assert_eq!(
+            datos.len(),
+            TOPE_REGISTRO + marca.len(),
+            "el registro no quedó en 1 MiB más la línea de truncado"
+        );
+        assert!(
+            datos.ends_with(marca.as_bytes()),
+            "falta la línea de truncado con los bytes originales"
+        );
+        assert_eq!(registros_en_meta(&extraida), 1);
+    }
+
+    #[test]
+    fn corre_runtime_registro_reescrito_con_el_mismo_nombre_entra() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_registro_reescrito_con_el_mismo_nombre_entra"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let registros = c.home.join("oraculos/t1/registros");
+        fs::create_dir_all(&registros).expect("crea registros");
+        fs::write(registros.join("oculto-1.stderr"), "viejo\n").expect("escribe el viejo");
+        c.r00t_falso(&format!(
+            r#"printf 'nuevo distinto\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr"
+{FILA_CON_ID}"#
+        ));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let contenido = fs::read_to_string(extraida.join("oculto/registros/oculto-1.stderr"))
+            .unwrap_or_default();
+        assert_eq!(
+            contenido, "nuevo distinto\n",
+            "el .stderr reescrito con el mismo nombre no entró"
+        );
+        assert_eq!(registros_en_meta(&extraida), 1);
+    }
+
+    #[test]
+    fn corre_runtime_registro_con_mismo_tamano_y_otro_mtime_entra() {
+        if !python_disponible() {
+            eprintln!(
+                "sin python3: se saltea corre_runtime_registro_con_mismo_tamano_y_otro_mtime_entra"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let registros = c.home.join("oraculos/t1/registros");
+        fs::create_dir_all(&registros).expect("crea registros");
+        fs::write(registros.join("oculto-1.stderr"), "abc\n").expect("escribe el viejo");
+        // Mismo tamaño que el viejo. Solo cambia el mtime, que se fija en el pasado.
+        c.r00t_falso(&format!(
+            r#"printf 'xyz\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr"
+touch -d '2000-01-01 00:00:00' "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr"
+{FILA_CON_ID}"#
+        ));
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        let contenido = fs::read_to_string(extraida.join("oculto/registros/oculto-1.stderr"))
+            .unwrap_or_default();
+        assert_eq!(
+            contenido, "xyz\n",
+            "el .stderr con mismo tamaño y otro mtime no entró"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_diff_de_mas_de_50_mib_no_entra_y_la_meta_lo_anota() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_de_mas_de_50_mib_no_entra_y_la_meta_lo_anota"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        // 45 MiB de datos que no se comprimen: el diff binario pasa los 50 MiB.
+        fs::write(
+            repo.join("grande.bin"),
+            datos_poco_compresibles(45 * 1024 * 1024),
+        )
+        .expect("escribe grande.bin");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let extraida = c.extraer("t1");
+        assert!(
+            !extraida.join("oculto/repo.diff").exists(),
+            "un diff de más de 50 MiB no debe entrar en la vuelta"
+        );
+        let meta = meta_de(&extraida);
+        assert_eq!(meta["repo_diff"], "omitido por tamaño");
+        let bytes = meta["repo_diff_bytes"]
+            .as_u64()
+            .expect("repo_diff_bytes es un número");
+        assert!(
+            bytes > TOPE_DIFF,
+            "repo_diff_bytes no pasa el tope: {bytes}"
         );
     }
 
@@ -3997,6 +4203,196 @@ printf 'error falso\n' > "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.stderr""
         assert!(
             c.extraer("t1").join("oculto/repo.diff").is_file(),
             "falta oculto/repo.diff"
+        );
+    }
+
+    /// Ruta del testigo de un script de prueba. Si el script corre, el testigo existe.
+    fn testigo_de(c: &Corrida, nombre: &str) -> PathBuf {
+        c.raiz.path().join(format!("testigo-{nombre}"))
+    }
+
+    /// Script de shell que crea el testigo de `nombre` y después corre `cuerpo`.
+    fn script_con_testigo(c: &Corrida, nombre: &str, cuerpo: &str) -> PathBuf {
+        let ruta = c.raiz.path().join(format!("{nombre}.sh"));
+        let texto = format!(
+            "#!/bin/sh\n: > '{}'\n{cuerpo}\n",
+            testigo_de(c, nombre).display()
+        );
+        escribir_ejecutable(&ruta, &texto);
+        ruta
+    }
+
+    #[test]
+    fn corre_runtime_diff_no_ejecuta_fsmonitor_del_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_fsmonitor_del_repo"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let script = script_con_testigo(&c, "fsmonitor", "exit 0");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&repo, &["config", "core.fsmonitor", ruta]);
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "fsmonitor").exists(),
+            "la corrida ejecutó core.fsmonitor del repo del builder"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+    }
+
+    #[test]
+    fn corre_runtime_diff_no_ejecuta_filter_clean_del_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_filter_clean_del_repo"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let script = script_con_testigo(&c, "clean", "cat");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&repo, &["config", "filter.x.clean", ruta]);
+        fs::write(repo.join(".gitattributes"), "* filter=x\n").expect("escribe .gitattributes");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "clean").exists(),
+            "la corrida ejecutó filter.x.clean del repo del builder"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+    }
+
+    #[test]
+    fn corre_runtime_diff_no_ejecuta_diff_external_del_repo() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_diff_external_del_repo"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let script = script_con_testigo(&c, "external", "exit 0");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&repo, &["config", "diff.external", ruta]);
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "external").exists(),
+            "la corrida ejecutó diff.external del repo del builder"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+    }
+
+    #[test]
+    fn corre_runtime_filtro_no_definido_no_ejecuta_nada_y_el_diff_sale_igual() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_filtro_no_definido_no_ejecuta_nada_y_el_diff_sale_igual"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join(".gitattributes"), "* filter=nodefinido\n")
+            .expect("escribe .gitattributes");
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff")).unwrap_or_default();
+        assert!(diff.contains("+cambio"), "el diff no trae el cambio");
+        assert!(
+            diff.contains("+archivo nuevo"),
+            "el diff no trae el archivo nuevo"
+        );
+        assert!(!diff.contains("target/"), "el diff trae target/");
+    }
+
+    #[test]
+    fn corre_runtime_diff_de_repo_normal_trae_los_archivos_esperados() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_de_repo_normal_trae_los_archivos_esperados"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        fs::write(repo.join("nuevo.txt"), "archivo nuevo\n").expect("escribe nuevo.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff"))
+            .expect("falta oculto/repo.diff");
+        let archivos: Vec<&str> = diff
+            .lines()
+            .filter(|l| l.starts_with("diff --git "))
+            .collect();
+        assert_eq!(
+            archivos,
+            [
+                "diff --git a/a.txt b/a.txt",
+                "diff --git a/nuevo.txt b/nuevo.txt"
+            ]
+        );
+        assert!(diff.contains("+cambio\n"), "falta el cambio de a.txt");
+        assert!(diff.contains("+archivo nuevo\n"), "falta nuevo.txt");
+        assert!(!diff.contains("binario-falso"), "el diff trae target/");
+    }
+
+    #[test]
+    fn corre_runtime_head_simbolico_no_arma_diff() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!("sin python3 o git: se saltea corre_runtime_head_simbolico_no_arma_diff");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let head = repo.join(".git/HEAD");
+        let real = repo.join(".git/HEAD.real");
+        fs::rename(&head, &real).expect("mueve HEAD");
+        std::os::unix::fs::symlink(&real, &head).expect("crea HEAD simbólico");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        assert!(
+            !c.extraer("t1").join("oculto/repo.diff").exists(),
+            "con HEAD simbólico no debe armarse diff"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_git_que_es_archivo_no_arma_diff() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!("sin python3 o git: se saltea corre_runtime_git_que_es_archivo_no_arma_diff");
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let real = c.raiz.path().join("gitdir-real");
+        fs::rename(repo.join(".git"), &real).expect("mueve .git");
+        let texto_git = format!("gitdir: {}\n", real.display());
+        fs::write(repo.join(".git"), texto_git).expect("escribe .git como archivo");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        assert!(
+            !c.extraer("t1").join("oculto/repo.diff").exists(),
+            "con .git como archivo no debe armarse diff"
         );
     }
 
