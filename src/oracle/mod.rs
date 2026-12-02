@@ -2308,11 +2308,12 @@ fn es_no_aplica(motivo: &str) -> bool {
         eficiencia::MOTIVO_SIN_LINEA_BASE,
         mutacion::MOTIVO_SIN_CODIGO_REPO,
         mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
+        mutacion::MOTIVO_SIN_VIABLES,
     ]
     .contains(&motivo)
 }
 
-/// Suma a `v.avisos` un aviso por cada puntaje que no aplica por un motivo de ausencia de código o de línea base.
+/// Suma a `v.avisos` un aviso por cada puntaje que no aplica por un motivo de ausencia de código, de línea base o de mutantes viables.
 /// El texto es `<Dimensión> no aplica: <motivo>`, sin punto final. No repite un aviso que ya está en `v.avisos`.
 /// Los demás motivos de no aplica no suman aviso.
 fn sumar_avisos_de_no_aplica(v: &mut Veredicto) {
@@ -2325,6 +2326,7 @@ fn sumar_avisos_de_no_aplica(v: &mut Veredicto) {
                 eficiencia::MOTIVO_SIN_LINEA_BASE,
                 mutacion::MOTIVO_SIN_CODIGO_REPO,
                 mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
+                mutacion::MOTIVO_SIN_VIABLES,
             ]
             .contains(&motivo);
             if !de_ausencia {
@@ -2653,6 +2655,16 @@ const MOTIVO_NO_COMPILA: &str = "la suite no compila";
 /// esperado cuenta como fallado, igual que con `MOTIVO_NO_COMPILA`.
 const MOTIVO_SUITE_SIN_JUNIT: &str = "la suite falló y no dejó junit";
 
+/// Línea fija de stderr del comando del oculto cuando sus tests no entran en el repo del builder.
+const LINEA_OCULTO_NO_ENTRA: &str = "root: los tests ocultos no entran en el repo del builder";
+
+/// Código de salida del comando del oculto cuando sus tests no entran en el repo del builder.
+const CODIGO_OCULTO_NO_ENTRA: i32 = 3;
+
+/// Motivo y aviso de una suite oculta que no entra en el repo del builder: 0 de 0, sin fallados.
+const MOTIVO_OCULTO_NO_ENTRA: &str =
+    "oculto sin etiqueta: los tests ocultos no entran en el repo del builder";
+
 /// Motivo de una suite que el plazo de una calibración cortó sin junit. Su caso se reemplaza (Tarea 107).
 pub(crate) const MOTIVO_SUITE_PLAZO: &str = "la suite pasó su plazo";
 
@@ -2852,6 +2864,13 @@ fn sin_veredicto_o_no_compila(
     excluidos: &BTreeSet<String>,
     motivo: String,
 ) -> Suite {
+    // La oculta que no entra en el repo del builder: 0 de 0, sin fallados. No es una suite fallida.
+    if suite == "oculto" && motivo == MOTIVO_OCULTO_NO_ENTRA {
+        return Suite::Clasificada(Clasificacion {
+            avisos: vec![MOTIVO_OCULTO_NO_ENTRA.into()],
+            ..Clasificacion::default()
+        });
+    }
     if !es_suite_fallida(&motivo) {
         return Suite::SinVeredicto(motivo);
     }
@@ -3145,6 +3164,17 @@ fn correr_una(
                 && junit::leer_de_salida(&c.salida.join(&xml_corrida)).is_none()
             {
                 return Ok(Err(MOTIVO_SUITE_SIN_JUNIT.into()));
+            }
+            // La oculta sale con 3 y sin junit cuando sus tests no entran en el repo del builder. Sin registrar stderr.
+            if dir == DIR_OCULTO
+                && resultado.codigo == CODIGO_OCULTO_NO_ENTRA
+                && junit::leer_de_salida(&c.salida.join(&xml_corrida)).is_none()
+                && resultado
+                    .stderr
+                    .lines()
+                    .any(|l| l.trim() == LINEA_OCULTO_NO_ENTRA)
+            {
+                return Ok(Err(MOTIVO_OCULTO_NO_ENTRA.into()));
             }
             juzgar_junit(c, &xml_corrida, &resultado, pytest, esperados)
         }),
@@ -3671,6 +3701,11 @@ mod tests {
         assert!(!es_no_aplica("otro motivo cualquiera"));
     }
 
+    #[test]
+    fn es_no_aplica_da_verdadero_cuando_ningun_mutante_compila() {
+        assert!(es_no_aplica(mutacion::MOTIVO_SIN_VIABLES));
+    }
+
     /// Tarea sin disco para `puntaje_de`, que solo lee su lenguaje, sus requisitos y su eficiencia.
     fn tarea_sin_disco() -> Tarea {
         Tarea {
@@ -3736,6 +3771,60 @@ mod tests {
         let puntaje = puntaje_pruebas_sin_valor(motivo);
         assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
         assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    #[test]
+    fn pruebas_sonda_sin_viables_da_no_aplica() {
+        let motivo = mutacion::MOTIVO_SIN_VIABLES;
+        let puntaje = puntaje_pruebas_sin_valor(motivo);
+        assert_eq!(puntaje.no_aplica.as_deref(), Some(motivo));
+        assert_eq!(puntaje.sin_veredicto, None);
+    }
+
+    /// Ejecutor de mutación sin contenedor: responde el listado y la corrida dados.
+    struct MutacionFalsa {
+        listado: String,
+        corrida: String,
+    }
+
+    impl EjecutorHerramienta for MutacionFalsa {
+        fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+            let mut s = SalidaHerramienta::default();
+            if cmd.starts_with("command -v") {
+                return Ok(s);
+            }
+            if cmd.contains("--list") {
+                s.archivos
+                    .insert("listado.json".into(), self.listado.clone());
+            } else {
+                s.archivos
+                    .insert(mutacion::ARCHIVO_OUTCOMES.into(), self.corrida.clone());
+            }
+            Ok(s)
+        }
+    }
+
+    #[test]
+    fn pruebas_sin_viables_de_punta_a_punta_da_no_aplica() {
+        // Dos mutantes que no compilan: la sonda real da el motivo y el puntaje queda no aplica.
+        let listado = json!([{"name": "a"}, {"name": "b"}]).to_string();
+        let corrida = json!({"total_mutants": 2, "outcomes": [
+            {"scenario": "Baseline", "summary": "Success"},
+            {"scenario": {"Mutant": {"name": "a", "file": "src/a.rs",
+                "span": {"start": {"line": 1}}}}, "summary": "Unviable"},
+            {"scenario": {"Mutant": {"name": "b", "file": "src/a.rs",
+                "span": {"start": {"line": 2}}}}, "summary": "Unviable"}
+        ]})
+        .to_string();
+        let ej = MutacionFalsa { listado, corrida };
+        let sonda = mutacion::sonda_mutacion(&ej, &tarea_sin_disco());
+        let motivo = sonda.sonda.motivo.clone().unwrap_or_default();
+        assert_eq!(motivo, mutacion::MOTIVO_SIN_VIABLES);
+        let puntaje = puntaje_pruebas_sin_valor(&motivo);
+        assert_eq!(
+            puntaje.no_aplica.as_deref(),
+            Some(mutacion::MOTIVO_SIN_VIABLES)
+        );
     }
 
     #[test]
@@ -3811,6 +3900,22 @@ mod tests {
         assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
         let aviso = format!("Pruebas no aplica: {motivo}");
         assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
+    }
+
+    #[test]
+    fn no_aplica_pruebas_sin_viables_suma_aviso_y_deja_listo() {
+        let base = tempfile::tempdir().expect("base");
+        let motivo = mutacion::MOTIVO_SIN_VIABLES;
+        let mut v = veredicto_con_no_aplica(Dimension::Pruebas, motivo);
+        sumar_avisos_de_no_aplica(&mut v);
+        let i = informe_de_no_aplica(&v, base.path());
+        assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+        assert!(
+            v.avisos
+                .contains(&"Pruebas no aplica: ningún mutante del cambio compila".to_string()),
+            "{:?}",
+            v.avisos
+        );
     }
 
     #[test]
@@ -5584,6 +5689,184 @@ mod tests {
         );
         assert_eq!(v.ocultos_fallidos, vec!["test_b::t3", "test_b::t4"]);
         assert_eq!(ocultas.get(), 1);
+    }
+
+    /// Stderr del oculto con la línea fija entre otras líneas.
+    const STDERR_OCULTO_NO_ENTRA: &str =
+        "ruido previo\nroot: los tests ocultos no entran en el repo del builder\nruido posterior\n";
+
+    /// Ejecutor que deja el contrato verde y la oculta sin junit, con `codigo` y `stderr`.
+    fn ejecutor_oculto_sin_junit(
+        codigo: i32,
+        stderr: &'static str,
+    ) -> impl Fn(&contenedor::Ejecucion) -> Result<contenedor::Resultado, ErrorOraculo> {
+        move |e: &contenedor::Ejecucion| {
+            if e.oraculo_destino.as_deref() == Some(DIR_CONTRATO) {
+                fs::write(e.salida.join(XML_CONTRATO), JUNIT_CONTRATO).expect("junit");
+                return Ok(resultado_falso(0, ""));
+            }
+            Ok(resultado_falso(codigo, stderr))
+        }
+    }
+
+    #[test]
+    fn oculto_no_entra_con_codigo_3_sin_junit_da_cero_de_cero_con_aviso() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_nextest_de_prueba(
+            base.path(),
+            vec![requisito_de_prueba(&["test_a::t1", "test_a::t2"], &[])],
+        );
+        let correr = ejecutor_oculto_sin_junit(CODIGO_OCULTO_NO_ENTRA, STDERR_OCULTO_NO_ENTRA);
+        let s = correr_suite_en(
+            base.path(),
+            &tarea,
+            &tarea.oculto,
+            DIR_OCULTO,
+            XML_OCULTO,
+            "oculto",
+            &BTreeSet::new(),
+            &correr,
+        )
+        .expect("sin infra: la línea va al veredicto");
+        let Suite::Clasificada(c) = s else {
+            panic!("debía dar Clasificada: {s:?}");
+        };
+        assert!(c.estables.is_empty(), "{c:?}");
+        assert_eq!(c.conteo, Conteo { pasa: 0, total: 0 });
+        assert_eq!(c.avisos, vec![MOTIVO_OCULTO_NO_ENTRA.to_string()]);
+        // Sin veredicto de suite no hay historial que escribir.
+        assert!(!base.path().join("home/historial.jsonl").exists());
+    }
+
+    #[test]
+    fn oraculo_oculto_no_entra_da_veredicto_con_estado_y_aviso() {
+        let base = tempfile::tempdir().expect("base");
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let tarea = tarea_rust_nextest(base.path());
+        let correr = ejecutor_oculto_sin_junit(CODIGO_OCULTO_NO_ENTRA, STDERR_OCULTO_NO_ENTRA);
+        let v = evaluar_nextest(
+            base.path(),
+            &tarea,
+            &repo,
+            deps_de(&correr, &herramientas(&[])),
+        );
+        assert!(
+            v.avisos.contains(&MOTIVO_OCULTO_NO_ENTRA.to_string()),
+            "{:?}",
+            v.avisos
+        );
+        assert_ne!(v.estado, Estado::SinVeredicto, "{:?}", v.avisos);
+        let funciona = puntaje_de_prueba(&v, Dimension::Funciona);
+        assert!(funciona.sin_veredicto.is_none(), "{funciona:?}");
+        assert!(v.ocultos_fallidos.is_empty(), "{:?}", v.ocultos_fallidos);
+    }
+
+    #[test]
+    fn oculto_con_codigo_3_sin_junit_sin_la_linea_sigue_siendo_infra() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea =
+            tarea_nextest_de_prueba(base.path(), vec![requisito_de_prueba(&["test_a::t1"], &[])]);
+        let correr = ejecutor_oculto_sin_junit(CODIGO_OCULTO_NO_ENTRA, "otro error\n");
+        let s = correr_suite_en(
+            base.path(),
+            &tarea,
+            &tarea.oculto,
+            DIR_OCULTO,
+            XML_OCULTO,
+            "oculto",
+            &BTreeSet::new(),
+            &correr,
+        );
+        assert!(
+            matches!(&s, Err(ErrorOraculo::Infra(m)) if m.contains("no produjo /salida/")),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn oculto_con_codigo_1_y_la_linea_sigue_siendo_infra() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea =
+            tarea_nextest_de_prueba(base.path(), vec![requisito_de_prueba(&["test_a::t1"], &[])]);
+        let correr = ejecutor_oculto_sin_junit(1, STDERR_OCULTO_NO_ENTRA);
+        let s = correr_suite_en(
+            base.path(),
+            &tarea,
+            &tarea.oculto,
+            DIR_OCULTO,
+            XML_OCULTO,
+            "oculto",
+            &BTreeSet::new(),
+            &correr,
+        );
+        assert!(
+            matches!(&s, Err(ErrorOraculo::Infra(m)) if m.contains("no produjo /salida/")),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn contrato_con_codigo_3_y_la_linea_sigue_siendo_infra() {
+        // Guarda: la línea solo vale para la suite oculta.
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_nextest_de_prueba(
+            base.path(),
+            vec![requisito_de_prueba(&["contrato:test_a::t1"], &[])],
+        );
+        let correr = |_: &contenedor::Ejecucion| {
+            Ok(resultado_falso(
+                CODIGO_OCULTO_NO_ENTRA,
+                STDERR_OCULTO_NO_ENTRA,
+            ))
+        };
+        let s = correr_suite_en(
+            base.path(),
+            &tarea,
+            &tarea.contrato,
+            DIR_CONTRATO,
+            XML_CONTRATO,
+            "contrato",
+            &BTreeSet::new(),
+            &correr,
+        );
+        assert!(
+            matches!(&s, Err(ErrorOraculo::Infra(m)) if m.contains("no produjo /salida/")),
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn oculto_con_codigo_3_y_junit_valido_se_juzga_el_junit() {
+        // Guarda: con junit presente, la línea no cambia nada. Se juzga el junit.
+        const JUNIT_CON_FALLA: &str = r#"<testsuite><testcase classname="tests.test_a" name="t1"><failure message="x"/></testcase></testsuite>"#;
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_nextest_de_prueba(base.path(), Vec::new());
+        let correr = |e: &contenedor::Ejecucion| {
+            fs::write(e.salida.join(XML_OCULTO), JUNIT_CON_FALLA).expect("junit");
+            Ok(resultado_falso(
+                CODIGO_OCULTO_NO_ENTRA,
+                STDERR_OCULTO_NO_ENTRA,
+            ))
+        };
+        let s = correr_suite_en(
+            base.path(),
+            &tarea,
+            &tarea.oculto,
+            DIR_OCULTO,
+            XML_OCULTO,
+            "oculto",
+            &BTreeSet::new(),
+            &correr,
+        )
+        .expect("sin infra");
+        let Suite::Clasificada(c) = s else {
+            panic!("debía juzgar el junit: {s:?}");
+        };
+        assert!(
+            c.estables.values().any(|r| *r == ResultadoTest::Falla),
+            "{c:?}"
+        );
+        assert!(!c.avisos.contains(&MOTIVO_OCULTO_NO_ENTRA.to_string()));
     }
 
     #[test]

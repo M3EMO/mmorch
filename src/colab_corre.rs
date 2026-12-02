@@ -4148,6 +4148,62 @@ touch -d '2000-01-01 00:00:00' "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.st
     }
 
     #[test]
+    fn corre_runtime_diff_con_target_en_gitignore_trae_el_cambio_y_no_target() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_con_target_en_gitignore_trae_el_cambio_y_no_target"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        // .gitignore sin commit: el repo lo tiene como archivo nuevo, y target/ queda ignorado.
+        fs::write(repo.join(".gitignore"), "target\n").expect("escribe .gitignore");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff"))
+            .expect("falta oculto/repo.diff: con target en .gitignore no se armó el diff");
+        assert!(
+            diff.contains("+cambio"),
+            "el diff no trae el cambio versionado"
+        );
+        assert!(!diff.contains("target/"), "el diff trae target/");
+        assert!(
+            !diff.contains("binario-falso"),
+            "el diff trae el contenido de target/"
+        );
+    }
+
+    #[test]
+    fn corre_runtime_diff_sin_gitignore_no_mete_target() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_sin_gitignore_no_mete_target"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        c.repo_falso();
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff"))
+            .expect("falta oculto/repo.diff");
+        assert!(
+            diff.contains("+cambio"),
+            "el diff no trae el cambio versionado"
+        );
+        assert!(!diff.contains("target/"), "el diff trae target/");
+        assert!(
+            !diff.contains("binario-falso"),
+            "el diff trae el contenido de target/"
+        );
+    }
+
+    #[test]
     fn corre_runtime_diff_incluye_archivos_nuevos_sin_commit() {
         if !python_disponible() || !git_disponible() {
             eprintln!(
