@@ -19980,3 +19980,60 @@ Recomiendo la (a). Mide a Root como en producción, y dice cuánto de D3 quedó 
 | 11 | El análisis da c sobre la pasada 1, con y sin las cinco filas viejas, y la pasada 9 aparte. |
 
 Los demás pasos siguen igual. **No hay preguntas nuevas para el usuario.**
+
+## Vuelta del 2026-12-02 (128): el contrato perdido en el veredicto sin veredicto, y la Tarea 188
+
+**Estado.** La vuelta 127 está en 397e1be9. Los paquetes 4 y 5 esperan al usuario. `verif-v2b` corre, y la autoprueba en la imagen espera detrás. `mineria/reproducir_oculto.py` prepara el paso 9.
+
+## 1. El defecto existe, solo en la rama del oculto
+
+**El defecto:** en `evaluar_con` (`src/oracle/mod.rs`, líneas 876 a 883), la rama `Suite::SinVeredicto` de la suite oculta devuelve `sin_veredicto(...)`. Esa función arma el veredicto con `..Veredicto::default()` (líneas 2512 a 2531). Así se pierden `contrato`, `contrato_fallidos` e `inestables_contrato`, que el camino normal llena en las líneas 1114, 1125 y 1134.
+
+**Las otras dos salidas tempranas no pierden nada:**
+- **El corte de la descarga** (líneas 758 a 766) pasa antes de toda suite.
+- **El contrato sin veredicto** (líneas 829 a 836) no tiene conteo que guardar.
+
+**Quién lee ese 0 de 0:**
+
+| Lector | Efecto |
+|---|---|
+| `oraculo evaluar` sin `--json` (`src/lib.rs`, línea 160) | Imprime "contrato 0/0". |
+| `importar_corre` (`src/colab_corre.rs`, línea 1015) | El resumen de la importación dice contrato 0 de 0. El orquestador copia ese resumen en `registro.md`. |
+| `total_bajo` de la calibración (`src/oracle/calibra/estables.rs`, línea 131) | Da verdadero. Pero el oculto ya da 0 en ese caso, así que el resultado no cambia. |
+| `mineria/verificar_dataset.py` | Imprime contrato 0 de 0 si el oculto queda sin veredicto. |
+| `d3/analisis/criterio-c.py` | No lee el contrato. Sin efecto. |
+| `informe.rs` y la decisión | No leen el conteo del contrato. Sin efecto. |
+
+## 2. Ninguna medición cambió
+
+En `d3/home-d3/runs.jsonl`, solo tres filas pasaron por esa rama. Las tres son de d-watchexec-1df6e97ccc, y las tres están anuladas.
+- **El estado, los puntajes y la decisión** de esas filas no dependen del conteo del contrato. Todas las dimensiones quedan sin veredicto igual.
+- **`criterio-c.py` no lee el contrato,** y ya saca las filas con el oculto en 0 tests.
+- **El único daño fue de lectura:** en la vuelta 124 tomé el contrato en 0 de 0 como un síntoma de la tarea. Eso costó una verificación con podman, a 0 USD. La vuelta 126 lo corrigió.
+
+## 3. La Tarea 188
+
+Escribí `docs/builds/brief-local-188.md`. En la rama `SinVeredicto` del oculto, copia los tres campos del contrato al veredicto, como el camino normal. Toca solo `src/oracle/mod.rs`.
+
+**No hace falta un arreglo común:** las otras dos salidas tempranas no tienen datos del contrato. Un arreglo común tocaría `sin_veredicto` y sus otros llamadores sin necesidad.
+
+**El test en rojo:** el contrato con dos tests que pasan, y la suite oculta con un junit sin tests. Hoy el veredicto trae 0 de 0; después, 2 de 2. Las guardas cubren el estado, los puntajes, la rama del contrato, el corte de la descarga, la 186 y las huellas.
+
+## 4. Cuándo entra la Tarea 188
+
+**No cambia qué mide D3:** el estado, los puntajes, la decisión y el oculto quedan iguales. Solo cambia un conteo que se informa. No hace falta preguntar dirección.
+
+**Igual, no rompe la congelación de Z7.** Una fila de la misma pasada con otro binario complica el análisis, y este defecto no daña ninguna medición.
+
+**Entra con la próxima congelación que haga falta por otra causa.** Hoy, la única candidata es la tarea del nombre repetido del paso 10. Si no hay ninguna, entra después del informe de cierre del hito 1.
+
+**Hasta entonces, el orquestador lee el contrato de una fila sin veredicto por el oculto como "sin dato", no como 0.**
+
+## 5. Cambios en la tabla
+
+| Paso | Cambio |
+|---|---|
+| 10 | Si hace falta Z8 por el nombre repetido, la 188 va en la misma PR. Suma cerca de 0,5 USD de lista. |
+| 17, nuevo | Si no hubo Z8: la 188 después del informe de cierre. Depende del paso 15. Cuesta cerca de 0,5 USD de lista. No espera al usuario. |
+
+Los demás pasos siguen igual. **No hay preguntas nuevas para el usuario.**
