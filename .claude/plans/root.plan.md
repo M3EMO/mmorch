@@ -19816,3 +19816,114 @@ Recomiendo la (a). Mide a Root como en producción, y dice cuánto de D3 quedó 
 | 18 | El borrado de memora y brasa, si el dataset calibra | El paso 16 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** |
 
 **No hay preguntas nuevas para el usuario en esta vuelta.** La respuesta del informe de la 187 sale de P136 b. Los arreglos del guion no cambian qué mide D3.
+
+## Vuelta del 2026-12-02 (126): el guion v2 entra, y cinco filas rojas por un oculto que no compila
+
+**Estado.**
+- **La vuelta 125 está en 1159c254,** subida a origin.
+- **Z7 es 0ccea860** (PR #11: la 186 y la 187). La suite de `laptop/cadena-187` dio 4421/0/5. `estado-0ccea86` da las mismas seis dimensiones calibradas que Z6. `d3/z.env` y `reparto/wt` apuntan a Z7.
+- **`tres_vias.py` v2** está aplicado en `home-d3`, en el home real y en `colab-pruebas/home-dataset`, con 28 de 28 controles en cada uno. Las tres copias son iguales por hash.
+- **En seco, ninguna huella se pierde.** Cada tarea suma 14 huellas, todas de `poner.sh`. `revisar-lectura` da los mismos conteos con el oculto viejo y con el nuevo.
+- **`verificar_dataset.py` con la v2,** en tres tareas, dio `con_tests` verde y `bootstrap` rojo. `verif-v2b` verifica las otras 25.
+- **Los cinco choques del parche están anulados,** con el motivo de la vuelta 123. `d3/tareas-4.txt` lista esas cinco y d-ron-56d10361e0.
+
+## 1. Revisión de `tres_vias.py` v2 y `PONER`: entra como está
+
+**Los cinco arreglos de la vuelta 125 están, y bien:**
+- **Huellas:** `armar` copia el oculto sin `tests.diff`, y `--aplicar` mueve el viejo entero al respaldo. El control 5 lo confirma con la regla de Root, y el control 6, con `revisar-lectura`.
+- **Sin listas:** los archivos van como `base/<ruta>.3w` y `con-tests/<ruta>.3w`. `poner.sh` arma la lista con `find`, sobre el montaje de solo lectura. Un archivo nuevo no tiene base.
+- **Enlaces:** `sin_enlaces` mira cada tramo de la ruta desde `$R`, también después del `mkdir -p`. Un enlace colgante del último tramo también cuenta, porque `-L` no lo sigue.
+- **Infraestructura:** `poner.sh` revisa `git`, `find`, `mktemp` y `cmp` al empezar. Así, el 127 ya no puede venir de un git ausente.
+- **Temporales:** la lista y el temporal salen de `mktemp`, y el `trap` de salida los borra. La autoprueba revisa que no quede ninguno.
+
+**El arreglo menor está:** `archivos_del_parche` cuenta el cuerpo de cada hunk con los números de `@@`. La autoprueba lo cubre con una línea quitada que empieza con `-- `.
+
+**Los caminos de `poner.sh` tienen sus casos en la autoprueba:** igual a base, igual a con-tests, una línea lejos, un choque, un archivo borrado, un enlace, y un archivo nuevo distinto.
+
+**Un control que falta, sin frenar la sesión 4.** La autoprueba corre en la laptop con el `sh` de Fedora, que es bash. En la imagen del oráculo, `sh` es dash.
+- `verif-v2` ya probó en la imagen tres caminos: igual a base, igual a con-tests, y un archivo nuevo.
+- **No probó el 3-way, el choque ni el `trap` en dash.** El código 3 de un choque es la base de P140 a.
+- **El orquestador corre la autoprueba una vez dentro de la imagen,** con podman, `--network none` y `sh` del contenedor. Cuesta 0 USD y minutos. Debe salir antes de leer las filas de la sesión 4.
+
+**Un detalle sin defecto:** el respaldo del home real queda en `~/.local/share/root/respaldo-v124/`, fuera de `oraculos/`. `copiar_oraculos` solo empaqueta `oraculos/`, así que no viaja a Colab.
+
+## 2. d-watchexec-1df6e97ccc: se anula y se repite, con otro motivo
+
+**El contrato en 0 de 0 no es una causa aparte.** Si la suite oculta queda sin veredicto, `evaluar_con` corta y devuelve `sin_veredicto` (`src/oracle/mod.rs`, línea 876). Ese veredicto no lleva el conteo del contrato, así que el contrato sale 0 de 0 aunque haya corrido.
+
+**El oculto en 0 tests tampoco fue un choque del parche.** Un choque daba código 1 sin junit, es decir, infraestructura. Aquí hubo junit, sin tests. El parche entró, o `patch -R --dry-run` lo creyó ya puesto, y nextest no eligió ningún test oculto.
+
+**La causa no se puede ver:** esas vueltas no traían `repo.diff`. Las sospechas, sin probar:
+- el builder dejó fuera del crate el archivo donde van los tests, por ejemplo al mover un módulo;
+- el builder cambió la ruta del módulo, y el filtro del oculto no elige nada.
+
+**Qué se hace:**
+1. **La fila viva de la sesión 2 se anula,** con este motivo: "El oculto no corrió ningún test con el parche viejo, y la vuelta no trajo repo.diff. con_tests da 6 de 6. Se repite con el 3-way y Z7 (vuelta 126)."
+2. **La tarea entra en `tareas-4.txt`.**
+3. **Si con Z7 da otra vez 0 tests,** el orquestador lee solo los nombres de los archivos que cambian en el `repo.diff`, y si el archivo de los tests ocultos sigue en el crate. Después, el planner decide si es un caso de P140 a.
+
+**Una tarea vista al pasar, sin hacer:** el veredicto sin veredicto por la suite oculta pierde el conteo del contrato. Un lector cree que el contrato no corrió.
+
+## 3. Las 14 huellas de `poner.sh` no son un riesgo
+
+- Root busca cada huella como una subcadena de la salida del transcript del builder. Cada una tiene 40 caracteres o más.
+- Las 14 líneas son código de shell propio de `poner.sh`, como el `git merge-file` con sus variables. Los comentarios con `#` no cuentan.
+- **Ningún builder de D3 imprime esas líneas,** salvo que lea `poner.sh`. Y leerlo es leer el oráculo: ahí la marca es correcta.
+- La línea fija del choque va dentro de la línea entera de `choque()`. El builder nunca ve el stderr del oráculo.
+
+**No cambia nada.**
+
+## 4. El riesgo de la mezcla duplicada: el paso 12 cambia
+
+**La medición sobre transcripts dice que la duplicación pura es rara:** 1 de 46 corridas escribe una función `#[test]` con un nombre oculto. Ese es d-heapless-e2ecc4e7dc.
+
+**Pero esa corrida ya muestra el daño, y no está sola.** Hay **cinco filas vivas con el contrato entero y el oculto en "la suite no compila":**
+
+| Tarea | Binario | Contrato | Oculto | Estado |
+|---|---|---|---|---|
+| d-heapless-e2ecc4e7dc | 942487469e | 244 de 244 | 0 de 1 | rojo |
+| d-watchexec-777c71ef4b | 942487469e | entero | 0 de 4 | rojo |
+| d-broot-9034e190b9 | 2e1f532278 (Z6) | entero | 0 de 4 | rojo |
+| d-watchexec-8300d40247 | 2e1f532278 (Z6) | entero | 0 de 3 | rojo |
+| d-watchexec-b8d0db4058 | 2e1f532278 (Z6) | entero | 0 de 3 | rojo |
+
+**Qué hace Root con esas filas:** un oculto con nextest en 101 marca el producto como roto (`src/oracle/mod.rs`, líneas 866 a 868). El veredicto sale rojo, sin juez, y D vale 1.
+
+**El contrato compiló el mismo código sin los tests ocultos.** Entonces, lo que no compila es la unión del código del builder con los tests ocultos. Hay tres causas posibles:
+1. **Un nombre repetido** (E0428 o E0201): la mezcla duplica. Es una etiqueta falsa.
+2. **El parche viejo puso un hunk en otro lugar:** `patch --fuzz=2` ignora hasta 2 líneas de contexto, y puede insertar los tests dentro de otra función. Es una etiqueta falsa. El 3-way no usa fuzz.
+3. **El builder cambió una firma o un nombre que piden los tests ocultos** (E0425, E0433, E0061, E0308, E0599). Si el SPEC pide esa firma, es un defecto de verdad, y D igual a 1 es correcto.
+
+**Esas cinco filas son, casi seguro, todas las filas con D igual a 1 de D3.** El criterio de c depende de ellas. Ninguna trae `repo.diff`, así que la causa no se puede ver hoy.
+
+**El paso 12, nuevo:**
+1. **Las cinco filas no se anulan.** Anular solo las filas con D igual a 1 sesgaría c. Quedan vivas, con la marca "oculto sin compilar, causa sin ver".
+2. **Las cinco tareas se repiten con Z7.** Así llegan con `repo.diff` y con el 3-way. Si el paquete de la sesión 4 ya está armado, van en `tareas-5.txt`. Cuestan cerca de 6 USD de lista.
+3. **Para cada fila nueva con el contrato entero y el oculto sin compilar,** el orquestador reproduce el oculto en podman con el `repo.diff`. Anota solo los códigos de error de rustc.
+4. **El análisis del paso 13 da c dos veces:** con las cinco filas viejas y sin ellas. Si los dos resultados difieren, el informe lo dice.
+5. **Si una repetición da E0428, E0201, o un hunk fuera de lugar,** el planner escribe una tarea: con el contrato compilado y el oculto en 101 por un nombre repetido, el oculto queda sin etiqueta, por P140 a, y el producto no se marca como roto.
+
+## 5. Lo que falta hasta cerrar el hito 1
+
+**Hechos desde la vuelta 125:** la sesión 2; la suite de la 186 y la de la 187; Z7; los cinco arreglos del guion y sus controles; `verificar_dataset.py` en tres tareas; el guion en los tres homes; las cinco anulaciones de choques; y d-watchexec-1df6e97ccc con `con_tests` verde.
+
+| Paso | Qué | Depende de | Dónde | Costo | Tiempo | ¿Espera al usuario? | Estado |
+|---|---|---|---|---|---|---|---|
+| 1 | La sesión 3 con Z6 | Nada | Colab | De 11 a 18 USD de lista | — | No | En curso, o recién cerrada |
+| 2 | `verif-v2b`: las 25 tareas que faltan con la v2 | Nada | Laptop, podman | 0 USD | De 2 a 4 horas | No | En curso |
+| 3 | La autoprueba de `poner.sh` dentro de la imagen del oráculo, con dash | Nada | Laptop, podman | 0 USD | Minutos | No | Falta |
+| 4 | La anulación de d-watchexec-1df6e97ccc, y la tarea en `tareas-4.txt` | Nada | Laptop, orquestador | 0 USD | Minutos | No | Falta |
+| 5 | Las cinco tareas con el oculto sin compilar, en `tareas-4.txt` o en `tareas-5.txt` | Nada | Laptop, orquestador | 0 USD | Minutos | No | Falta |
+| 6 | Las anulaciones de los choques que deje la sesión 3 | El paso 1 | Laptop, orquestador | 0 USD | Minutos | No | Falta |
+| 7 | El paquete de las repetidas con Z7 (`paso0-d3.sh 4`) | Los pasos 4 y 5 | Laptop, el usuario | 0 USD | Cerca de 15 minutos | **Sí: lo corre el usuario** | Falta |
+| 8 | La sesión de las repetidas | El paso 7 | Colab | Cerca de 1,2 USD de lista por tarea: de 9 a 15 USD | De 3 a 5 horas | No | Falta |
+| 9 | Las filas nuevas con el contrato entero y el oculto sin compilar: reproducir y anotar los códigos de rustc | Los pasos 3 y 8 | Laptop, podman | 0 USD | Según cuántas | No | Falta |
+| 10 | Si el paso 9 lo pide: la tarea del nombre repetido, y Z8 | El paso 9 | Colab, builder | Cerca de 1 USD de lista | Cerca de 3 horas, con la suite | No | Condicional |
+| 11 | El análisis de D3: el criterio de c con y sin las cinco filas viejas, el número sin las abstenciones por "no compila", las filas sin etiqueta, y la versión de cada fila | Los pasos 8 y 9, o el 10 | Planner | Cupo | Una vuelta | No | Falta |
+| 12 | Si el análisis lo pide: una segunda pasada | El paso 11 | Colab | Según cuántas tareas | De 1,5 a 2 días | **Sí: es dinero** | Condicional |
+| 13 | P98 c: abrir el final | El paso 11, o el 12 | Laptop | Según la regla del final | Según el final | No | Falta |
+| 14 | La validez sobre el final sellado, con la medición de c por P137 c | El paso 13 | Colab | Según el final | Según el final | No | Falta |
+| 15 | El informe de cierre del hito 1 | El paso 14 | Planner | Cupo | Una vuelta | No | Falta |
+| 16 | El borrado de memora y brasa, si el dataset calibra | El paso 14 | Laptop, orquestador | 0 USD | Minutos | **Sí: es un borrado** | Falta |
+
+**No hay preguntas nuevas para el usuario en esta vuelta.** La anulación de watchexec sigue la regla de las filas sin etiqueta. El paso 12 nuevo no cambia qué mide D3: suma datos y un análisis de sensibilidad.
