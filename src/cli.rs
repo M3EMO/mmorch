@@ -183,9 +183,10 @@ pub enum CorreAccion {
     RevisarLectura {
         #[arg(long)]
         tarea: String,
-        /// Transcript de `claude -p --output-format stream-json`.
-        #[arg(long)]
-        transcript: PathBuf,
+        /// Transcript de `claude -p --output-format stream-json`. Se puede repetir: los transcripts van en
+        /// el orden de la corrida (fase 1 primero).
+        #[arg(long, required = true)]
+        transcript: Vec<PathBuf>,
     },
 }
 
@@ -1215,8 +1216,34 @@ mod tests {
                 ..
             } => {
                 assert_eq!(tarea, "t");
-                assert_eq!(transcript, PathBuf::from("p"));
+                assert_eq!(transcript, vec![PathBuf::from("p")]);
             }
+            otro => panic!("se esperaba corre revisar-lectura, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn corre_revisar_lectura_acepta_dos_transcripts_en_orden() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "corre",
+            "revisar-lectura",
+            "--tarea",
+            "t",
+            "--transcript",
+            "fase1",
+            "--transcript",
+            "fase2",
+        ])
+        .expect("dos --transcript parsean");
+        match cli.comando {
+            Comando::Corre {
+                accion: Some(CorreAccion::RevisarLectura { transcript, .. }),
+                ..
+            } => assert_eq!(
+                transcript,
+                vec![PathBuf::from("fase1"), PathBuf::from("fase2")]
+            ),
             otro => panic!("se esperaba corre revisar-lectura, llegó {otro:?}"),
         }
     }

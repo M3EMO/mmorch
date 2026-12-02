@@ -13,6 +13,7 @@ pub mod entrega;
 pub mod evidencia;
 pub mod historial;
 pub mod informe;
+mod inicial;
 pub mod juez;
 pub mod junit;
 pub mod mapa;
@@ -895,17 +896,46 @@ fn evaluar_con(
             avisos.push(format!("{AVISO_TARGET_FRIO} {motivo}"));
         }
     }
-    // La línea base de Seguridad sale del estado inicial (`bootstrap/`), con su ejecutor propio: sin memo ni reuso.
+    // El estado inicial (Tarea 183): `bootstrap/` sin `Cargo.lock` se copia y se le genera el lock, una sola vez.
+    // Lo usan la línea base de Seguridad y el lado inicial de Eficiencia. Si no se puede, va `bootstrap` tal cual.
     let bootstrap = tarea.dir.join("bootstrap");
+    let necesita_inicial = bootstrap.is_dir()
+        && (partes.mide(Dimension::Seguridad)
+            || (partes.mide(Dimension::Eficiencia) && tarea.lenguaje == "rust"));
+    // Con `Err`, Eficiencia de una tarea Rust no mide: no tiene línea base (Tarea 183, punto 3).
+    let mut inicial_fallida = false;
+    let (carpeta_inicial, estado_inicial) = if necesita_inicial {
+        let fabrica = |copia: &Path| -> Box<dyn EjecutorHerramienta> {
+            (deps.herramientas)(&Preparada {
+                repo: copia.to_path_buf(),
+                cache: cache.clone(),
+                rustsec: rustsec.clone(),
+            })
+        };
+        match inicial::preparar(&bootstrap, &repo_copia, &tmp, &fabrica) {
+            Ok(estado) => (estado.carpeta.clone(), Some(estado)),
+            Err(motivo) => {
+                let aviso = format!("estado inicial sin lock: {motivo}");
+                if !avisos.contains(&aviso) {
+                    avisos.push(aviso);
+                }
+                inicial_fallida = true;
+                (bootstrap.clone(), None)
+            }
+        }
+    } else {
+        (bootstrap.clone(), None)
+    };
+    // La línea base de Seguridad sale del estado inicial, con su ejecutor propio: sin memo ni reuso.
     let base_previa = if !partes.mide(Dimension::Seguridad) {
         None
     } else if bootstrap.is_dir() {
-        let inicial = Preparada {
-            repo: bootstrap.clone(),
+        let preparada_inicial = Preparada {
+            repo: carpeta_inicial.clone(),
             cache: cache.clone(),
             rustsec: rustsec.clone(),
         };
-        let ej_inicial = (deps.herramientas)(&inicial);
+        let ej_inicial = (deps.herramientas)(&preparada_inicial);
         Some(previos::linea_base(
             &home,
             tarea,
@@ -925,9 +955,13 @@ fn evaluar_con(
     // nuevos, sin memo ni reuso (Tarea 115).
     let mut avisos_eficiencia = Vec::new();
     let eficiencia_auto =
-        if partes.mide(Dimension::Eficiencia) && tarea.lenguaje == "rust" && bootstrap.is_dir() {
+        if !partes.mide(Dimension::Eficiencia) || tarea.lenguaje != "rust" || !bootstrap.is_dir() {
+            Vec::new()
+        } else if inicial_fallida {
+            eficiencia::cuatro_sin_linea_base()
+        } else {
             let ej_inicial = (deps.herramientas)(&Preparada {
-                repo: bootstrap.clone(),
+                repo: carpeta_inicial.clone(),
                 cache: cache.clone(),
                 rustsec: rustsec.clone(),
             });
@@ -942,8 +976,6 @@ fn evaluar_con(
                 &home.join("tmp"),
                 &mut avisos_eficiencia,
             )
-        } else {
-            Vec::new()
         };
     avisos.extend(avisos_eficiencia);
     // La sonda de lastre (Tarea 137): solo si `calibra` la pide. Corre después de Eficiencia: su filtro de tests
@@ -962,6 +994,14 @@ fn evaluar_con(
                 &mut avisos,
             );
         }
+    }
+    // Con el estado inicial ya usado, su copia se borra. Un fallo suma aviso y no cambia el veredicto.
+    if let Some(estado) = estado_inicial
+        && let Err(e) = estado.borrar(&tmp)
+    {
+        avisos.push(format!(
+            "estado inicial: no se borró su carpeta de trabajo: {e}"
+        ));
     }
     let preparada = Preparada {
         repo: repo_copia.clone(),
@@ -1750,9 +1790,12 @@ struct Parte {
 /// la dimensión queda sin veredicto con los motivos de sus partes. Los ítems son los del juez.
 /// Los faltantes de las dos partes pasan a la dimensión sin repetir un ítem.
 fn juntar_partes(dimension: Dimension, sondas: Parte, juez: Option<Parte>) -> Puntaje {
+    // Un `no_aplica` de la parte de sondas (Eficiencia sin línea base) cuenta como motivo. Si no, se pierde.
     let motivos: Vec<String> = [
         sondas.puntaje.sin_veredicto.clone(),
+        sondas.puntaje.no_aplica.clone(),
         juez.as_ref().and_then(|j| j.puntaje.sin_veredicto.clone()),
+        juez.as_ref().and_then(|j| j.puntaje.no_aplica.clone()),
     ]
     .into_iter()
     .flatten()
@@ -7138,6 +7181,236 @@ mod tests {
             "{efi:?}"
         );
         assert_eq!(efi.sin_veredicto, None, "{efi:?}");
+    }
+
+    // --- Tarea 183: el estado inicial sin Cargo.lock (`inicial::preparar`) ---
+
+    /// Lo que anota la fábrica de `LockFalso`: la ruta de cada ejecutor y si su repo trae `Cargo.lock`.
+    type RutasConLock = std::rc::Rc<std::cell::RefCell<Vec<(PathBuf, bool)>>>;
+
+    /// Ejecutor que imita `/repo` en solo lectura: la lista de tests solo sale si su repo trae `Cargo.lock`.
+    /// Responde el comando del lock con un `Cargo.lock`. Lo demás va a `EficienciaFalsa`.
+    struct LockFalso {
+        repo: PathBuf,
+        comandos: Comandos,
+        resto: EficienciaFalsa,
+        /// Si `true`, el comando del lock falla con código 1: `cargo metadata` no resuelve.
+        falla_lock: bool,
+    }
+
+    impl EjecutorHerramienta for LockFalso {
+        fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+            self.comandos.borrow_mut().push(cmd.to_string());
+            if cmd == inicial::COMANDO_LOCK {
+                let mut salida = SalidaHerramienta::default();
+                if self.falla_lock {
+                    salida.codigo = 1;
+                    salida.stderr = "no resuelve".into();
+                    return Ok(salida);
+                }
+                salida
+                    .archivos
+                    .insert("Cargo.lock".into(), LOCK_SANO.into());
+                return Ok(salida);
+            }
+            if cmd == eficiencia::cmd_lista() {
+                let mut salida = SalidaHerramienta::default();
+                if self.repo.join("Cargo.lock").is_file() {
+                    let lista = r#"<testsuites><testsuite name="x"><testcase name="t1" classname="c"/></testsuite></testsuites>"#;
+                    salida.archivos.insert("lista.xml".into(), lista.into());
+                } else {
+                    salida.codigo = 1;
+                    salida.stderr =
+                        "failed to write /repo/Cargo.lock: Read-only file system".into();
+                }
+                return Ok(salida);
+            }
+            self.resto.ejecutar(cmd)
+        }
+
+        fn tiene_rustsec(&self) -> bool {
+            self.resto.tiene_rustsec()
+        }
+    }
+
+    /// Fábrica de `LockFalso`. Anota la ruta de cada ejecutor y si su repo trae `Cargo.lock` al crearse.
+    fn fabrica_de_lock(
+        rutas: RutasConLock,
+        comandos: Comandos,
+    ) -> impl Fn(&Preparada) -> Box<dyn EjecutorHerramienta> {
+        fabrica_de_lock_con(rutas, comandos, false)
+    }
+
+    /// Fábrica de `LockFalso` cuyo comando del lock no resuelve: `preparar` da `Err`.
+    fn fabrica_de_lock_que_no_resuelve(
+        rutas: RutasConLock,
+        comandos: Comandos,
+    ) -> impl Fn(&Preparada) -> Box<dyn EjecutorHerramienta> {
+        fabrica_de_lock_con(rutas, comandos, true)
+    }
+
+    fn fabrica_de_lock_con(
+        rutas: RutasConLock,
+        comandos: Comandos,
+        falla_lock: bool,
+    ) -> impl Fn(&Preparada) -> Box<dyn EjecutorHerramienta> {
+        move |p: &Preparada| -> Box<dyn EjecutorHerramienta> {
+            rutas
+                .borrow_mut()
+                .push((p.repo.clone(), p.repo.join("Cargo.lock").is_file()));
+            Box::new(LockFalso {
+                repo: p.repo.clone(),
+                comandos: comandos.clone(),
+                resto: EficienciaFalsa {
+                    base: HerramientasSanas {
+                        faltan: Vec::new(),
+                        fuga: false,
+                    },
+                    inicial: false,
+                    ns_repo: 1_000_000_000,
+                    ops: Some(6000.0),
+                    cmds: Comandos::default(),
+                },
+                falla_lock,
+            })
+        }
+    }
+
+    /// Tarea de Rust con `bootstrap/` que trae `Cargo.toml`, y `Cargo.lock` solo si `con_lock`.
+    fn tarea_rust_con_bootstrap_manifiesto(base: &Path, con_lock: bool) -> Tarea {
+        let tarea = tarea_rust(base);
+        let bootstrap = tarea.dir.join("bootstrap");
+        fs::create_dir_all(&bootstrap).expect("bootstrap");
+        fs::write(
+            bootstrap.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("Cargo.toml inicial");
+        if con_lock {
+            fs::write(bootstrap.join("Cargo.lock"), LOCK_SANO).expect("lock inicial");
+        }
+        tarea
+    }
+
+    #[test]
+    fn estado_inicial_sin_lock_eficiencia_mide_los_dos_lados() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        let comandos = Comandos::default();
+        let fabrica = fabrica_de_lock(RutasConLock::default(), comandos.clone());
+        let v = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let efi = puntaje_de_prueba(&v, Dimension::Eficiencia);
+        assert_eq!(efi.sin_veredicto, None, "{efi:?}");
+        assert_eq!(efi.no_aplica, None, "{efi:?}");
+        assert!((efi.valor - 1.0).abs() < 0.01, "{efi:?}");
+        assert_eq!(v.eficiencia_auto.len(), 4, "{:?}", v.eficiencia_auto);
+        // La medición automática mide los dos lados: el tiempo de tests tiene referencia y repo.
+        let tiempo = v
+            .eficiencia_auto
+            .iter()
+            .find(|m| m.medida == "tiempo_tests")
+            .expect("tiempo_tests");
+        assert!(
+            tiempo.referencia.is_some() && tiempo.repo.is_some(),
+            "{tiempo:?}"
+        );
+        assert_eq!(tiempo.motivo, None, "{tiempo:?}");
+        assert!(
+            comandos
+                .borrow()
+                .contains(&inicial::COMANDO_LOCK.to_string()),
+            "{:?}",
+            comandos.borrow()
+        );
+    }
+
+    #[test]
+    fn estado_inicial_sin_lock_linea_base_de_seguridad_recibe_copia_con_lock() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        let rutas = RutasConLock::default();
+        let fabrica = fabrica_de_lock(rutas.clone(), Comandos::default());
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let rutas = rutas.borrow();
+        assert!(
+            rutas
+                .iter()
+                .any(|(ruta, _)| *ruta != tarea.dir.join("bootstrap")),
+            "el lado inicial debe usar una copia: {rutas:?}"
+        );
+        for (ruta, lock) in rutas.iter() {
+            assert!(lock, "sin Cargo.lock: {}", ruta.display());
+        }
+    }
+
+    #[test]
+    fn estado_inicial_con_lock_usa_bootstrap_sin_comando_de_lock() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), true);
+        let rutas = RutasConLock::default();
+        let comandos = Comandos::default();
+        let fabrica = fabrica_de_lock(rutas.clone(), comandos.clone());
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let bootstrap = tarea.dir.join("bootstrap");
+        let en_bootstrap = rutas
+            .borrow()
+            .iter()
+            .filter(|(ruta, _)| *ruta == bootstrap)
+            .count();
+        assert!(en_bootstrap >= 2, "{:?}", rutas.borrow());
+        assert!(
+            !comandos.borrow().iter().any(|c| c == inicial::COMANDO_LOCK),
+            "{:?}",
+            comandos.borrow()
+        );
+    }
+
+    #[test]
+    fn estado_inicial_que_no_resuelve_da_eficiencia_no_aplica_sin_medir() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        // Sin `[eficiencia]`: la línea base vacía deja la dimensión no aplica, como en el punto 1.
+        tarea.eficiencia = None;
+        let comandos = Comandos::default();
+        let fabrica = fabrica_de_lock_que_no_resuelve(RutasConLock::default(), comandos.clone());
+        let v = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let efi = puntaje_de_prueba(&v, Dimension::Eficiencia);
+        assert_eq!(
+            efi.no_aplica.as_deref(),
+            Some(eficiencia::MOTIVO_SIN_LINEA_BASE),
+            "{efi:?} auto={:?}",
+            v.eficiencia_auto
+        );
+        assert_eq!(efi.sin_veredicto, None, "{efi:?}");
+        let aviso = format!(
+            "Eficiencia no aplica: {}",
+            eficiencia::MOTIVO_SIN_LINEA_BASE
+        );
+        assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
+        // El lado inicial no mide: ningún comando de lista de tests llega al ejecutor.
+        assert!(
+            !comandos
+                .borrow()
+                .iter()
+                .any(|c| *c == eficiencia::cmd_lista()),
+            "{:?}",
+            comandos.borrow()
+        );
+    }
+
+    #[test]
+    fn estado_inicial_que_no_resuelve_linea_base_de_seguridad_corre_sobre_bootstrap() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        let rutas = RutasConLock::default();
+        let fabrica = fabrica_de_lock_que_no_resuelve(rutas.clone(), Comandos::default());
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &fabrica, None);
+        let bootstrap = tarea.dir.join("bootstrap");
+        assert!(
+            rutas.borrow().iter().any(|(ruta, _)| *ruta == bootstrap),
+            "la línea base de Seguridad usa bootstrap: {:?}",
+            rutas.borrow()
+        );
     }
 
     // --- Tarea 115: medición automática de Eficiencia contra `bootstrap/` ---
