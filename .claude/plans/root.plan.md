@@ -20424,3 +20424,117 @@ Cada filtro deja pasar cerca de la mitad, así que quedan cerca de 9 pares por c
 | D4, piloto | Después del análisis de D3, como en la vuelta 131. |
 
 Los pasos del hito 1 siguen igual. **No hay preguntas nuevas para el usuario.**
+
+## Vuelta del 2026-12-03 (133): E0428 de la unión, la Ficha y las capas de D4, y 29 preguntas
+
+**Estado.**
+- **M3:** `tres_vias.py` v3 está en los tres homes, con 28 de 28. La unión entra en las 6 filas recuperables. Pero en d-watchexec-777c71ef4b y d-broot-9034e190b9 los dos lados agregan su `mod tests` al final, la unión da E0428, y la guarda sale con 3. `reevaluar-p143` corre con la clave del juez sobre las 6.
+- **D4:** hay 17 pares armados en `home-d4`. `verificar_d4.py` falló en los 17: el SPEC no trae `## Ficha`, y `oraculo capas` propone `[]` en varios repos.
+- El juez de Arquitectura y Diseño usa `ANTHROPIC_API_KEY`.
+
+## 1. E0428 de la unión
+
+**El caso:** el bootstrap no tiene `mod tests` en ese archivo. El builder agrega el suyo al final, y el oculto también. La unión deja dos `mod tests`.
+
+**Dos arreglos posibles, en `poner.sh`:**
+- **Fusionar los cuerpos:** meter el cuerpo del `mod tests` oculto dentro del módulo del builder.
+  - Conserva los ids de los tests ocultos.
+  - Pero junta dos espacios de nombres: un `use` repetido da E0252, y una `fn` repetida da E0428 otra vez.
+  - Además, pide contar llaves en awk, y eso se rompe con una llave dentro de un texto.
+- **Renombrar el módulo del builder en la copia:** antes del 3-way, `poner.sh` cambia `mod tests {` del builder por `mod tests_root_builder {`.
+  - Solo pasa si la base no tiene un `mod tests` en la columna 0 y con-tests sí.
+  - Solo toca un módulo en línea, con `{` en la misma línea. Un `mod tests;` apunta a un archivo, y no se toca.
+  - **Los ids de los tests ocultos no cambian:** el oculto sigue en `tests::`.
+  - **No hay E0252 ni nombres repetidos:** cada módulo tiene su propio espacio de nombres.
+  - **Solo cambia la copia del oculto,** en `/salida/copia`. El contrato corre sobre el repo sin tocar.
+
+**El riesgo del renombre:** algún código del builder puede nombrar `tests::` desde otro módulo. Entonces, rustc da E0433, y la guarda no lo frena. Es raro, porque un módulo de tests es privado.
+
+**Qué cambia en D3:** dos filas, o más en el futuro, pasan de "sin etiqueta" a tener etiqueta. Los tests ocultos y su filtro no cambian. **Pero el arreglo toca el código del builder en la copia, y eso es una regla de medición nueva. Por eso va al usuario: P145.**
+
+## 2. La Ficha de D4
+
+**Cómo se escribieron las Fichas de D3.** Las escribieron subagentes del orquestador, con cupo y sin API, siguiendo `mineria/metodo-fichas.md`:
+- cada subagente leyó el mensaje, el diff del commit y el padre;
+- dos chequeos tenían que pasar: `fuga.py` contra los tests ocultos, y `r00t ficha revisar`, que es determinista.
+
+**Para D4, el mismo método, con tres cambios:**
+1. **Qué lee el subagente:** el `SPEC.md` de `spec_d4.py`, que trae el mensaje y la PR de B; el código en B^; y el diff de B, sin tests. **Nunca F:** ni su mensaje, ni su arreglo, ni sus tests.
+2. **De dónde salen los valores de `aceptacion`:** del mensaje, de la PR, de la documentación y de la conducta de B^. **No** salen de correr mentalmente el código nuevo de B: ese código puede tener el bug, y la Ficha lo bendeciría.
+3. **`fuga.py` lo corre el orquestador:** compara la Ficha contra el arreglo de F y `tests-f.sellado.diff`. Al subagente solo le dice si pasa o no. `r00t ficha revisar --spec` lo corre el subagente.
+
+**Las identidades de B sí pueden ir en la Ficha:** B es la "salida del builder", y en D4 no hay nada que regalarle.
+
+**Gasto:** son 17 Fichas, en tandas de 6 subagentes, como en D3. Usan cupo, no API. **No hace falta una pregunta.**
+
+## 3. Las capas vacías
+
+**La causa:** `modulo_de` (`src/oracle/perfiles/mod.rs`, línea 44) solo cuenta archivos bajo `src/` en la raíz del repo. `proponer_capas` usa ese mapa. Un workspace sin `src/` en la raíz no tiene módulos, y la propuesta sale vacía.
+
+| Par | `src/` en la raíz | Dónde cae el cambio de B |
+|---|---|---|
+| tracing-37c2434f21, tracing-5cd4b57142, tracing-a3868af664 | No | `tracing-core`, `tracing-subscriber`, `tracing-journald` |
+| toml-f3dec32b25 | No | `crates/` |
+| rayon-1222cbeb1f | Sí | `rayon-core`, fuera de `src/` |
+| Los otros 12 | Sí | `src/` |
+
+**Qué capas usar,** como hizo D3:
+- **Con `src/` en la raíz,** la propuesta de `oraculo capas`.
+- **Sin `src/` en la raíz,** capas a mano con el crate que toca B, por ejemplo `[["tracing-subscriber"]]`. D3 hizo lo mismo en las 6 tareas de watchexec, que tampoco tienen `src/` en la raíz.
+- **El efecto:** en esos 4 pares, y en rayon, Arquitectura no ve el cambio, y queda sin veredicto. Arquitectura no está calibrada, así que no frena la decisión, por P135 b. El análisis de D4 marca esos 5 pares.
+
+**Una tarea vista al pasar, sin hacer:** Arquitectura de Root no ve los crates de un workspace. En D3, eso alcanza a las 6 tareas de watchexec.
+
+## 4. Las preguntas de los builders
+
+**`informe-m3.md`:**
+1. Un archivo nuevo en los dos lados choca. **Confirmado:** unir dos archivos enteros no tiene sentido.
+2. La subida de v2 a v3 acepta que bajen solo las huellas de `poner.sh` y `guarda.sh`. **Confirmado.**
+3. El respaldo guarda `oculto/` entero. **Confirmado.**
+4. El separador `;` con espacios opcionales. **Aceptado.**
+5. El control 7 prueba solo el primer archivo con inserción pura. **Aceptado.**
+6. Las claves `id`, `tarea` y `veredicto.avisos`. **Confirmado:** `runs.jsonl` trae esas claves, y `avisos` es una lista.
+7. Los estados "evaluada", "ya hecha" y "el repo.diff no entra", y el sufijo de 6 caracteres. **Confirmado.**
+8. **Los textos reales:** "juez de la configuración sin armar: …" y "juez de diseño sin armar: …" (`src/oracle/mod.rs`, líneas 485, 502 y 509). La regla de "juez" y "sin armar" los encuentra.
+9. Las filas sin salida y los ids sin fila: **se imprimen,** con su motivo, al final de la corrida. No van a un archivo.
+10. Las reevaluadas de la pasada 9 que siguen sin etiqueta: **se cuentan aparte,** solo como dato.
+11. Las cuatro reglas de ids. **Confirmadas.** Una fila inválida sigue inválida, aunque tenga una reevaluada.
+12. Un archivo inexistente: **sí,** un mensaje propio y el código 2.
+
+**`informe-d4.md`:**
+1. `comun_d4.py`. **Aceptado.**
+2. La semilla con `<dueño>/<repo>`. **Aceptado:** es la misma forma del sorteo.
+3. La reanudación de `szz.py`. **Aceptada.**
+4. El motivo "sin líneas culpables". **Aceptado.**
+5. El desempate por el sha menor. **Aceptado.**
+6. Los cuatro motivos nuevos de `filtro_d4.py`. **Aceptados.**
+7. El nombre de la tarea conserva `rust-`. **Confirmado:** es el nombre del repo.
+8. **Sí,** `bug.diff` y `control.diff` van con `--binary`.
+9. **Sí,** un par que sale en `armar_d4.py` guarda su motivo en `pares.json`.
+10. Una tarea por corrida de `tres_vias_d4.py`. **Aceptado.**
+11. Un FALLA de los controles sale con 0. **Aceptado por ahora.** `armar_d4.py` ya valida el texto.
+12. La regla 4 de `spec_d4.py` saca líneas de más. **Aceptado:** sobra es más seguro que falta.
+13. `spec_d4.py` lo corre el orquestador. **Correcto.**
+14. **Más F ya:** 15 más por repo, ahora. Con 17 pares y la mitad pasando podman, el piloto quedaría con cerca de 8. El minado no gasta.
+
+**`informe-verif.md`:**
+1. Un test de F que no compila sobre B saca al par. **Sí, es lo deseado.** Ese caso suele ser una API nueva de F, no un bug de B que Root pueda ver con la spec de B. El motivo queda anotado.
+2. Un motivo pasajero, como un plazo o una falla de infraestructura: **la reanudación lo repite una vez.**
+3. Los diffs quedan en `mineria-d4/pares/<par>/`, como dice el brief. `verificar_d4.py` los lee de ahí. **No se copian.**
+
+## 5. El orden de podman
+
+1. **`reevaluar-p143`,** que corre ahora.
+2. **Con P145 a:** el renombre en `poner.sh`, sus controles en los tres homes, y la reevaluación de las 2 filas con E0428.
+3. **El análisis de D3 (paso 11),** cuando cierren las sesiones 4 y 5 y terminen los pasos 1 y 2. No usa podman.
+4. **La verificación de D4,** después del paso 2. Antes, sin podman, en paralelo: las 17 Fichas, las capas a mano, y los 15 F más por repo.
+
+## 6. Pregunta al usuario
+
+**P145. Cuando el builder y los tests ocultos agregan cada uno un `mod tests` al final del mismo archivo, ¿cómo entran los tests ocultos?** Hoy la unión deja dos `mod tests`, rustc da E0428, y la guarda deja la fila sin etiqueta. Pasó en 2 de las 6 filas recuperables.
+
+- **a) Renombrar el `mod tests` del builder en la copia del oculto,** a `mod tests_root_builder`, antes del 3-way. Los ids ocultos no cambian, y no hay `use` ni funciones repetidas. Solo cambia la copia donde corre el oculto. *(recomendada)*
+- **b) Fusionar el cuerpo oculto dentro del módulo del builder.** Conserva un solo módulo, pero puede dar E0252 o nombres repetidos, y el corte de llaves en awk es frágil.
+- **c) Dejarlo como hoy.** Esas filas quedan sin etiqueta.
+
+Recomiendo la (a). Es el cambio más chico, y no mezcla los nombres del builder con los del oculto.
