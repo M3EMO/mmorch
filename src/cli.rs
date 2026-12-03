@@ -141,20 +141,17 @@ pub enum ArranqueAccion {
         #[arg(long)]
         salida: PathBuf,
     },
-    /// Escribe los candidatos de ruteo reales del gold, sin aprobar (spec B5).
-    Gold {
-        /// Carpeta con los transcripts: `~/.claude/projects`.
+    /// Chequeo determinista: cada skill visible sigue en el listado comprimido (reemplaza la batería de ruteo).
+    Chequeo {
+        /// Contexto original de `r00t arranque contexto`.
         #[arg(long)]
-        proyectos: PathBuf,
-        /// Contexto de `r00t arranque contexto`: da los nombres válidos.
+        base: PathBuf,
+        /// Contexto comprimido, con la misma forma.
         #[arg(long)]
-        contexto: PathBuf,
-        /// Archivo JSON Lines nuevo. Nunca se pisa uno existente.
+        comprimido: PathBuf,
+        /// Salida de `r00t arranque visibles`: una skill visible por línea, con tabulador.
         #[arg(long)]
-        salida: PathBuf,
-        /// Pedidos sin skill que entran como candidatos.
-        #[arg(long, default_value_t = 40)]
-        sin_skill: usize,
+        visibles: PathBuf,
     },
     /// Qué skills del listado quedan visibles y cuáles oculta el compresor (spec B3).
     Visibles {
@@ -171,21 +168,16 @@ pub enum ArranqueAccion {
         #[arg(long)]
         propias: Vec<PathBuf>,
     },
-    /// Haiku redacta los borradores de reglas y de ruteo del gold, sin aprobar (spec B5).
+    /// Haiku redacta los borradores de reglas del gold, sin aprobar (spec B5).
     Redactar {
         /// Contexto de `r00t arranque contexto`.
         #[arg(long)]
         contexto: PathBuf,
-        /// Salida de `r00t arranque visibles`: una skill visible por línea, con tabulador.
-        #[arg(long)]
-        visibles: PathBuf,
         /// Carpeta del gold. Los borradores nunca pisan un archivo existente.
         #[arg(long)]
         salida: PathBuf,
         #[arg(long, default_value_t = 100)]
         reglas: usize,
-        #[arg(long, default_value_t = 75)]
-        ruteo: usize,
     },
     /// Haiku responde 3 veces cada caso aprobado del gold con un contexto; un checker decide (spec B4).
     Bateria {
@@ -689,7 +681,7 @@ impl Comando {
                 ArranqueAccion::Medir { .. } => "arranque medir",
                 ArranqueAccion::Fuentes { .. } => "arranque fuentes",
                 ArranqueAccion::Contexto { .. } => "arranque contexto",
-                ArranqueAccion::Gold { .. } => "arranque gold",
+                ArranqueAccion::Chequeo { .. } => "arranque chequeo",
                 ArranqueAccion::Visibles { .. } => "arranque visibles",
                 ArranqueAccion::Redactar { .. } => "arranque redactar",
                 ArranqueAccion::Bateria { .. } => "arranque bateria",

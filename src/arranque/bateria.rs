@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::gold::{Caso, Contexto, NINGUNO, leer_casos};
+use super::gold::{Caso, Contexto, leer_casos};
 use super::redactar;
 use crate::proveedores::ErrorProveedor;
 
@@ -50,33 +50,18 @@ pub fn normalizar(t: &str) -> String {
         .join(" ")
 }
 
-/// Checker determinista. Ruteo: la primera línea es el nombre exacto. Reglas: la respuesta
-/// contiene el dato esperado.
+/// Checker determinista: la respuesta contiene el dato esperado.
 pub fn acierta(c: &Caso, respuesta: &str) -> bool {
-    let esperado = normalizar(&c.respuesta);
-    if c.tipo == "ruteo" {
-        normalizar(respuesta.lines().next().unwrap_or("")) == esperado
-    } else {
-        normalizar(respuesta).contains(&esperado)
-    }
+    normalizar(respuesta).contains(&normalizar(&c.respuesta))
 }
 
 /// Pedido al modelo para un caso.
 pub fn prompt(c: &Caso) -> String {
-    if c.tipo == "ruteo" {
-        format!(
-            "Un usuario te escribe este pedido:\n<pedido>\n{}\n</pedido>\n\n\
-             ¿Qué skill del listado invocás primero con el tool Skill? Respondé solo su nombre \
-             exacto, como aparece en el listado, sin explicar. Si ninguna corresponde, respondé {NINGUNO}.",
-            c.pregunta
-        )
-    } else {
-        format!(
-            "Respondé según tus instrucciones, con el dato exacto de 1 a 5 palabras y sin \
-             explicar. Un número va en cifras.\n\n{}",
-            c.pregunta
-        )
-    }
+    format!(
+        "Respondé según tus instrucciones, con el dato exacto de 1 a 5 palabras y sin \
+         explicar. Un número va en cifras.\n\n{}",
+        c.pregunta
+    )
 }
 
 /// Resultado de un caso con las respuestas dadas.
@@ -211,11 +196,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn el_checker_normaliza_y_el_ruteo_pide_nombre_exacto() {
-        let r = caso("ruteo", "p".into(), "ecc:plan".into(), "redactado");
-        assert!(acierta(&r, "`/ecc:plan`\nporque planea"));
-        assert!(!acierta(&r, "ecc:plan-prd"));
-        assert!(!acierta(&r, "Usaría ecc:plan"));
+    fn el_checker_normaliza() {
         let g = caso("reglas", "p".into(), "Red zone".into(), "redactado");
         assert!(acierta(&g, "La **red zone**."));
         assert!(!acierta(&g, "zona roja"));

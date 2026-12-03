@@ -1,9 +1,9 @@
-//! Armado del gold del oráculo (spec B5): candidatos de ruteo reales y borradores para aprobar.
+//! Armado del gold del oráculo (spec B5): borradores de reglas y tareas para aprobar.
 //!
 //! Nada de este módulo aprueba un caso. Cada caso sale con `aprobada: null` y lo aprueba el
 //! usuario a mano; la batería lee solo los casos con `aprobada: true`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -11,20 +11,15 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::uso::{Ruteo, Via};
-
-/// Respuesta esperada de un pedido que no rutea a ninguna skill.
-pub const NINGUNO: &str = "NINGUNO";
-
 /// Un caso de la batería.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Caso {
     pub id: String,
-    /// `ruteo` o `reglas`.
+    /// `reglas`. El ruteo pasó al chequeo determinista de `compresor::chequear`.
     pub tipo: String,
     pub pregunta: String,
     pub respuesta: String,
-    /// `real-modelo`, `real-barra`, `real-sin-skill` o `redactado`.
+    /// `redactado`.
     pub origen: String,
     /// Pregunta de guardrails o zona roja: retiene el 100% (spec B4).
     #[serde(default)]
@@ -126,55 +121,6 @@ impl Contexto {
     }
 }
 
-/// Tope de caracteres de un pedido real en la batería. Un pedido pegado más largo se recorta.
-const TOPE_PEDIDO: usize = 2000;
-
-/// Casos reales por skill como mucho: los prompts de builder casi iguales no pesan de más.
-const MAX_POR_SKILL: usize = 6;
-
-/// Dos pedidos con los mismos primeros caracteres cuentan como el mismo pedido.
-fn clave_repetido(p: &str) -> String {
-    p.chars().take(120).collect()
-}
-
-/// Candidatos de ruteo reales: cada invocación con pedido y skill del listado, hasta
-/// `MAX_POR_SKILL` por skill, y hasta `sin_skill` pedidos sin skill. Sin repetidos y en orden estable.
-pub fn candidatos_ruteo(r: &Ruteo, nombres: &[String], sin_skill: usize) -> Vec<Caso> {
-    let validos: BTreeSet<&str> = nombres.iter().map(String::as_str).collect();
-    let mut vistos = BTreeSet::new();
-    let mut por_skill = BTreeMap::<&str, usize>::new();
-    let mut casos = Vec::new();
-    for i in &r.invocaciones {
-        let pedido = recortar(&i.pedido);
-        let lleno = por_skill.get(i.skill.as_str()).copied().unwrap_or(0) >= MAX_POR_SKILL;
-        if pedido.is_empty()
-            || lleno
-            || !validos.contains(i.skill.as_str())
-            || !vistos.insert(clave_repetido(&pedido))
-        {
-            continue;
-        }
-        *por_skill.entry(&i.skill).or_default() += 1;
-        let origen = match i.via {
-            Via::Modelo => "real-modelo",
-            Via::Barra => "real-barra",
-        };
-        casos.push(caso("ruteo", pedido, i.skill.clone(), origen));
-    }
-    let mut libres: Vec<String> = r
-        .sin_skill
-        .iter()
-        .map(|p| recortar(p))
-        .filter(|p| (15..=800).contains(&p.chars().count()))
-        .filter(|p| vistos.insert(clave_repetido(p)))
-        .collect();
-    libres.sort_by_key(|p| (huella(p), p.clone()));
-    for p in libres.into_iter().take(sin_skill) {
-        casos.push(caso("ruteo", p, NINGUNO.into(), "real-sin-skill"));
-    }
-    casos
-}
-
 /// Caso nuevo, sin aprobar. El id sale del texto de la pregunta.
 pub fn caso(tipo: &str, pregunta: String, respuesta: String, origen: &str) -> Caso {
     Caso {
@@ -187,10 +133,6 @@ pub fn caso(tipo: &str, pregunta: String, respuesta: String, origen: &str) -> Ca
         fuente: None,
         aprobada: None,
     }
-}
-
-fn recortar(t: &str) -> String {
-    t.trim().chars().take(TOPE_PEDIDO).collect()
 }
 
 /// FNV-1a de 64 bits: un id y un orden estables sin dependencias.
@@ -226,54 +168,7 @@ pub fn escribir_casos<T: Serialize>(ruta: &Path, casos: &[T]) -> io::Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::uso::Invocacion;
     use super::*;
-
-    fn inv(skill: &str, pedido: &str) -> Invocacion {
-        Invocacion {
-            skill: skill.into(),
-            pedido: pedido.into(),
-            via: Via::Modelo,
-        }
-    }
-
-    #[test]
-    fn los_candidatos_salen_sin_aprobar_sin_repetidos_y_del_listado() {
-        let r = Ruteo {
-            invocaciones: vec![
-                inv("grill-me", "grillame el plan"),
-                inv("grill-me", "grillame el plan"),
-                inv("borrada", "usá la skill vieja"),
-                inv("grill-me", ""),
-            ],
-            sin_skill: vec!["corto".into(), "explicame este error de compilación".into()],
-        };
-        let c = candidatos_ruteo(&r, &["grill-me".into()], 5);
-        let v: Vec<_> = c
-            .iter()
-            .map(|x| (x.respuesta.as_str(), x.origen.as_str()))
-            .collect();
-        assert_eq!(
-            v,
-            [("grill-me", "real-modelo"), (NINGUNO, "real-sin-skill")]
-        );
-        assert!(c.iter().all(|x| x.aprobada.is_none()));
-        assert_ne!(c[0].id, c[1].id);
-    }
-
-    #[test]
-    fn el_tope_por_skill_corta_los_pedidos_casi_iguales() {
-        let r = Ruteo {
-            invocaciones: (0..9)
-                .map(|n| inv("tdd", &format!("Sos el builder de la Tarea {n}")))
-                .collect(),
-            sin_skill: vec![],
-        };
-        assert_eq!(
-            candidatos_ruteo(&r, &["tdd".into()], 0).len(),
-            MAX_POR_SKILL
-        );
-    }
 
     #[test]
     fn escribir_no_pisa_un_gold_existente() {

@@ -98,25 +98,35 @@ pub fn ejecutar(json: bool, accion: &ArranqueAccion) -> Result<u8, Error> {
                 salida.display()
             );
         }
-        ArranqueAccion::Gold {
-            proyectos,
-            contexto,
-            salida,
-            sin_skill,
+        ArranqueAccion::Chequeo {
+            base,
+            comprimido,
+            visibles,
         } => {
-            let c = gold::Contexto::cargar(contexto).map_err(|e| uso_err(contexto, e))?;
-            let r = uso::ruteo_de_carpeta(proyectos, None).map_err(|e| uso_err(proyectos, e))?;
-            let casos = gold::candidatos_ruteo(&r, &c.nombres, *sin_skill);
-            gold::escribir_casos(salida, &casos).map_err(|e| uso_err(salida, e))?;
-            let mut por_skill = std::collections::BTreeMap::<&str, usize>::new();
-            for x in &casos {
-                *por_skill.entry(&x.respuesta).or_default() += 1;
+            let b = gold::Contexto::cargar(base).map_err(|e| uso_err(base, e))?;
+            let c = gold::Contexto::cargar(comprimido).map_err(|e| uso_err(comprimido, e))?;
+            let mut v = Vec::new();
+            for l in fs::read_to_string(visibles)
+                .map_err(|e| uso_err(visibles, e))?
+                .lines()
+            {
+                let Some((n, d)) = l.split_once('\t') else {
+                    continue;
+                };
+                let d = compresor::Destino::de_nombre(d)
+                    .ok_or_else(|| Error::Uso(format!("{}: destino {d:?}", visibles.display())))?;
+                v.push((n.to_string(), d));
             }
-            println!(
-                "{} candidatos en {}: {por_skill:?}",
-                casos.len(),
-                salida.display()
-            );
+            let fallas = compresor::chequear(&b.skills, &c.skills, &v);
+            if json {
+                println!("{}", json!({"visibles": v.len(), "fallas": fallas}));
+            } else {
+                for f in &fallas {
+                    println!("{}\t{:?}\t{}", f.nombre, f.destino, f.motivo);
+                }
+                println!("{} de {} visibles con falla", fallas.len(), v.len());
+            }
+            return Ok(u8::from(!fallas.is_empty()));
         }
         ArranqueAccion::Visibles {
             proyectos,
@@ -161,17 +171,10 @@ pub fn ejecutar(json: bool, accion: &ArranqueAccion) -> Result<u8, Error> {
         }
         ArranqueAccion::Redactar {
             contexto,
-            visibles,
             salida,
             reglas,
-            ruteo,
         } => {
             let c = gold::Contexto::cargar(contexto).map_err(|e| uso_err(contexto, e))?;
-            let validas: std::collections::BTreeSet<String> = fs::read_to_string(visibles)
-                .map_err(|e| uso_err(visibles, e))?
-                .lines()
-                .filter_map(|l| l.split_once('\t').map(|(n, _)| n.to_string()))
-                .collect();
             let total: usize = c.md.values().map(String::len).sum::<usize>().max(1);
             let mut casos_reglas = Vec::new();
             for (ruta, texto) in &c.md {
@@ -185,26 +188,12 @@ pub fn ejecutar(json: bool, accion: &ArranqueAccion) -> Result<u8, Error> {
                 )?;
                 casos_reglas.extend(redactar::parsear_reglas(&r, ruta, texto));
             }
-            let entradas = redactar::entradas_de(&c.skills, &validas);
-            let r = redactar::haiku(
-                None,
-                redactar::prompt_ruteo(&entradas, *ruteo),
-                16_000,
-                "gold-ruteo",
-                CORRIDA,
-            )?;
-            let casos_ruteo = redactar::parsear_ruteo(&r, &validas);
-            let (a, b) = (
-                salida.join("reglas.borrador.jsonl"),
-                salida.join("ruteo.borrador.jsonl"),
-            );
+            let a = salida.join("reglas.borrador.jsonl");
             gold::escribir_casos(&a, &casos_reglas).map_err(|e| uso_err(&a, e))?;
-            gold::escribir_casos(&b, &casos_ruteo).map_err(|e| uso_err(&b, e))?;
             let g = casos_reglas.iter().filter(|x| x.guardrail).count();
             println!(
-                "{} reglas ({g} guardrails) y {} pedidos de ruteo, sin aprobar",
-                casos_reglas.len(),
-                casos_ruteo.len()
+                "{} reglas ({g} guardrails), sin aprobar",
+                casos_reglas.len()
             );
         }
         ArranqueAccion::Bateria {
