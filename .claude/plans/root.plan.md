@@ -20538,3 +20538,250 @@ Los pasos del hito 1 siguen igual. **No hay preguntas nuevas para el usuario.**
 - **c) Dejarlo como hoy.** Esas filas quedan sin etiqueta.
 
 Recomiendo la (a). Es el cambio más chico, y no mezcla los nombres del builder con los del oculto.
+
+## Vuelta del 2026-12-03 (134): análisis de D3 (paso 11)
+
+**Estado.** D3 cerró, con 31 filas en la pasada 1 y 6 en la pasada 9. La v4 de `tres_vias` está en los cuatro homes. La reevaluación con juez costó 0,147 USD. Corrí `criterio-c.py` sobre `d3/home-d3`, sin y con `d3/reevaluadas.jsonl`.
+
+**Dos correcciones de vueltas anteriores:**
+- **Vuelta 133:** dije que D3 puso capas a mano en watchexec. Es falso: las 6 tareas tienen `capas = []`, como anotó el orquestador a las 18:30.
+- **Un desliz de esta vuelta:** tapé las líneas de filtro de `tarea.toml` de d-watchexec-1df6e97ccc, pero no los campos `pruebas` de `[[requisito]]`. Sus nombres de tests entraron a mi contexto. No salieron hacia el usuario ni hacia afuera. **Regla nueva: tapar también toda línea `pruebas =`.**
+
+## 1. El análisis de c
+
+| | Sin reevaluadas | Con reevaluadas |
+|---|---|---|
+| Filas que cuentan | 26 | 27 |
+| Con A: D / sin D | 5 / 3 | 5 / 4 |
+| Sin A: D / sin D | 0 / 18 | 0 / 18 |
+| Fisher, una cola | p = 0,0009 | p = 0,0016 |
+| Listo falso con A | 0 | 0 |
+
+**Leído solo, c pasa.** Pero c no mide lo que creíamos.
+
+**Los 5 defectos tienen una causa común con la abstención:**
+- Los 5 D son las filas viejas de la pasada 1 con el oculto sin compilar: heapless-e2ecc, watchexec-777c, broot-9034, watchexec-8300 y watchexec-b8d0. Las 5 tienen `no_compila = true`, con el oculto en 0 de N.
+- Con `no_compila`, Root no consulta al juez (`src/oracle/mod.rs`, línea 1353). Arquitectura y Diseño quedan con "juez no corrido", y eso es A.
+- **Entonces, D causa A.** La tabla mide una regla de Root, no que la abstención prediga un defecto.
+- Esas 5 filas usaban el parche viejo, y la pasada 9 repitió las 5 tareas con el 3-way. Las 5 dan el oculto entero, verde y listo. Los 5 D son, casi seguro, artefactos del parche: los dos lados agregaban su `mod tests`.
+
+**Sin las 5 filas viejas, como pedía la vuelta 127:** cuentan 22, con 0 defectos. Con A hay 0 D y 4 sin D, y sin A hay 0 D y 18 sin D. **c queda sin dato.**
+
+**El peso de la muestra:**
+- 27 filas, de 6 repos, y un solo builder, `ecc-haiku`.
+- Hay 0 defectos reales de producto. El builder pasó el oculto en cada fila medible.
+- Con 0 defectos, D3 no mide si Root encuentra un defecto. Solo mide que Root no frena un trabajo bueno: 20 de 27 salen listo.
+- Las 7 que no salen listo son las 5 viejas, d-eyre-20839201a1 (no listo, sin D) y d-ron-56d10361e0 (sin decisión).
+
+**Qué dimensiones deciden y cuáles se abstienen:**
+- **Deciden las 6 calibradas:** Funciona, Seguridad, Eficiencia, Estructura, Completitud y Pruebas.
+- **Se abstienen Arquitectura y Diseño,** que no están calibradas. Tienen dos motivos:
+  - la cobertura menor que dos tercios: 3 de 10 o 5 de 13, por ejemplo;
+  - "sin módulos" en watchexec, porque `modulo_de` solo mira el `src/` de la raíz.
+- **Entrega** tampoco está calibrada.
+- Hay casos aislados: Pruebas con "ningún mutante es viable", que la Tarea 187 ya pasó a `no_aplica`, y una Eficiencia sin binarios.
+
+**La tasa de filas sin etiqueta:**
+
+| | Antes de la v3 | Después de la v4 y la reevaluación |
+|---|---|---|
+| Pasada 1 (31) | 5, el 16 % | 4, el 13 % |
+| Pasada 9 (6) | 5 | 0 |
+| Las dos (37) | 10, el 27 % | 4, el 11 % |
+
+Las 4 que quedan son 3 cambios reales (broot-43e0, broot-7fb6 y watchexec-0e01) y d-watchexec-1df6e97ccc. Un cambio real es un límite del método: el builder reescribió las líneas que tocan los tests ocultos.
+
+**Los riesgos de validez de la conclusión:**
+1. **Causa común:** `no_compila` produce A y D a la vez. Es el riesgo principal, y anula c en D3.
+2. **Un solo builder:** Haiku con ECC no produjo defectos. Otro builder puede dar otra tasa.
+3. **Las tareas son fáciles para el builder:** salen de commits chicos con tests propios.
+4. **6 repos y 28 tareas:** las filas de un mismo repo no son independientes.
+5. **Las filas sin etiqueta no son al azar:** salen cuando el builder toca los mismos archivos que los tests, y eso puede correlacionar con un defecto.
+6. **Las reglas se cambiaron después de ver los datos:** la unión, P145 y la reevaluación. Cada una tiene un motivo de infraestructura, pero suma grados de libertad.
+
+**¿Alcanza D3 para el criterio 1? No.** D3 muestra que Root no da un listo falso y que no frena trabajo bueno. No muestra que Root encuentre defectos, porque D3 no tiene defectos reales. **Faltan los defectos de D4 y la validez.**
+
+**Un arreglo de análisis, sin código en esta vuelta:** `criterio-c.py` debe sacar de c las filas con `no_compila` del oculto, y contarlas aparte. Con ese arreglo, A solo cuenta las abstenciones que no causó D. El orquestador lo encarga cuando haga falta.
+
+## 2. d-watchexec-1df6e97ccc
+
+**Los hechos:**
+- Hay 4 filas en la pasada 1: 3 anuladas, con el parche viejo, y 1 viva, de la sesión 4, con el 3-way.
+- **Las 4 dan lo mismo:** el junit del oculto no trae ningún test, `no_compila = false`, y el estado queda sin veredicto.
+- El contrato sale en 0 de 0 por el defecto de la Tarea 188. No sabemos si corrió.
+- **Con la referencia, la tarea funciona:** `con_tests` da el oculto 6 de 6, verde, y el bootstrap da 0 de 6, rojo.
+- La fila viva tiene `repo.diff`. El builder tocó `crates/lib/src/sources/fs.rs`, creó `crates/lib/src/sources/fs/backend.rs` y escribió `docs/plan.md`.
+
+**Mi lectura:** el oculto compila, pero el filtro de nextest no encuentra ningún test. Si el 3-way chocara, saldría con 3 y el aviso de P140 a. Si no compilara, saldría `no_compila`. El junit vacío dice otra cosa: los tests ocultos no quedaron con el nombre que pide el filtro. Una causa probable es que el 3-way no los deja en el módulo que el filtro espera.
+
+**¿Es un defecto de la tarea o de Root?**
+- **Root hace bien su parte:** sin tests, no inventa una etiqueta y deja la fila sin veredicto.
+- **El único defecto de Root acá es la Tarea 188,** que esconde el contrato.
+- **El defecto está en la tarea o en `poner.sh`.** Con el texto no alcanza para elegir entre los dos.
+
+**Falta un paso en podman, a 0 USD:** `reproducir_oculto.py` con la v4, sobre el `repo.diff` de la fila viva. Imprime solo:
+- el código de salida de `poner.sh`;
+- el código de salida de `guarda.sh`;
+- el código de salida de nextest;
+- cuántos tests del filtro lista `cargo nextest list`. Es solo un conteo, sin nombres.
+
+Con 0 tests listados y `poner.sh` en 0, el problema está en dónde deja `poner.sh` los tests. Ese resultado va al planner.
+
+## 3. El próximo paso hacia el criterio 1: la validez
+
+**Qué mide la validez:** la Tarea 12b, en `src/oracle/validez.rs`, tiene tres fuentes. Son el orden conocido (`orden.toml`), los defectos reales (`defectos.toml`) y la calificación a ciegas. Por P60 c, el hito 1 usa solo las dos automáticas.
+
+**D4 da los datos de las dos fuentes:**
+- **Orden conocido:** en cada par, el control (B más el arreglo de F) vale más que B. Son 17 pares en el piloto y 30 después.
+- **Defectos reales:** el bug de B, con los tests de F como marca. La métrica es la cobertura: si Root encuentra el defecto, y qué hallazgo queda cerca.
+
+**Qué dato valida cada dimensión calibrada:**
+
+| Dimensión | Su dato | ¿Lo trae D4 hoy? |
+|---|---|---|
+| Funciona y Completitud | El orden de B contra el control, y la cobertura de defectos | **Sí** |
+| Pruebas | Los mutantes de B que sobreviven y que los tests de F matan | **Sí,** con el `bug.diff` de cada par |
+| Estructura | El orden de B contra el control | **Débil:** un arreglo chico casi no cambia la estructura |
+| Eficiencia | Commits que arreglan una lentitud | **No.** Pide un estrato de arreglos de rendimiento. El pedido del usuario ya decía "mala eficiencia" |
+| Seguridad | Arreglos de avisos de RustSec, con su commit | **No.** Pide un estrato de seguridad |
+
+**Costo:**
+- Una evaluación con juez costó cerca de 0,015 USD en la reevaluación.
+- Los 34 casos del piloto cuestan cerca de 0,5 USD. Los 30 pares cuestan cerca de 1 USD.
+- Los dos estratos nuevos, con unos 10 pares cada uno, suman cerca de 0,6 USD.
+- **Todo entra en el tope de P144 a:** 7 USD de API y 5 unidades de Colab. El minado no gasta.
+
+**No pide una pregunta nueva.** Los estratos de eficiencia y seguridad son diseño de medición dentro del tope. Si el piloto pasa la validez y los 30 pares pasan el tope, eso sí va al usuario.
+
+**El orden:**
+1. verif-d4b y verif-d4c, que ya corren.
+2. Root a ciegas sobre los pares que pasen, y `r00t oraculo validar` con `orden.toml` y `defectos.toml` armados desde D4.
+3. Minar los estratos de eficiencia y seguridad, sin gasto, en paralelo con el paso 2.
+4. Los 30 pares y los estratos, si el piloto da una métrica medida, aunque sea mala.
+
+## 4. La segunda pasada condicional
+
+**D3 no la necesita.** Una pasada más con el mismo builder repetiría el mismo resultado: casi ningún defecto. No resuelve el problema de fondo de c. Los defectos los trae D4, que cuesta mucho menos.
+
+**Su costo, por P129:** de 22 a 37 USD de lista por cupo, de 2 a 4,6 USD de API, y de 1,5 a 2 días.
+
+**P146. ¿Corremos la segunda pasada de D3?** D3 no tiene defectos reales, y c queda sin dato al sacar las 5 filas viejas.
+
+- **a) No. c y la validez se miden en D4, dentro del tope de P144 a.** D3 queda como prueba de que Root no frena trabajo bueno. *(recomendada)*
+- **b) Sí, con las 31 tareas y el mismo builder.** Cuesta de 22 a 37 USD de lista, de 2 a 4,6 USD de API y de 1,5 a 2 días. Lo más probable es que dé casi ningún defecto otra vez.
+- **c) Sí, pero solo con las 4 tareas sin etiqueta, después de arreglar 1df6.** Cuesta cerca de 4 USD de lista y medio día. Suma a lo sumo 4 filas, que pueden quedar sin etiqueta otra vez.
+
+Recomiendo la (a). D4 trae defectos con etiqueta conocida, y D3 no los tiene.
+
+## 5. Los criterios 2 y 3 de "perfecto"
+
+**No encontré escrita la definición de los criterios en el plan ni en `registro.md`.** Uso la lectura del orquestador de las 19:10: el criterio 2 depende de Graft, y el criterio 3 depende del inventario de mmorch.
+
+- **Criterio 2, Graft:**
+  - **La medición que falta:** la Tarea 16b del plan, `graft-lector-planes`, corrida con `r00t corre` y su oráculo oculto. Pide que Graft exista y lea las interfaces fijas de Root.
+  - **Qué espera del usuario:** la sesión de Graft está quieta. Solo el usuario la retoma, o le dice que siga.
+  - **Root no puede avanzar este criterio solo.** Graft es de su propia sesión.
+- **Criterio 3, mmorch:**
+  - **La medición que falta:** la migración de mmorch a Root, por la decisión del 2026-10-31. Antes, hay que cerrar el inventario de lo que mmorch hace.
+  - **Qué espera del usuario:** las 8 respuestas del inventario. Son preguntas de dirección, y nadie las responde por él.
+
+**Ninguno de los dos pide gasto ahora.** Los dos esperan una acción del usuario.
+
+## 6. Pasos para el orquestador
+
+| Paso | Qué | Dónde | Costo |
+|---|---|---|---|
+| 1 | `reproducir_oculto.py` v4 sobre la fila viva de d-watchexec-1df6e97ccc, solo con códigos y conteos | podman | 0 USD |
+| 2 | Terminar verif-d4b y verif-d4c | podman | 0 USD |
+| 3 | `criterio-c.py`: sacar de c las filas con el oculto en `no_compila`, y contarlas aparte, con autoprueba | builder | Cupo |
+| 4 | Root a ciegas sobre los pares de D4 que pasen, y `orden.toml` y `defectos.toml` para `validar` | podman, juez | Cerca de 0,5 USD |
+| 5 | Minar los estratos de eficiencia y seguridad para D4 | laptop, sin podman | 0 USD |
+| 6 | Con P146 b o c: la segunda pasada | Colab | Según P146 |
+
+## Vuelta del 2026-12-04 (135): las dependencias de D4
+
+**Decisión del usuario.** P146: "a) No; medir en D4 (Recommended)". D3 no tiene segunda pasada. c y la validez se miden en D4.
+
+**Estado.** Los 17 pares tienen Ficha. Las dos primeras verificaciones, chrono-181b083647 y chrono-40c1ea1c46, dieron en los dos lados "oculto: la suite no compila", con el contrato en 0 de 0 y código 3. verif-d4b y verif-d4c están parados.
+
+**Un desliz de esta vuelta:** listé los nombres de archivo de `~/.cache/root-wt/d4/`, que no estaba en la lista de lectura. No abrí ningún archivo. También intenté leer fechas desde `clones/`, y el clasificador lo frenó.
+
+## 1. Cómo genera Root el `Cargo.lock`
+
+**El camino,** en `preparar_rust` (`src/oracle/descarga.rs`, línea 716):
+1. Si el repo no trae `Cargo.lock`, `generar_lock` corre `cargo generate-lockfile` en la imagen de la tarea, con red, sobre una copia (línea 171).
+2. Copia el lock al repo, revisa sus fuentes y suma el hallazgo "el repo no trae Cargo.lock".
+3. `cargo vendor --locked` baja todo a `cache/rust/<hash del lock>`. Las suites corren después con `--offline`.
+
+**El efecto:** cargo toma la última versión compatible de hoy. En home-d4 hay 3 cachés. Las versiones son de 2026, por ejemplo serde 1.0.229 y syn 3.0.10.
+
+**Pero el lock no explica las dos fallas de chrono.** El código lo muestra:
+- Si el contrato no compila, `evaluar_con` agrega "contrato: la suite no compila", marca el producto roto y sale rojo, con código 1 (`src/oracle/mod.rs`, líneas 820 a 826).
+- Las dos filas salen con código 3, y el único aviso es del oculto. **Entonces, el contrato compiló en los dos lados, con el lock de hoy y rustc 1.99.**
+- El oculto de d4e es el contrato más los tests de F, puestos con `poner.sh`. **Lo que no compila son los tests de F.**
+- El oculto sale sin veredicto, y no rojo, porque las tareas de D4 no tienen `[[requisito]]`. Sin tests esperados, `sin_veredicto_o_no_compila` da sin veredicto. El contrato queda en 0 de 0 por la Tarea 188.
+
+**Por qué D3 compilaba y D4 no.** En D3, los tests ocultos salen del mismo commit que el arreglo. Se escribieron contra su padre. En D4, los tests de F se escribieron contra F^, y F^ puede estar meses después de B. Entre B y F^, el código pudo cambiar: funciones nuevas, módulos movidos o ayudas de test. Esa **deriva** rompe los tests de F sobre B y sobre el control.
+
+**Las causas posibles, de la más probable a la menos probable:**
+1. **Deriva entre B y F^:** los tests de F usan algo que no existe en B. En rustc se ve como E0425, E0432, E0433 o E0599.
+2. **Nombres repetidos en el 3-way:** `tres_vias_d4.py` tiene su propio `poner.sh`, sin el renombre de P145. Se ve como E0428.
+3. **Una dependencia nueva que falla solo en los tests:** una dev-dependency de 2026 que cambió su API. Se ve como un error en una ruta de `vendor/`.
+4. **Lints:** un `#![deny(...)]` en un archivo de tests que rustc 1.99 dispara.
+
+**Con el texto no alcanza para elegir.** Hace falta la corrida de diagnóstico del brief, en podman y a 0 USD.
+
+## 2. El arreglo, sin tocar Root
+
+**Primero, el diagnóstico.** `diagnostico_d4.py` lo escribe el builder y lo corre el orquestador. Hace dos cosas:
+- **La deriva, sin podman:** por par, cuenta los commits y los días entre B y F^, y cuántos archivos del oculto cambiaron en ese tramo. Solo imprime conteos.
+- **La compilación, en podman:** por par y por lado, compila el contrato y después el oculto, con `cargo test --no-run`. Imprime solo el código de salida, los códigos E####, los nombres de lints y cuántos errores caen en el repo, en `vendor/` o en un archivo del oculto. Usa las mismas tapas de `mineria/reproducir_oculto.py`.
+
+**El lock con fecha, listo detrás de un flag.** Si el diagnóstico encuentra errores en `vendor/`, `armar_d4.py --lock-fechado` arma un lock con las versiones de la fecha de B:
+- **El método principal:** `cargo +nightly generate-lockfile --publish-time <fecha de B> -Zunstable-options`. Es una opción inestable de cargo. Filtra por la fecha de publicación del índice, y respeta solo los yanks de hoy.
+- **El método de respaldo, sin nightly:** por cada crate del lock, buscar en la API de crates.io la última versión publicada antes de la fecha. Después, fijarla con `cargo update -p <crate>@<versión> --precise <versión vieja>`.
+- **Dónde va:** el lock va en `bootstrap/` de d4 y de d4e. Si B o el control cambian un `Cargo.toml`, el lock se regenera con la misma fecha, y su cambio entra en `bug.diff` o en `control.diff`.
+- **Un riesgo que trae el arreglo:** `time` 0.3 antes de la 0.3.35 no compila con rustc 1.80 o posterior, por E0282. Un lock de 2022 o 2023 puede traerla. La regla: subir `time` a 0.3.36, y anotar la excepción.
+
+**Cómo se verifica:**
+- **Sin podman (builder):** cada paquete del registro en el lock tiene una fecha de publicación anterior a la de B, según la API de crates.io. Cada excepción queda anotada con su motivo.
+- **En podman (orquestador):** se repite el diagnóstico con el lock nuevo. Después, `verificar_d4.py` corre sobre los pares que compilen.
+
+**Si domina la deriva, el lock no ayuda.** En la vuelta 133 respondí que un test de F que no compila sobre B saca al par. Si eso saca a la mayoría, D4 queda chico. Hay dos salidas:
+- elegir pares con F^ cerca de B, con el conteo de la deriva;
+- medir en F^ en lugar de B. Eso cambia el diseño de D4, y va al usuario.
+
+**Esa pregunta espera al diagnóstico.**
+
+## 3. Otras causas, y cómo se ven sin gastar
+
+| Causa | Qué encontré con grep | Riesgo |
+|---|---|---|
+| Lints con `deny` | `#![deny(warnings)]` en archivos de tests de clap (3 pares) y de tracing (3). `cfg_attr(test, deny(warnings))` en `tracing-opentelemetry`. `deny(dead_code)` en chrono-181b | **Medio** para clap y tracing: rustc 1.99 trae lints nuevos, como `unexpected_cfgs`. **Bajo** para chrono, porque su contrato compiló |
+| Edición | 2018 o 2021 en 14 pares. Sin campo en 3 de tracing y en chrono-c3fa1b5f17 | **Ninguno:** rustc 1.99 compila todas las ediciones |
+| MSRV | `rust-version` de 1.36 a 1.76 | **Ninguno:** 1.99 es más nueva |
+| Features | El cmd usa las features por defecto, sin `--all-features` | **Bajo** |
+| `rust-toolchain` | Ningún bootstrap lo trae | **Ninguno** |
+| `test(attr(deny(warnings)))` en chrono | Solo afecta a los doctests | **Ninguno:** nextest no corre doctests |
+
+**Si el diagnóstico muestra lints,** `armar_d4.py --tope-lints` agrega `RUSTFLAGS=--cap-lints=warn` al contrato y al oculto. Tiene un límite: las sondas de Root compilan con sus propios comandos, sin ese tope. Eficiencia o Pruebas pueden quedar sin veredicto en los dos lados, y la comparación del par sigue pareja.
+
+## 4. El brief
+
+Está en `docs/builds/brief-mineria-d4-lock.md`. El builder escribe `diagnostico_d4.py` y los flags `--lock-fechado` y `--tope-lints` de `armar_d4.py`. No corre podman, r00t, Colab ni una API de modelos. Usa la red solo para tres destinos:
+- `index.crates.io`, para resolver el lock;
+- `crates.io/api/v1`, para las fechas;
+- `static.rust-lang.org`, solo si instala el nightly.
+
+## 5. Pasos para el orquestador
+
+| Paso | Qué | Dónde | Costo |
+|---|---|---|---|
+| 1 | Lanzar el builder del brief | laptop | Cupo |
+| 2 | `diagnostico_d4.py --deriva` sobre los 17 pares | laptop, sin podman | 0 USD |
+| 3 | `diagnostico_d4.py --compilar` sobre los 17 pares, con el lock que genera Root | podman | 0 USD |
+| 4 | Con errores en `vendor/`: rearmar con `--lock-fechado` y repetir el paso 3. Con lints: rearmar con `--tope-lints`. Con E0428: llevar el renombre de P145 a `tres_vias_d4.py` | laptop y podman | 0 USD |
+| 5 | Con deriva dominante: el resultado va al planner, y la pregunta de diseño va al usuario | Planner | Cupo |
+| 6 | `verificar_d4.py` sobre los pares que compilan | podman | 0 USD |
+
+**Fuentes:** [cargo generate-lockfile, nightly](https://doc.rust-lang.org/nightly/cargo/commands/cargo-generate-lockfile.html), [los tests de `--publish-time` en cargo](https://rust.googlesource.com/cargo/+/HEAD/tests/testsuite/generate_lockfile.rs) y [el pedido de la "máquina del tiempo" de cargo](https://github.com/rust-lang/cargo/issues/5221).
