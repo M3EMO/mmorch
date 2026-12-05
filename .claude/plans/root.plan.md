@@ -20785,3 +20785,113 @@ Está en `docs/builds/brief-mineria-d4-lock.md`. El builder escribe `diagnostico
 | 6 | `verificar_d4.py` sobre los pares que compilan | podman | 0 USD |
 
 **Fuentes:** [cargo generate-lockfile, nightly](https://doc.rust-lang.org/nightly/cargo/commands/cargo-generate-lockfile.html), [los tests de `--publish-time` en cargo](https://rust.googlesource.com/cargo/+/HEAD/tests/testsuite/generate_lockfile.rs) y [el pedido de la "máquina del tiempo" de cargo](https://github.com/rust-lang/cargo/issues/5221).
+
+## Vuelta del 2026-12-04 (136): la validez con D4
+
+**Estado.** La regla F2P de SWE-bench está en `verificar_d4.py`. De 10 pares rearmados, pasan 4: tracing-5cd4b57142, tracing-37c2434f21, json-236cc8247d y chrono-557bcd5f44. Corren 6 pares nuevos.
+
+## 1. Los casos de `oraculo validar`
+
+**Qué hace `validar`** (`src/oracle/validez.rs`, línea 236): lee la carpeta `--casos`. Evalúa cada repo con `evaluar_por_nombre(tarea, ruta)`, con la tarea de `$ROOT_HOME/oraculos/` y las opciones por defecto. Guarda cada veredicto en `<casos>/veredictos/<repo>.json`, y escribe `<casos>/validez.json`. Cada archivo es opcional, y una métrica sin datos queda sin medir.
+
+**`orden.toml`.** Cada `[[par]]` lleva cuatro campos, y no acepta otros:
+- `tarea`, el nombre de la tarea en `oraculos/`;
+- `mejor` y `peor`, rutas de repo relativas a `--casos`;
+- `fuente`, de dónde sale el orden.
+
+`ordena` compara primero la decisión, después `global` y al final la completitud. Un empate cuenta como fallo, y el umbral es 1,0.
+
+**`defectos.toml`.** Cada `[[defecto]]` lleva estos campos, y tampoco acepta otros:
+- `tarea` y `repo`, el repo relativo a `--casos`;
+- `archivo` y `linea`, el lugar del defecto;
+- `fuente` y `detalle`, obligatorios;
+- `test`, opcional.
+
+Root encuentra el defecto si un hallazgo cae en el mismo archivo, a 3 líneas o menos. Con `test`, también cuenta si ese test está en `ocultos_fallidos` o `contrato_fallidos`. El umbral del recall es 0,8.
+
+**`ciego/`** no se usa. Por P60 c, el hito 1 no tiene calificación del usuario.
+
+**Cómo se arma cada caso de D4:**
+- **La tarea es `d4-<par>`, la tarea a ciegas.** Su oculto es el contrato, así que Root no ve los tests de F. `d4e-<par>` solo sirvió para la etiqueta.
+- **Dos repos por par:** `repos/<par>-bug`, que es `bootstrap/` más `bug.diff`, y `repos/<par>-control`, que es `bootstrap/` más `control.diff`. Se arman igual que en `verificar_d4.py`.
+- **`orden.toml`:** un par por par válido, con `mejor` igual al control y `peor` igual a bug. La `fuente` dice "D4: F2P n" y solo lleva el conteo.
+- **`defectos.toml`:** el lugar del defecto son las líneas culpables del SZZ en el árbol de B. El script corre `git blame --porcelain` sobre F^ en las líneas que F borra o cambia. Se queda con las líneas cuyo origen es B, y toma el número de línea y la ruta en B que da el blame. Las líneas contiguas se juntan en un bloque, y cada bloque es un `[[defecto]]` en el centro del bloque.
+- **Sin `test`.** Con la tarea a ciegas, los tests de F no corren, así que `test` nunca daría rojo. Además, así ningún nombre de test entra a los casos.
+- **Qué marca el defecto real:** que el par tenga F2P de 1 o más, que es la etiqueta externa, y la línea del SZZ, que es el lugar. El conteo de F2P va en `detalle`, sin nombres.
+- **El recall por par:** el recall de Root cuenta bloques. Un guion aparte agrupa los bloques por par: el par cuenta como encontrado si Root halla algún bloque.
+
+**Lo que espero, dicho antes de medir:** el contrato pasa en los dos lados, porque el bug escapó a los tests. Sin el juez, los dos lados casi empatan, y la exactitud de orden queda baja. Solo el juez de Diseño, que compara el código con la Ficha, puede ver un bug de lógica. Ese resultado es lo que D4 debe medir, aunque salga mal.
+
+## 2. Dónde corre
+
+**`validar` necesita un motor de contenedor:** podman, o bwrap con `ROOT_CONTENEDOR_MODO=bwrap`. **El juez es opcional:**
+- sin clave, Diseño y Arquitectura quedan sin veredicto, y el recall sale solo de las sondas;
+- con clave, el juez puede marcar líneas, y su costo es cerca de 0,015 USD por evaluación.
+
+Un piloto de 10 pares son 20 evaluaciones, menos de 1 USD. `validar` no tiene `--tope-usd`, así que el tope sale del número de casos.
+
+**La laptop es mejor que Colab:**
+- `verificar_d4.py` ya corrió con podman en la laptop. Colab usa bwrap, y un motor distinto entre la verificación y la medición suma una diferencia.
+- Llevar `validar` a Colab pide empaquetar el home, la imagen y la carpeta de casos, más una prueba de que el runtime lee Colab Secrets. Eso suma cerca de un día.
+- **Pero la clave en la laptop solo está aprobada para `reevaluar.py`, por P143 a.** Por eso va al usuario: P147.
+
+**Orden propuesto:** primero `validar` sin clave, a 0 USD, como línea base. Después, con la respuesta de P147, la misma carpeta con el juez. La diferencia entre las dos corridas muestra qué agrega el juez.
+
+## 3. El piloto con menos de 10 pares
+
+**El piloto espera a 10 pares, como dice P144 a.** Mientras tanto, `validar` sin clave sobre los 4 pares sirve de prueba de humo de los casos, a 0 USD. No cuenta como piloto.
+
+**Cómo llegar a 10, sin gasto:**
+1. **El renombre de P145 en `tres_vias_d4.py`.** Es el paso 4 de la vuelta 135. compilar-d4b mostró que itertools-087be29951, clap-67f47c5618, rayon-1222cbeb1f y chrono-89cafd4cac chocan en el 3-way. Es la ganancia más barata.
+2. **El nombre repetido de clap-67f47c5618 en `pares.json`:** el par se renombra con un sufijo, y se rearma.
+3. **Minar ya:** 25 F más en clap, que tiene cerca de 66 candidatos libres, y en tracing, que tiene 14. Hoy pasa cerca del 40 % de los pares armados, así que 25 pares dan unos 10 más. regex no tiene pares útiles, así que sale.
+
+**Los diagnósticos, sin gasto:**
+- **itertools-087be29951:** su fila dice "oculto sin etiqueta: los tests ocultos no entran". Es el choque del 3-way, y no la falta de junit. `mineria/choques_3w.py` sobre sus archivos lo clasifica sin podman. El renombre del punto 1 debería recuperarla.
+- **toml-f3dec32b25:** compila el contrato y el oculto en los dos lados, según compilar-d4b. Pero `r00t` sale con 3 sin escribir un veredicto. **El fallo está en Root o en la tarea, no en la compilación.** `verificar_d4.py` descarta el stderr, con `stderr=subprocess.DEVNULL` en la línea 146. El paso: correr `r00t oraculo evaluar` una vez sobre ese par, guardar el stderr y mostrar solo su primera línea, con los nombres tapados. Cuesta 0 USD y unos minutos de podman. Tiene dos rasgos únicos: es el único bootstrap con `Cargo.lock` y el único con `[workspace.lints]`.
+- **tracing-a3868af664 y tracing-b1123e4315:** el contrato no compila en el lado bug, y sí compila en el control. Quedan fuera por la regla F2P. Es correcto: sin contrato en B, no hay comparación.
+- **clap-4a694f3592, toml-9aacd69aa2 y json-e759c5b64e, con F2P 0:** los tests de F también pasan en B, así que el SZZ eligió mal a B. Salen, como en SWE-bench.
+
+## 4. Los estratos de eficiencia y seguridad
+
+**Eficiencia:**
+- **Cómo se mina:** con `gh` de solo lectura, en los repos del sorteo. Se buscan F con "perf", "regression", "slow", "faster" o "O(n" en el mensaje o la PR, que toquen código de producción. B sale del mismo SZZ.
+- **La marca externa:** el benchmark del propio repo, de criterion o divan. El par vale si el benchmark tocado mejora un 10 % o más del lado bug al control.
+- **Costo:** correr el benchmark es CPU en podman, a 0 USD, con unos minutos por par.
+- **Un límite:** la sonda de Eficiencia de Root mide la suite de tests. Una lentitud que solo muestra un benchmark puede no verse ahí. Ese es justamente el dato que falta.
+
+**Seguridad:**
+- **Cómo se mina:** con `advisory-db` de RustSec, que ya está en `home-d4/cache/rustsec`. Se buscan avisos de un crate con repo en GitHub, con `patched` y una referencia al commit o la PR del arreglo. F es ese arreglo, y B sale del SZZ.
+- **La marca externa:** el aviso mismo, con su id y su categoría.
+- **Una segunda clase, más fácil de medir:** un lock con una versión vulnerable contra el mismo lock con la versión corregida. La sonda de RustSec de Root debería verlo. Pero ese par lo inyectamos nosotros, y mide al inyector. Va aparte, y no cuenta para la validez.
+- **Costo:** 0 USD, con red a GitHub y a crates.io.
+
+Los estratos se minan en paralelo, después del piloto principal. Se arman con la regla F2P cuando el arreglo trae tests. Si no los trae, se usa la marca externa.
+
+## 5. El brief
+
+Está en `docs/builds/brief-validez-d4.md`. El builder escribe `casos_d4.py`, que arma la carpeta de casos, y `resumen_validez_d4.py`, que resume `validez.json` por par. Los dos llevan autoprueba. El builder no corre podman, `r00t`, Colab ni una API.
+
+## 6. Pregunta al usuario
+
+**P147. ¿Dónde corre `oraculo validar` con el juez?** El juez es la única parte de Root que puede ver un bug de lógica en D4. Cuesta cerca de 0,015 USD por evaluación: menos de 1 USD el piloto, y menos de 3 USD los 30 pares. Entra en el tope de P144 a.
+
+- **a) En la laptop, con la clave del `.env` exportada solo para el proceso de `validar`, como P143 a, con tope de 1 USD para el piloto.** Usa podman, igual que la verificación. *(recomendada)*
+- **b) En Colab, con la clave por Colab Secrets.** Pide empaquetar `validar` para Colab y probar que el runtime lee Secrets, cerca de un día más. Corre con bwrap, distinto de la verificación. Usa de 1 a 2 unidades.
+- **c) Sin juez.** Cuesta 0 USD. Mide solo la parte determinista de Root, y es probable que el recall dé cerca de 0.
+
+Recomiendo la (a). Usa el mismo motor que la verificación, y su riesgo es el mismo que ya aprobaste en P143 a.
+
+## 7. Pasos para el orquestador
+
+| Paso | Qué | Dónde | Costo |
+|---|---|---|---|
+| 1 | Lanzar el builder de `brief-validez-d4.md` | laptop | Cupo |
+| 2 | Renombre de P145 en `tres_vias_d4.py`, y el par repetido de clap | builder de minería | Cupo |
+| 3 | Minar 25 F más en clap y tracing | laptop, `gh` de solo lectura | 0 USD |
+| 4 | `r00t oraculo evaluar` sobre toml-f3dec32b25, con el stderr guardado | podman | 0 USD |
+| 5 | `casos_d4.py` sobre los pares válidos, y `validar` sin clave como humo | podman | 0 USD |
+| 6 | Con 10 pares: `validar` sin clave y, según P147, con el juez | laptop o Colab | Menos de 1 USD |
+| 7 | Minar los estratos de eficiencia y seguridad | laptop | 0 USD |
+
+**Decisión del usuario.** P147: "a) Laptop, tope 1 USD (Recommended)". `validar` corre en la laptop con podman. La clave del juez se exporta solo para ese proceso. El piloto tiene un tope de 1 USD.
