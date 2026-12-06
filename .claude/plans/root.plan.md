@@ -20895,3 +20895,253 @@ Recomiendo la (a). Usa el mismo motor que la verificación, y su riesgo es el mi
 | 7 | Minar los estratos de eficiencia y seguridad | laptop | 0 USD |
 
 **Decisión del usuario.** P147: "a) Laptop, tope 1 USD (Recommended)". `validar` corre en la laptop con podman. La clave del juez se exporta solo para ese proceso. El piloto tiene un tope de 1 USD.
+
+## Vuelta del 2026-12-04 (137): el inventario de mmorch
+
+**Decisión del usuario.** Respuesta literal: "Sí, las 8". Acepta las 8 recomendaciones del orquestador para el inventario del 2026-12-01:
+1. La bóveda vive en `~/Proyectos/boveda`. El CLAUDE.md global apunta a su tool en vez de `mmorch_vault_write`.
+2. `remember` y el job `memory/distill` se retiran. `recall` pasa a ser la búsqueda de la bóveda.
+3. `adversarial_verify`, `ensemble_verify` y la skill `verify-cross` se retiran.
+4. Graft decide entre tarea grande y chica. `cynefin` se retira.
+5. `innovate` se retira.
+6. `canal` se retira.
+7. `autoresearch` va a Root, junto con la automejora. Hasta entonces, queda en mmorch como biblioteca.
+8. `impacto_hook.py` pasa a `~/.claude/hooks/`, sin depender de mmorch.
+
+**Efecto en el criterio 3.** Quedan tres migraciones: la bóveda, el hook y autoresearch. Las otras siete capacidades se retiran.
+
+## Vuelta del 2026-12-04 (138): el plan de migración de mmorch
+
+**Decisión del usuario (vuelta 137), literal: "Sí, las 8".**
+- **Migran tres capacidades:**
+  - la bóveda pasa a `~/Proyectos/boveda`, con `recall` como su búsqueda;
+  - `impacto_hook.py` pasa a `~/.claude/hooks/`, sin mmorch;
+  - `autoresearch` pasa a Root con la automejora, y hasta entonces queda en mmorch como biblioteca.
+- **Se retiran ocho:** `remember`, `memory/distill`, `adversarial_verify`, `ensemble_verify`, la skill `verify-cross`, `cynefin`, `innovate` y `canal`.
+
+## 1. Lo que hoy llama a mmorch
+
+| Quién llama | Qué llama | Destino |
+|---|---|---|
+| `settings.json`, `SessionStart` | `autoregister_project.py`, con el venv de mmorch | **Sin decidir:** no estaba entre las 8. Ver P148 |
+| `settings.json`, `PreToolUse` (Write, Edit, MultiEdit, NotebookEdit) | `impacto_hook.py hook`, **dos veces, repetido** | Migra |
+| `settings.json`, `PostToolUse` (Write, Edit, MultiEdit) | `impacto_hook.py post`, **dos veces, repetido** | Migra |
+| `settings.json`, `permissions.deny` | `Edit(.../orchestration/.env)` | Queda. Es una protección, no una dependencia |
+| MCP `mmorch` en `~/.claude.json` (no lo leí; el dato sale del inventario del 2026-12-01) | Unos 35 tools. En uso: `vault_write`, `recall` e `innovate` | La bóveda migra. El resto se retira al quitar el registro |
+| CLAUDE.md global, línea 28 | `mmorch_vault_write` | Migra a la bóveda |
+| CLAUDE.md global, línea 35 | `~/.claude/orchestration/docs/coding-principles.md` | **Sin decidir:** es un documento dentro de mmorch. Ver P148 |
+| Skill `research`, línea 12 | `mmorch_vault_write` | Migra a la bóveda |
+| Skill `new-project`, líneas 13, 17 y 50 | Doc `estructura-md.md` de mmorch, "server mmorch" y `mmorch_vault_write` | La bóveda migra. El doc queda **sin decidir** (P148) |
+| Skill `project` | Servidor HTTP de mmorch, `mmorch_cynefin`, `mmorch_review_code` y `workflow_race` | **Sin decidir:** `cynefin` se retira, y esta skill depende de él. Ver P148 |
+| Skill `autoresearch` | `mmorch.hillclimb`, como biblioteca | Queda hasta la automejora |
+| Skill `verify-cross` | — | **No existe en disco.** No está en `~/.claude/skills/` ni en los plugins. No hay nada que borrar |
+| Timers de systemd del usuario y cron | Ninguno de mmorch: solo `grabar-clase` y `systemd-tmpfiles` | Nada |
+| `never-edit.txt` | `**/orchestration/goal.md` y `goal.hash` | Queda: protege a mmorch, que sigue de solo lectura |
+| Root, `src/importar.rs` (`r00t importar-mmorch`) | Lee `logs/metrics.jsonl` de mmorch, en solo lectura | Queda: lee datos viejos, y no usa una capacidad de mmorch |
+
+**Un hallazgo:** los dos comandos de impacto aparecen dos veces cada uno, en el mismo grupo. Cada edición de un `.py` corre el informe dos veces. El cambio de `settings.json` deja uno de cada uno.
+
+## 2. La bóveda
+
+**Lo que ya tiene `~/Proyectos/boveda`,** en el commit f51cb22:
+- el paquete, la CLI y un MCP `boveda` con dos tools: `vault_write` y `vault_search`;
+- el hook `hooks/indice_sesion.py`, la métrica `notas/uso.jsonl` y 11 tests.
+- Las notas se copiaron el 2026-12-01: hay 304 en la bóveda y 319 en el vault de mmorch.
+
+**Lo que falta:**
+1. **Las notas nuevas:** unas 15 notas se escribieron en mmorch después de la copia. Un guion copia las que faltan sin pisar ninguna, y lista los choques.
+2. **El registro del MCP:** `claude mcp add --scope user boveda -- uv run --project ~/Proyectos/boveda python -m boveda.mcp_server`. Lo corre el orquestador, y aplica desde la próxima sesión.
+3. **El CLAUDE.md global, línea 28:** "Va a la bóveda con el tool `vault_write` del MCP `boveda`, con tag de proyecto."
+4. **Las skills `research` y `new-project`:** el mismo cambio de nombre del tool.
+5. **`recall` como búsqueda:** `vault_search` busca en las notas. `mmorch_recall` buscaba además en `memory.duckdb`, que no migra. Se pierden los episodios de memoria viejos, y quedan las notas.
+6. **El hook de índice:** registrarlo es opcional. Recomiendo no hacerlo todavía, para no sumar texto a cada sesión.
+
+**Cómo se prueba,** en una sesión nueva:
+- una escritura real con `vault_write`, y que la nota aparezca en `notas/` con su MOC;
+- una búsqueda real con `vault_search`, que la encuentre;
+- dos líneas nuevas en `notas/uso.jsonl`: una `escribir` y una `buscar`.
+- **La métrica:** `jq -r .op notas/uso.jsonl | sort | uniq -c`, una vez por semana. En mmorch había 110 escrituras contra 9 búsquedas. La métrica no tiene umbral: solo muestra si la bóveda se lee.
+
+## 3. El hook de impacto
+
+**Qué arrastra hoy:**
+- `scripts/impacto_hook.py` arma un paquete `mmorch` falso, para no correr su `__init__`, y llama a `mmorch.impacto.main`.
+- `mmorch/impacto.py`, de 421 líneas, usa la stdlib y tres módulos hermanos: `impacto_costo.py`, `impacto_indirecto.py` e `impacto_externo.py`. Los tres usan solo la stdlib. Son 1005 líneas en total.
+- **Dos ataduras a mmorch:**
+  - `_log` escribe en `logs_dir()` de `mmorch/paths.py`, que lee `MMORCH_HOME`;
+  - los parsers de TypeScript y Java usan `tree_sitter`, `tree_sitter_typescript` y `tree_sitter_java` del venv de mmorch.
+- El estado temporal va a `$TMPDIR/mmorch_impacto/`.
+- **Tests:** son cuatro archivos de mmorch, con 409 líneas.
+
+**Cómo queda autónomo:**
+- un paquete `~/.claude/hooks/impacto/`, con los cuatro módulos copiados, imports relativos y un `__main__.py` que conserva el fail-open;
+- el log va a `~/.claude/logs/impacto.jsonl`, y el temporal a `$TMPDIR/impacto/`;
+- un venv propio, `~/.claude/hooks/impacto/.venv`, con las mismas versiones de tree-sitter que el venv de mmorch: 0.26.0, java 0.23.5 y typescript 0.23.2. Sin ese venv, `.py` sigue andando y TS y Java callan, como hoy ante un fallo;
+- los cuatro tests portados, más una prueba de equivalencia: el mismo evento de hook da el mismo informe en mmorch y en la copia, línea por línea.
+
+**El cambio exacto de `settings.json`:**
+- `hooks.PreToolUse[1].hooks[1]` y `[2]` pasan a una sola entrada: `"command": "\"/home/mpera/.claude/hooks/impacto/.venv/bin/python\" -m impacto hook"`, con `cwd` en `~/.claude/hooks`, o con `PYTHONPATH` puesto en el comando. El `statusMessage` queda "informe de impacto".
+- `hooks.PostToolUse[0].hooks[0]` y `[1]` pasan a una sola entrada, igual, con `post`. El `statusMessage` queda "chequeo de costo".
+- `hooks.SessionStart[0]` se decide en P148.
+
+## 4. Los retiros, sin tocar mmorch
+
+**El método:** mmorch queda de solo lectura, así que nada se borra adentro. Se corta el acceso desde afuera, en dos pasos reversibles:
+1. **Bloquear primero:** `permissions.deny` de `settings.json` suma `mcp__mmorch__remember`, `mcp__mmorch__adversarial_verify`, `mcp__mmorch__ensemble_verify`, `mcp__mmorch__cynefin`, `mcp__mmorch__innovate` y `mcp__mmorch__canal`.
+2. **Quitar el registro después:** con la bóveda probada, `claude mcp remove --scope user mmorch`. Así se van juntos los tools retirados y los dos que migraron.
+
+| Capacidad | Cómo se retira | Qué se rompe |
+|---|---|---|
+| `remember` | Bloqueo, y después el MCP fuera | No se guardan episodios nuevos en `memory.duckdb` |
+| `memory/distill` | No es un timer: corre dentro de mmorch, llamado por `remember`. Se apaga con el MCP | Deja de crecer en `metrics.jsonl`. Esa es la prueba de que se apagó |
+| `adversarial_verify` y `ensemble_verify` | Bloqueo, y después el MCP fuera | Nada: su última llamada fue el 2026-10-14 |
+| Skill `verify-cross` | No existe en disco | Nada |
+| `cynefin` | Bloqueo, y después el MCP fuera | **El paso 2 de la skill `project`.** Ver P148 |
+| `innovate` | Bloqueo, y después el MCP fuera | Se pierde una herramienta usada dos veces, el 2026-11-30. Ninguna skill la llama |
+| `canal` | Bloqueo, y después el MCP fuera | Nada: no tiene llamadas registradas |
+
+**Ningún paso toca `never-edit.txt`** ni un archivo de su lista. `settings.json`, el CLAUDE.md global y las skills no están en la lista.
+
+## 5. La medición del criterio 3
+
+**La prueba es un guion: `~/.claude/scripts/sin_mmorch.py`.** Busca dependencias de mmorch en todo lo que se ejecuta o se carga, y sale con 0 solo si no encuentra ninguna fuera de las excepciones.
+
+**Qué busca:** las cadenas `mmorch`, `.claude/orchestration` y `MMORCH_`.
+- **Dónde:**
+  - los comandos de hooks de `settings.json`;
+  - los nombres de servidores MCP de `~/.claude.json` y de `settings.json`, sin leer otros campos;
+  - el CLAUDE.md global;
+  - `~/.claude/skills/*/SKILL.md`;
+  - `~/.claude/hooks/`;
+  - las units de `~/.config/systemd/user/` y el crontab del usuario.
+- **Excepciones permitidas:** la skill `autoresearch`, como biblioteca, hasta la automejora; las líneas de `never-edit.txt`; y las entradas de `permissions.deny`, que son protecciones.
+
+**Tres chequeos de función,** además de la búsqueda:
+- el MCP `boveda` está registrado;
+- `notas/uso.jsonl` tiene al menos una escritura y una búsqueda posteriores a la migración;
+- el hook nuevo responde a un evento de prueba con un informe.
+
+**Qué imprime:** una línea por chequeo, con `ok` o el nombre del archivo que falla. Nunca imprime valores de configuración ni claves.
+
+**Hoy saldría con 1:** fallan los hooks, el MCP, el CLAUDE.md y las skills `research`, `new-project` y `project`.
+
+## 6. El orden
+
+| Paso | Qué | Quién | Toca `never-edit` |
+|---|---|---|---|
+| 1 | El hook autónomo, la sincronización de notas y `sin_mmorch.py`, con autopruebas (brief) | Builder | No |
+| 2 | Revisar el diff del builder y correr sus autopruebas | Orquestador | No |
+| 3 | Registrar el MCP `boveda` | Orquestador, con el comando a la vista | No |
+| 4 | `settings.json`: el hook nuevo, sin repetidos, más el bloqueo de los tools retirados | Orquestador, con el diff a la vista | No |
+| 5 | CLAUDE.md global, línea 28, y las skills `research` y `new-project` | Orquestador, con el diff a la vista | No |
+| 6 | Sesión nueva: una escritura y una búsqueda reales en la bóveda | Orquestador | No |
+| 7 | Con P148: el hook de registro, la skill `project` y los dos documentos | Orquestador | No |
+| 8 | Quitar el registro del MCP `mmorch` | Orquestador | No |
+| 9 | `sin_mmorch.py`, que debe salir con 0 | Orquestador | No |
+
+**El brief** está en `docs/builds/brief-migracion-mmorch.md`.
+
+## 7. Pregunta al usuario
+
+**P148. Tres dependencias de mmorch no estaban entre las 8. ¿Qué hacemos con ellas?**
+- el hook `SessionStart` `autoregister_project.py`, que solo alimenta el dashboard de mmorch;
+- la skill `/project`, que necesita el servidor HTTP de mmorch y `cynefin`;
+- dos documentos dentro de mmorch: `coding-principles.md`, que nombra el CLAUDE.md global, y `estructura-md.md`, que nombra `new-project`.
+
+- **a) Retirar el hook. Pausar `/project` hasta que exista Graft, renombrando su carpeta a `project.pausada` sin borrarla. Copiar los dos documentos a `~/.claude/docs/` y apuntar ahí.** El criterio 3 queda medible. *(recomendada)*
+- **b) Retirar el hook y copiar los documentos, pero dejar `/project` como excepción del criterio 3,** igual que `autoresearch`. La skill sigue rota sin el servidor y sin `cynefin`.
+- **c) Dejar las tres como están.** El criterio 3 no puede salir con 0 hasta resolverlas.
+
+Recomiendo la (a). El inventario no encontró evidencia de que el servidor de `/project` corra hoy, y el SDLC es trabajo de Graft.
+
+## Vuelta del 2026-12-05 (139): calibrar las tareas de D4
+
+**Hallazgo del orquestador.** La prueba de humo de `validar` sin clave, en `d4/casos-humo2`, dio un solo veredicto en 2 horas. Ese veredicto trae las 9 dimensiones sin calibrar, con "ningún caso aplicable en las tareas medidas".
+
+**El código contradice una parte del hallazgo.** Root no calibra por tarea, y las tareas de D3 nunca se calibraron una por una. La causa es otra, y su arreglo cuesta 0 USD.
+
+## 1. Cómo se calibró D3
+
+**Root calibra por versión, no por tarea** (`src/oracle/calibra.rs`, `version_en`, línea 302). Para cada dimensión, suma las filas de todas las tareas de `calibracion.json`. Una fila cuenta con dos condiciones:
+- la huella del juez es la actual;
+- el `tarea_hash` de la fila es igual al hash del `tarea.toml` de esa tarea, leído en `<home>/oraculos/<tarea>/tarea.toml` (`hash_actual`, línea 470).
+
+**Las filas que hay:** `calibracion.json` del home real tiene 153 filas de 5 tareas: memora, brasa, s2-t1, s2-t2 y s2-t3. `home-dataset` tiene 131 filas de las mismas 5. **No hay ninguna fila de una tarea `d-*`.** D3 salió con 6 dimensiones calibradas porque el home real tiene los oráculos de esas 5 tareas.
+
+**Cómo se hicieron esas filas,** según `registro.md`:
+- memora y brasa: con `r00t oraculo calibrar` en la laptop. Por ejemplo, Diseño de memora tardó 3213 s y costó 2,11 USD de juez. Pruebas de brasa tardó 7 h 57 min, sin LLM.
+- Eficiencia de s2-t1 a s2-t3: con `r00t colab calibrar` en Colab, por P111 b. `calibrar-161b` tardó 3286 s y costó cerca de 0,07 unidades por trabajo.
+- El juez de Diseño, por P107 a: con `r00t colab importar` de la vuelta de P107.
+
+**La causa del humo:** `home-d4` copió `calibracion.json` del home real, byte por byte. Pero su `oraculos/` solo trae tareas `d4-*` y `d4e-*`. Para las 5 tareas calibradas, `hash_actual` no encuentra `tarea.toml` y descarta la fila. Ninguna fila cuenta, y nada calibra.
+
+**Comprobado por hash:** las filas vigentes de s2-t1, s2-t2 y s2-t3 tienen el sha256 del `tarea.toml` del home real. Las filas de memora y brasa no traen `tarea_hash`.
+
+## 2. Calibrar D4
+
+**No hace falta calibrar las tareas `d4-<par>`.** Alcanza con que `home-d4` tenga los oráculos de las 5 tareas calibradas:
+1. Copiar `~/.local/share/root/oraculos/{memora,brasa,s2-t1,s2-t2,s2-t3}` a `home-d4/oraculos/`, con `cp -a --reflink=auto`, sin enlaces.
+2. Comprobar que el sha256 de cada `tarea.toml` copiado es igual al `tarea_hash` de sus filas vigentes.
+3. Correr `r00t oraculo estado` con `ROOT_HOME=home-d4`. Debe dar las mismas 6 dimensiones calibradas que Z7: Funciona, Seguridad, Eficiencia, Estructura, Completitud y Pruebas.
+
+**Costo:** 0 unidades y 0 USD. No supera el tope de P144 a, así que no hace falta una pregunta.
+
+**Calibrar las tareas `d4-*`** sumaría filas nuevas a la versión. Costaría como memora o s2: horas por dimensión, unidades de Colab para Eficiencia y USD de juez para Diseño. No es necesario para el criterio 1, y además cambiaría la calibración de producción con tareas de la medición. **No lo recomiendo.**
+
+## 3. ¿Validez con o sin calibrar?
+
+**El criterio 1, literal:** "Root calibra las seis dimensiones con validez medida, sin filas inválidas por defectos propios." La validez se mide sobre el Root que calibra las seis dimensiones.
+
+**Sin calibrar, la medición no vale como línea base:**
+- `global` sale vacío, porque solo suma dimensiones calibradas. `ordena` cae entonces a la completitud, que tampoco tiene nivel.
+- Por P135 b, una dimensión sin calibrar no frena la decisión. Sin ninguna calibrada, la decisión sale de reglas sueltas, como el bloqueo por seguridad.
+- Eso mide otro Root, no el de producción.
+
+**La línea base que sí sirve es sin juez contra con juez,** las dos con la calibración. La humo2 solo probó que los casos se arman y que `validar` corre.
+
+**Un dato del veredicto de humo:** el control de chrono-557bcd5f44 sale bloqueado por tres avisos de RustSec en su `Cargo.lock`. Son dependencias viejas, iguales en los dos lados del par. El bloqueo es correcto, pero empata las decisiones. Entonces el orden se decide por `global`, y eso exige la calibración.
+
+## 4. El tiempo de `validar`
+
+**El costo por evaluación:** chrono tardó más de una hora. Cada evaluación corre:
+- el contrato y el oculto, 3 veces cada uno, porque `repeticiones = 3`;
+- la muestra de mutantes de Pruebas;
+- las corridas de referencia de Eficiencia.
+
+**Para 20 evaluaciones:** de 20 a 30 horas en serie. Es viable en la laptop, en un día y medio, con dos cambios:
+- **Una carpeta de casos por par.** `validar` guarda cada veredicto, pero no lo reusa al correr de nuevo: su caché vive solo en memoria. Un corte hoy pierde todo. Con una carpeta por par, un corte pierde solo un par, y el resumen junta las carpetas.
+- **En serie, no en paralelo.** Eficiencia mide la carga ajena. Dos evaluaciones a la vez se ensucian.
+
+**Un riesgo de validez, sin pregunta:** Eficiencia se calibró en Colab, por P111 b, y en la laptop mide con otra carga. El aviso "mayor carga ajena: 2,17 núcleos de 8" ya aparece. Los bugs de D4 son de lógica, así que Eficiencia pesa poco en esta medición. Queda anotado para el estrato de eficiencia.
+
+**Colab no conviene ahora.** `validar` no tiene un transporte a Colab, y `r00t colab calibrar` descarta las claves a propósito (`es_permitida`). Llevarlo a Colab pide empaquetar y probar Colab Secrets. **P147 a sigue igual, y no hace falta una pregunta.**
+
+## 5. El brief
+
+Está en `docs/builds/brief-calibra-d4.md`. El builder escribe dos cosas:
+- `preparar_home_d4.py`, que copia y comprueba los oráculos de las tareas calibradas;
+- el modo `--por-par` de `casos_d4.py`, con el resumen de varias carpetas.
+
+## 6. Pasos para el orquestador
+
+| Paso | Qué | Dónde | Costo |
+|---|---|---|---|
+| 1 | Lanzar el builder del brief | laptop | Cupo |
+| 2 | `preparar_home_d4.py --aplicar`, y después `r00t oraculo estado` con `ROOT_HOME=home-d4`: deben salir las 6 calibradas | laptop, sin podman | 0 USD |
+| 3 | `casos_d4.py --por-par` sobre los pares válidos | laptop | 0 USD |
+| 4 | `validar` sin clave, un par por vez, en serie | podman | 0 USD |
+| 5 | Con 10 pares: `validar` con el juez por P147 a, y `resumen_validez_d4.py` sobre las carpetas | podman | Menos de 1 USD |
+
+## 7. Decisiones y estado de la migración (orquestador, 2026-12-05 y 06)
+
+- **P148:** "a) Retirar, pausar, copiar (Recommended)".
+- **P149:** "c porque SDLC va a ser reemplazado por graft". La skill `new-project` queda pausada.
+- **Pausar una skill** es moverla a `~/.claude/skills-pausadas/`. Un rename de carpeta no alcanza: Claude Code la sigue cargando por su `name:`.
+- **La migración quedó aplicada:**
+  - la bóveda, en el commit d64fe94 de `~/Proyectos/boveda`, con las 296 notas;
+  - el MCP `boveda` registrado con `uv run --directory`;
+  - el hook de impacto en `~/.claude/hooks/impacto`;
+  - el MCP `mmorch` fuera del registro.
+- **Una prueba real** con `claude -p` escribió una nota y la encontró con `vault_search`. La búsqueda ahora exige cada palabra (b066969).
+- **Criterio 3:** `python3 -I ~/.claude/scripts/sin_mmorch.py` sale con código 0 sobre la máquina real.
+- **D4:** clap-e962ad8ce6 y clap-de89c050c9-a484f622de pasan la regla F2P. Hay 6 pares válidos de 10.
