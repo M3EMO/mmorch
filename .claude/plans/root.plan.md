@@ -21145,3 +21145,123 @@ Está en `docs/builds/brief-calibra-d4.md`. El builder escribe dos cosas:
 - **Una prueba real** con `claude -p` escribió una nota y la encontró con `vault_search`. La búsqueda ahora exige cada palabra (b066969).
 - **Criterio 3:** `python3 -I ~/.claude/scripts/sin_mmorch.py` sale con código 0 sobre la máquina real.
 - **D4:** clap-e962ad8ce6 y clap-de89c050c9-a484f622de pasan la regla F2P. Hay 6 pares válidos de 10.
+
+## Vuelta 140 (2026-12-06): la causa de "sin junit" en D4
+
+**Pedido.** Diez pares de D4 salieron con "sin junit del oculto". El piloto pide 10 pares válidos, y hay 6. Esta vuelta busca la causa y el camino más corto a 4 pares más.
+
+**Una corrección al pedido.** tracing-a3868af664 no falla en los dos lados. Su control sí dejó junit, con 476 de 487 (`verif-f2p.jsonl`, línea 32). Solo falta el junit del bug.
+
+## 1. Cómo nace "sin junit"
+
+**El verificador.** `verificar_d4.py` arma el junit con las líneas nuevas de `historial.jsonl`, de la suite oculto (`sellar_lado`, línea 539). Sin líneas nuevas, el par sale con "sin junit del oculto" (línea 632).
+
+**Root escribe el historial solo con veredicto.** `evaluar_suite` agrega las corridas al historial al final (`src/oracle/mod.rs`, línea 2838). Una corrida sin junit válido sale antes, por `sin_veredicto_o_no_compila` (línea 2861). Esa función no escribe historial, a propósito: "no hay evidencia válida" (línea 2860).
+
+**Dos caminos llegan ahí, y los avisos de cada fila dicen cuál:**
+- **"oculto sin etiqueta: los tests ocultos no entran en el repo del builder".** El comando del oculto sale con 3 y la línea fija (`mod.rs`, líneas 3168 a 3178). Root da 0 de 0 sin fallas (línea 2868). Esa línea la imprimen `poner.sh` o `guarda.sh` de la tarea, no Root.
+- **"oculto: la suite no compila".** `poner.sh` y `guarda.sh` salen con 0, y nextest sale con 101 (`mod.rs`, línea 3159). La tarea d4e no tiene tests esperados en sus requisitos, así que la suite queda sin veredicto (línea 2882). El contrato sí compiló: si no, el aviso diría "contrato: la suite no compila" (línea 822). El contrato sale 0 de 0 porque `sin_veredicto` borra los conteos (línea 2512).
+
+**Dónde se arman esos comandos.** `tres_vias_d4.py` escribe `poner.sh` y `guarda.sh`:
+- `poner.sh` sale con 3 si el archivo de tests existe en F^ y falta en el repo (línea 55).
+- `poner.sh` sale con 3 si el 3-way choca con líneas de la base (líneas 90 y 96).
+- `guarda.sh` sale con 3 solo con un nombre repetido, E0428, E0201, E0252 o E0255 (línea 116). Cualquier otro error de compilación sale con 0 (línea 117), y llega a nextest.
+
+## 2. La causa
+
+**La causa es del armado, no de Root.** El oculto son los tests de F, escritos sobre F^. Los dos lados del par parten de B: el bug es B, y el control es B con el arreglo. Entre B y F^ hay de 1 a 30 commits.
+
+**Los controles del armado miran el árbol equivocado.** `controles` de `tres_vias_d4.py` corre `poner.sh` solo sobre F^ (línea 465; el árbol sale de `--base-de fp`, línea 635, que pasa `armar_d4.py` en la línea 248). Nunca lo corre sobre el bug ni sobre el control. Por eso un par cuyo oculto no entra en B pasa todos los controles.
+
+**Root hace lo que dice su diseño.** Una oculta que no entra da 0 de 0 sin fallas, por P140 a. Una oculta que no compila y no tiene esperados queda sin veredicto. **No hay un defecto de Root que invalide mediciones, así que no hay prioridad 1.**
+
+## 3. La clasificación por par
+
+La distancia sale de git, sobre los archivos de la parte de tests de F, con `partir_diff`: solo conteos.
+
+| Par | Filas | Aviso del oculto | Archivos de tests: estado en B | Commits B..F^ | Clase |
+|---|---|---|---|---|---|
+| tracing-a3868af664 | `verif-f2p.jsonl` 31 y 32 | bug: no compila; control: 476 de 487 | 1 nuevo en F | 3 | Par: el test usa código que trae el arreglo |
+| tracing-b1123e4315 | `verif-f2p-nuevos.jsonl` 1 y 2 | no compila, en los dos | 1 nuevo en F | 29 | Par: el test usa código de B..F^ (inferido) |
+| chrono-323f29aab1 | `verif-f2p-nuevos.jsonl` 13 y 14 | no compila, en los dos | 1 igual a F^ | 14 | Par: el test usa código de B..F^ (inferido) |
+| clap-e4271d09d9 | `verif-f2p-clap.jsonl` 1 y 2 | no compila, en los dos | 1 nuevo, 1 igual | 30 | Par: el test usa código de B..F^ (inferido) |
+| clap-67f47c5618 | `verif-f2p-clap.jsonl` 19 y 20 | no entra, en los dos | 1 existe en F^ y falta en B | 1 | Armado: choque fijo de `poner.sh`, línea 55 |
+| clap-67f47c5618-95c812b411 | `verif-f2p-clap.jsonl` 13 y 14 | no entra, en los dos | 1 existe en F^ y falta en B | 5 | Armado: choque fijo de `poner.sh`, línea 55 |
+| itertools-087be29951 | `verif-f2p.jsonl` 33 y 34 | no entra, en los dos | 1 distinto de F^ | 6 | Armado: choque del 3-way o nombre repetido |
+| clap-ba0301d9b4 | `verif-f2p-nuevos.jsonl` 3 y 4 | no entra, en los dos | 1 distinto de F^ | 4 | Armado: choque del 3-way o nombre repetido |
+| clap-37ebb71806 | `verif-f2p-nuevos.jsonl` 15 y 16 | no entra, en los dos | 1 distinto de F^ | 21 | Armado: choque del 3-way o nombre repetido |
+| clap-95207a1e6f | `verif-f2p-clap.jsonl` 3 y 4 | no entra, en los dos | 3 distintos, 2 iguales | 21 | Armado: choque del 3-way o nombre repetido |
+
+**Lo que falta confirmar.** En los cuatro "choque del 3-way o nombre repetido", la línea fija no dice si salió de `poner.sh` o de `guarda.sh`. `entra_d4.py`, del brief, lo separa sin podman. En los cuatro "no compila", el error exacto pide compilar en podman. No cambia la decisión, así que no lo pido.
+
+**El contraste con los 6 válidos.** En 5 de ellos, el archivo de tests es nuevo en F o igual en B y en F^. chrono-557bcd5f44 es la excepción: su archivo difiere, pero el 3-way entra.
+
+## 4. ¿Arreglar o minar?
+
+**Arreglar no recupera ningún par.**
+- Los cuatro "no compila" piden código que B no tiene. Agregarlo cambia el bug.
+- Los seis "no entra" piden reescribir los tests de F sobre B. Eso cambia el oráculo y abre una fuga.
+- Aceptar un bug que no compila como F2P, como "ninguno a pasa", sumaría solo tracing-a3868af664. Su bug es una API que falta, no un bug de lógica. Queda fuera.
+
+**El arreglo útil es un filtro previo, sin podman.** `entra_d4.py` corre `poner.sh` de la tarea sobre el bug y sobre el control, con sh y git. Habría sacado los 6 "no entra" antes de podman. Cada uno ocupó podman con una evaluación completa por lado.
+
+**Minar es el único camino a 4 pares.** El rendimiento medido:
+- De 23 pares verificados, pasan 6: el 26 %.
+- Con el filtro previo, pasan 6 de 17: cerca del 35 %.
+- 4 pares más piden cerca de 12 pares que entren, o 15 que pasen los filtros de minería.
+- Los filtros de minería dejan pasar el 12 % de los F: 24 de 203.
+
+**De dónde salen los F.** `pares.json` tiene 173 filas, y solo 1 sin motivo y sin verificar. clap tiene 41 F candidatos libres, que dan unos 5 pares. El resto tiene que salir de repos nuevos.
+
+**Subir el tope de B de 300 líneas no sirve.** Entre 300 y 500 líneas hay 12 filas, y casi todas tienen más de 50 commits de deriva.
+
+**Los repos nuevos.** P144 a dice "solo esos se clonan", por los 8 del sorteo. regex y rayon dan 0 pares. `sorteo.json` trae una reserva de 6, en orden: ripgrep, crossbeam, hyper, uuid, indexmap y fd. Clonar la reserva cambia lo aprobado, así que va a P150.
+
+## 5. Las horas de podman
+
+| Parte | Podman | Otro costo |
+|---|---|---|
+| `entra_d4.py` sobre los 10 pares y sobre cada par nuevo | 0 h | Minutos de laptop |
+| Minar clap y dos repos de la reserva | 0 h | Cupo, red, 0 USD, cerca de un día |
+| Verificar cerca de 13 pares nuevos, a 10 a 13 minutos por par | 2 a 3 h | 0 USD |
+| `validar` sin juez sobre los 4 pares nuevos, a 2 a 3 h por par | 8 a 12 h | 0 USD |
+
+**El tiempo por par sale de los registros.** verif-f2p-clap2 corrió 7 pares de 13:50 a 15:21. verif-f2p-nuevos corrió 6 pares en cerca de 55 minutos.
+
+**El orden con lo que corre.** `validar-serie` ocupa podman hasta la mañana del 2026-12-07. La verificación nueva va después, en serie, porque Eficiencia mide la carga ajena.
+
+## 6. El brief
+
+Está en `docs/builds/brief-sin-junit-d4.md`. El builder escribe:
+1. `entra_d4.py`, el filtro previo, con su autoprueba en repos de juguete;
+2. la minería de los 41 F libres de clap, que P144 a ya cubre;
+3. con P150 a, la minería de ripgrep y crossbeam.
+
+## 7. Pregunta al usuario
+
+**P150. ¿De dónde salen los 4 pares que faltan para el piloto?** Arreglar el armado no recupera ninguno de los 10. Los 41 F de clap dan uno o dos pares válidos.
+
+- **a) Minar clap y los dos primeros repos de la reserva del sorteo: ripgrep y crossbeam.** Reemplazan a regex y rayon, que dan 0 pares. Es red de solo lectura, a 0 USD, con cerca de un día de cupo y 2 a 3 h de podman. Si no alcanza, sigue hyper. *(recomendada)*
+- **b) Correr el piloto con los pares que haya: 6, o 7 u 8 con clap.** Llega antes, pero la validez sale de 12 a 16 evaluaciones, con mucho ruido. La reserva queda para los 30 pares.
+- **c) Minar solo clap, y decidir después.** No cambia P144 a, pero lo más probable es que el piloto quede en 7 u 8.
+
+Recomiendo la (a). El sorteo ya fijó la reserva con semilla, así que el reemplazo no elige repos a mano. Los 30 pares de P144 a van a necesitar esos repos igual.
+
+## 8. Pasos para el orquestador
+
+| Paso | Qué | Dónde | Costo |
+|---|---|---|---|
+| 1 | Anotar en `registro.md` que tracing-a3868af664 tiene junit del control | laptop | 0 |
+| 2 | Lanzar el builder del brief, partes 1 y 2 | laptop | Cupo |
+| 3 | `entra_d4.py` sobre los 10 pares: confirma la clase de cada uno | laptop, sin podman | 0 USD |
+| 4 | Preguntar P150 | usuario | — |
+| 5 | Con P150 a, la parte 3 del brief | laptop, red | Cupo |
+| 6 | `spec_d4.py` y `armar_d4.py --pares` de los pares nuevos, sin Fichas. Después, `entra_d4.py`: solo los que entran en los dos lados van a verificar | laptop | 0 USD |
+| 7 | `verificar_d4.py` sobre esos pares, cuando termine `validar-serie` | podman | 0 USD, 2 a 3 h |
+| 8 | Fichas solo para los pares que pasan la regla F2P, y `armar_d4.py --pares` de nuevo | laptop | Cupo |
+| 9 | Con 10 pares válidos: `casos_d4.py --por-par` y `validar` sin juez sobre los nuevos | podman | 0 USD, 8 a 12 h |
+
+**Por qué las Fichas van al final.** La verificación F2P no lee el SPEC. Escribir Fichas solo para los pares válidos ahorra cerca de dos tercios del cupo de Fichas.
+
+- **P150:** "a) clap + ripgrep y crossbeam (Recommended)". Se suman ripgrep y crossbeam, los dos primeros de la reserva del sorteo.
+- **La calibración aplicó en D4:** tracing-5cd4b57142 y clap-e962ad8ce6 dan 5 dimensiones calibradas de 9 por veredicto, sin juez. Cada par tardó de 13 a 19 minutos.
