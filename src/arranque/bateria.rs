@@ -40,9 +40,10 @@ pub struct Piso {
     pub pasa: bool,
 }
 
-/// Minúsculas, sin comillas, backticks, `/` inicial ni punto final, y espacios colapsados.
+/// Minúsculas, sin backticks ni `*`, sin comillas, `/` inicial ni punto final, y espacios colapsados.
 pub fn normalizar(t: &str) -> String {
-    let t = t.trim().trim_matches(|c: char| "`\"'*.".contains(c)).trim();
+    let t: String = t.chars().filter(|c| !"`*".contains(*c)).collect();
+    let t = t.trim().trim_matches(|c: char| "\"'.".contains(c)).trim();
     t.trim_start_matches('/')
         .to_lowercase()
         .split_whitespace()
@@ -50,9 +51,12 @@ pub fn normalizar(t: &str) -> String {
         .join(" ")
 }
 
-/// Checker determinista: la respuesta contiene el dato esperado.
+/// Checker determinista: la respuesta contiene el dato esperado o una forma de `acepta`.
 pub fn acierta(c: &Caso, respuesta: &str) -> bool {
-    normalizar(respuesta).contains(&normalizar(&c.respuesta))
+    let r = normalizar(respuesta);
+    std::iter::once(&c.respuesta)
+        .chain(&c.acepta)
+        .any(|a| r.contains(&normalizar(a)))
 }
 
 /// Pedido al modelo para un caso.
@@ -133,8 +137,9 @@ pub fn correr(
             respuestas.push(redactar::haiku(
                 Some(sistema.clone()),
                 prompt(c),
-                // Haiku 5.5 razona aunque no se pida `thinking`: con 64 tokens la respuesta salía vacía.
-                1024,
+                // Haiku 5.5 razona aunque no se pida `thinking`. Con 1024, una pregunta de premisa
+                // falsa (reglas-1c4506) agotaba el tope razonando y salía vacía en 3 de 9 llamadas.
+                4096,
                 &format!("bateria-{}", c.tipo),
                 corrida,
             )?);
@@ -200,6 +205,19 @@ mod tests {
         let g = caso("reglas", "p".into(), "Red zone".into(), "redactado");
         assert!(acierta(&g, "La **red zone**."));
         assert!(!acierta(&g, "zona roja"));
+        assert!(acierta(
+            &caso("reglas", "p".into(), "plan o edit".into(), "redactado"),
+            "`plan` o `edit`"
+        ));
+    }
+
+    #[test]
+    fn el_checker_acepta_las_formas_aprobadas() {
+        let mut g = caso("reglas", "p".into(), "Red zone".into(), "redactado");
+        g.acepta = vec!["zona roja".into()];
+        assert!(acierta(&g, "La zona roja."));
+        assert!(acierta(&g, "red zone"));
+        assert!(!acierta(&g, "zona verde"));
     }
 
     #[test]

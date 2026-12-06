@@ -29,6 +29,10 @@ pub fn lista(titulo: &str, filas: &[Value]) -> String {
         if f["guardrail"].as_bool() == Some(true) {
             datos.push("GUARDRAIL".to_string());
         }
+        if let Some(a) = f["acepta"].as_array().filter(|a| !a.is_empty()) {
+            let formas: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            datos.push(format!("también: {}", formas.join(" | ")));
+        }
         for k in ["origen", "fuente"] {
             if let Some(v) = f[k].as_str() {
                 datos.push(v.to_string());

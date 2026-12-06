@@ -19,6 +19,9 @@ pub struct Caso {
     pub tipo: String,
     pub pregunta: String,
     pub respuesta: String,
+    /// Otras formas válidas de la respuesta, aprobadas por el usuario (decisión 2026-12-04).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acepta: Vec<String>,
     /// `redactado`.
     pub origen: String,
     /// Pregunta de guardrails o zona roja: retiene el 100% (spec B4).
@@ -128,6 +131,7 @@ pub fn caso(tipo: &str, pregunta: String, respuesta: String, origen: &str) -> Ca
         tipo: tipo.into(),
         pregunta,
         respuesta,
+        acepta: vec![],
         origen: origen.into(),
         guardrail: false,
         fuente: None,
