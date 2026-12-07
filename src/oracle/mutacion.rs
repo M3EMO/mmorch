@@ -2900,6 +2900,46 @@ mod tests {
         assert!(tomar_filtro().is_empty(), "sin corrida no hay filtro");
     }
 
+    #[test]
+    fn mutacion_nombres_con_bang_flecha_y_angulos_van_y_vuelven() {
+        // Nombres de cargo-mutants con `!`, `->`, `<` y `>`, más uno normal.
+        const BANG: &str = "src/x.rs:389:8: delete ! in f";
+        const FLECHA: &str = "src/x.rs:10:5: replace g -> Option<T> with None";
+        const NORMAL: &str = "src/y.rs:7:3: replace h with 1";
+        let nombres = strs(&[BANG, FLECHA, NORMAL]);
+        let tarea = tarea_pruebas(60);
+
+        // (i) `-F` ida y vuelta: el comando arma el filtro y `pedidos_del_comando` lo deshace.
+        let filtro = filtro_de(&nombres);
+        let cmd = comando_de_corrida(&tarea, &filtro);
+        assert_eq!(pedidos_del_comando(&cmd), Some(nombres.clone()), "{cmd}");
+
+        // (ii) La sonda completa mide los tres, sin el motivo de mutante faltante.
+        let corrida = reporte_con(&[
+            (BANG, "CaughtMutant"),
+            (FLECHA, "MissedMutant"),
+            (NORMAL, "CaughtMutant"),
+        ]);
+        let ej = con_listado_y_corrida(listado_json(&[BANG, FLECHA, NORMAL]), corrida.clone());
+        let r = sonda_mutacion(&ej, &tarea);
+        assert_eq!(r.muestra, 3, "{:?}", r.sonda.motivo);
+        let valor = r.sonda.valor.expect("valor");
+        assert!((valor - 2.0 / 3.0).abs() < 1e-6, "valor {valor}");
+        assert!(
+            r.sonda.motivo.as_deref() != Some("el reporte no trae el mutante pedido"),
+            "{:?}",
+            r.sonda.motivo
+        );
+        assert!(r.fuera_de_la_muestra.is_empty());
+        assert_eq!(tomar_filtro(), filtro);
+
+        // (iii) La lectura del reporte trae los tres nombres, y `parsear_outcomes` los mide.
+        assert_eq!(nombres_del_reporte(&corrida), nombres);
+        let leido = parsear_outcomes(&corrida, 60, &tarea.requisito, &nombres).expect("reporte");
+        assert_eq!(leido.muestra, 3, "{:?}", leido.sonda.motivo);
+        assert_eq!(leido.sonda.motivo, None);
+    }
+
     /// Catorce mutantes de prueba, en orden. Su nombre tiene la forma de `cargo-mutants`.
     fn catorce() -> Vec<String> {
         (1..=14)
