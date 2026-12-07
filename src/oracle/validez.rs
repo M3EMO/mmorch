@@ -574,20 +574,39 @@ fn ordena(mejor: &Veredicto, peor: &Veredicto) -> (bool, &'static str) {
     }
 }
 
-/// `true` si el hallazgo cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del defecto.
+/// Rango de líneas del defecto. Sin `desde` ni `hasta`, es `linea` sola.
+fn rango(defecto: &DefectoReal) -> (u32, u32) {
+    (
+        defecto.desde.unwrap_or(defecto.linea),
+        defecto.hasta.unwrap_or(defecto.linea),
+    )
+}
+
+/// Distancia de la línea de un hallazgo al rango del defecto: 0 si cae dentro (inclusive), si no,
+/// la distancia al borde más cercano.
+fn distancia(defecto: &DefectoReal, linea: u32) -> u32 {
+    let (desde, hasta) = rango(defecto);
+    if linea < desde {
+        desde - linea
+    } else {
+        linea.saturating_sub(hasta)
+    }
+}
+
+/// `true` si el hallazgo cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango del defecto.
 fn encuentra(v: &Veredicto, defecto: &DefectoReal) -> bool {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos.iter().any(|h| {
-        normaliza(&h.archivo) == archivo && h.linea.abs_diff(defecto.linea) <= TOLERANCIA_LINEAS
+        normaliza(&h.archivo) == archivo && distancia(defecto, h.linea) <= TOLERANCIA_LINEAS
     })
 }
 
-/// `true` si algún hallazgo descartado cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del defecto.
+/// `true` si algún hallazgo descartado cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango.
 /// Solo informa: no cuenta para `encuentra`.
 fn descartado_cerca(v: &Veredicto, defecto: &DefectoReal) -> bool {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos_descartados.iter().any(|h| {
-        normaliza(&h.archivo) == archivo && h.linea.abs_diff(defecto.linea) <= TOLERANCIA_LINEAS
+        normaliza(&h.archivo) == archivo && distancia(defecto, h.linea) <= TOLERANCIA_LINEAS
     })
 }
 
@@ -608,7 +627,7 @@ fn test_inestable(v: &Veredicto, defecto: &DefectoReal) -> bool {
     en_lista(&v.inestables) || en_lista(&v.inestables_contrato)
 }
 
-/// `true` si la evidencia de algún ítem cita el archivo del defecto a `TOLERANCIA_LINEAS` líneas o menos.
+/// `true` si la evidencia de algún ítem cita el archivo del defecto a `TOLERANCIA_LINEAS` líneas o menos del rango.
 /// Las citas que no tienen la forma `archivo:linea` se ignoran.
 fn en_evidencia(v: &Veredicto, defecto: &DefectoReal) -> bool {
     let archivo = normaliza(&defecto.archivo);
@@ -621,21 +640,21 @@ fn en_evidencia(v: &Veredicto, defecto: &DefectoReal) -> bool {
             let Ok(linea) = linea.trim().parse::<u32>() else {
                 return false;
             };
-            normaliza(ruta) == archivo && linea.abs_diff(defecto.linea) <= TOLERANCIA_LINEAS
+            normaliza(ruta) == archivo && distancia(defecto, linea) <= TOLERANCIA_LINEAS
         })
 }
 
-/// Hallazgo del mismo archivo con menor distancia en línea. En empate, gana el primero de `v.hallazgos`.
+/// Hallazgo del mismo archivo con menor distancia al rango del defecto. En empate, gana el primero de `v.hallazgos`.
 fn hallazgo_mas_cercano(v: &Veredicto, defecto: &DefectoReal) -> Option<HallazgoCercano> {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos
         .iter()
         .filter(|h| normaliza(&h.archivo) == archivo)
-        .min_by_key(|h| h.linea.abs_diff(defecto.linea))
+        .min_by_key(|h| distancia(defecto, h.linea))
         .map(|h| HallazgoCercano {
             linea: h.linea,
             fuente: h.fuente.clone(),
-            distancia: h.linea.abs_diff(defecto.linea),
+            distancia: distancia(defecto, h.linea),
         })
 }
 
@@ -1206,6 +1225,24 @@ fn leer_defectos(casos: &Path) -> Result<Option<Vec<DefectoReal>>, ErrorOraculo>
             "defectos.toml: cada [[defecto]] necesita `fuente` y `detalle`".into(),
         ));
     }
+    for d in &archivo.defecto {
+        let (desde, hasta) = rango(d);
+        let quien = format!(
+            "tarea `{}` repo `{}` archivo `{}`",
+            d.tarea, d.repo, d.archivo
+        );
+        if desde > hasta {
+            return Err(ErrorOraculo::Uso(format!(
+                "defectos.toml: [[defecto]] {quien}: desde ({desde}) es mayor que hasta ({hasta})"
+            )));
+        }
+        if d.linea < desde || d.linea > hasta {
+            return Err(ErrorOraculo::Uso(format!(
+                "defectos.toml: [[defecto]] {quien}: linea ({}) queda fuera del rango {desde}-{hasta}",
+                d.linea
+            )));
+        }
+    }
     Ok(Some(archivo.defecto))
 }
 
@@ -1461,6 +1498,12 @@ struct DefectoReal {
     repo: String,
     archivo: String,
     linea: u32,
+    /// Primera línea del bloque del defecto. Opcional: sin ella vale `linea`.
+    #[serde(default)]
+    desde: Option<u32>,
+    /// Última línea del bloque del defecto. Opcional: sin ella vale `linea`.
+    #[serde(default)]
+    hasta: Option<u32>,
     fuente: String,
     detalle: String,
     /// Test que marca el defecto. Opcional: los `defectos.toml` viejos no lo traen.
@@ -3363,5 +3406,193 @@ fuente = "fixture"
             serde_json::from_value(json).expect("lee un detalle sin test ni test_rojo");
         assert_eq!(viejo.test, None);
         assert_eq!(viejo.test_rojo, None);
+    }
+
+    /// Escribe un `[[defecto]]` en `r`. `rango` son las líneas extra `desde`/`hasta`, o vacío.
+    fn escribir_defecto_con_rango(casos: &Path, archivo: &str, linea: u32, rango: &str) {
+        escribir(
+            &casos.join("defectos.toml"),
+            &format!(
+                "[[defecto]]\ntarea = \"memora\"\nrepo = \"r\"\narchivo = \"{archivo}\"\nlinea = {linea}\n\
+                 {rango}fuente = \"revisión fixture\"\ndetalle = \"defecto fixture\"\n"
+            ),
+        );
+    }
+
+    /// Motivo del error de `defectos.toml`. Falla si la medición no rechaza el archivo por uso.
+    fn motivo_de_rango(casos: &Path) -> String {
+        match validar_con(casos, &falso(Vec::new())) {
+            Err(ErrorOraculo::Uso(motivo)) => motivo,
+            Ok(_) => panic!("debía rechazar el rango"),
+            Err(otro) => panic!("error distinto de uso: {otro}"),
+        }
+    }
+
+    #[test]
+    fn validez_rango_hallazgo_en_el_borde_del_bloque_cuenta() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let v_root = Veredicto {
+            hallazgos: vec![hallazgo("src/a.rs", 544)],
+            ..Veredicto::default()
+        };
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        assert!(
+            v.defectos[0].encontrado,
+            "el 544 cae dentro del bloque 535-544"
+        );
+    }
+
+    #[test]
+    fn validez_rango_sin_bloque_el_mismo_hallazgo_no_cuenta() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "");
+        let v_root = Veredicto {
+            hallazgos: vec![hallazgo("src/a.rs", 544)],
+            ..Veredicto::default()
+        };
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        assert!(!v.defectos[0].encontrado, "sin bloque, 544 vs 539 da 5 > 3");
+    }
+
+    #[test]
+    fn validez_rango_tolerancia_se_cuenta_desde_el_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let correr = |linea: u32| {
+            let v_root = Veredicto {
+                hallazgos: vec![hallazgo("src/a.rs", linea)],
+                ..Veredicto::default()
+            };
+            validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide")
+        };
+        assert!(correr(547).defectos[0].encontrado, "547 = 544 + 3 cuenta");
+        assert!(
+            !correr(548).defectos[0].encontrado,
+            "548 = 544 + 4 no cuenta"
+        );
+    }
+
+    #[test]
+    fn validez_rango_solo_uno_de_los_dos_deja_el_otro_en_linea() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        // Solo `hasta`: el rango es 539-550. Solo `desde`: el rango es 535-539.
+        let correr = |rango: &str, linea: u32| {
+            escribir_defecto_con_rango(casos, "src/a.rs", 539, rango);
+            let v_root = Veredicto {
+                hallazgos: vec![hallazgo("src/a.rs", linea)],
+                ..Veredicto::default()
+            };
+            validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide")
+        };
+        assert!(correr("hasta = 550\n", 553).defectos[0].encontrado);
+        assert!(!correr("hasta = 550\n", 554).defectos[0].encontrado);
+        assert!(correr("desde = 535\n", 532).defectos[0].encontrado);
+        assert!(!correr("desde = 535\n", 531).defectos[0].encontrado);
+    }
+
+    #[test]
+    fn validez_rango_desde_mayor_que_hasta_es_error() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 544\nhasta = 535\n");
+        let motivo = motivo_de_rango(casos);
+        assert!(motivo.contains("memora"), "cita la tarea: {motivo}");
+        assert!(motivo.contains("`r`"), "cita el repo: {motivo}");
+        assert!(motivo.contains("desde (544)"), "cita desde: {motivo}");
+        assert!(motivo.contains("hasta (535)"), "cita hasta: {motivo}");
+    }
+
+    #[test]
+    fn validez_rango_linea_fuera_del_rango_es_error() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 530, "desde = 535\nhasta = 544\n");
+        let motivo = motivo_de_rango(casos);
+        assert!(motivo.contains("memora"), "cita la tarea: {motivo}");
+        assert!(motivo.contains("`r`"), "cita el repo: {motivo}");
+        assert!(motivo.contains("linea (530)"), "cita linea: {motivo}");
+        assert!(motivo.contains("535-544"), "cita el rango: {motivo}");
+    }
+
+    #[test]
+    fn validez_rango_descartado_cerca_usa_el_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let correr = |linea: u32| {
+            validar_con(
+                casos,
+                &falso(vec![clave("r", con_descartado("src/a.rs", linea))]),
+            )
+            .expect("mide")
+        };
+        assert!(
+            correr(547).defectos[0].descartado_cerca,
+            "547 cae a 3 del bloque"
+        );
+        assert!(
+            !correr(548).defectos[0].descartado_cerca,
+            "548 cae a 4 del bloque"
+        );
+    }
+
+    #[test]
+    fn validez_rango_en_evidencia_usa_el_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let correr = |cita: &str| {
+            let mut v_root = veredicto(None, None, None, &[("seguridad.secretos", 2)]);
+            v_root.puntajes[0].items[0].evidencia = vec![cita.into()];
+            validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide")
+        };
+        assert!(correr("src/a.rs:547").defectos[0].en_evidencia);
+        assert!(!correr("src/a.rs:548").defectos[0].en_evidencia);
+    }
+
+    #[test]
+    fn validez_rango_hallazgo_mas_cercano_da_cero_dentro_del_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        // El 535 está dentro del bloque aunque a 4 de la línea 539: distancia 0, no 4.
+        let v_root = Veredicto {
+            hallazgos: vec![hallazgo("src/a.rs", 550), hallazgo("src/a.rs", 535)],
+            ..Veredicto::default()
+        };
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        assert_eq!(
+            v.defectos[0].hallazgo_cercano,
+            Some(HallazgoCercano {
+                linea: 535,
+                fuente: Fuente::Sonda("fixture".into()),
+                distancia: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn validez_viejo_defectos_sin_rango_da_los_mismos_numeros() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 100, "");
+        // Hallazgo a 4 (no cuenta), descartado a 2 (cerca), evidencia a 3 (cuenta).
+        let mut v_root = veredicto(None, None, None, &[("seguridad.secretos", 2)]);
+        v_root.puntajes[0].items[0].evidencia = vec!["src/a.rs:97".into()];
+        v_root.hallazgos = vec![hallazgo("src/a.rs", 104)];
+        v_root.hallazgos_descartados = con_descartado("src/a.rs", 102).hallazgos_descartados;
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        let detalle = &v.defectos[0];
+        assert!(!detalle.encontrado, "104 vs 100 = 4 > 3");
+        assert!(detalle.descartado_cerca, "102 vs 100 = 2");
+        assert!(detalle.en_evidencia, "97 vs 100 = 3");
+        let cercano = detalle.hallazgo_cercano.clone().expect("hay hallazgo");
+        assert_eq!(cercano.linea, 104);
+        assert_eq!(cercano.distancia, 100u32.abs_diff(104));
     }
 }
