@@ -737,13 +737,14 @@ pub(crate) fn archivo_acotado() -> Option<String> {
 
 /// Comando que lista los mutantes en orden de ejecución, sobre una copia de `/repo`. Escribe el
 /// listado en `/salida`: el stdout del ejecutor se corta a sus últimos caracteres.
-pub(crate) fn comando_de_listado() -> String {
+pub(crate) fn comando_de_listado(tarea: &Tarea) -> String {
     let exclusion = exclusion_de_mutantes();
     let pasos = pasos_previos();
     let in_place = flag_in_place();
+    let alcance = tarea.alcance_mutants();
     format!(
         "{PRELUDIO}{pasos} && \
-         cargo mutants --list --json --no-shuffle{in_place}{exclusion} > /salida/{ARCHIVO_LISTADO}"
+         cargo mutants --list --json --no-shuffle{alcance}{in_place}{exclusion} > /salida/{ARCHIVO_LISTADO}"
     )
 }
 
@@ -806,9 +807,11 @@ fn comando_de_corrida_con(tarea: &Tarea, filtro: &str, nextest: Option<&str>) ->
         Some(e) => (" --test-tool nextest", format!("{ARGS_NEXTEST}{e}")),
         None => ("", String::new()),
     };
+    // El alcance va antes de `--`: cargo-mutants lo pasa a cargo; tras `--` iría a la herramienta de tests.
+    let alcance = tarea.alcance_mutants();
     format!(
         "{PRELUDIO}{pasos} && \
-         CARGO_TARGET_DIR=/salida/target timeout {segundos} cargo mutants --no-shuffle{in_place}{jobs}{plazo}{exclusion} \
+         CARGO_TARGET_DIR=/salida/target timeout {segundos} cargo mutants --no-shuffle{alcance}{in_place}{jobs}{plazo}{exclusion} \
          --output /salida/mutants{filtro}{herramienta} -- --offline{args_nextest}; \
          (cd /salida/mutants/mutants.out && grep -H '^test .* \\.\\.\\. FAILED$' log/*.log) \
          > /salida/{ARCHIVO_TESTS_FALLIDOS} 2>/dev/null; \
@@ -1087,7 +1090,7 @@ fn medir_mutantes(
         return desde_sonda(r);
     }
     // Primero el listado: da los nombres en orden. La corrida mide solo una muestra de `mutantes_max`.
-    let listado = match ejecutar_mutacion(ej, &comando_de_listado()) {
+    let listado = match ejecutar_mutacion(ej, &comando_de_listado(tarea)) {
         Ok(s) => s,
         Err(e) => return desde_sonda(sin_veredicto(DIMENSION, e.to_string())),
     };
@@ -1705,9 +1708,48 @@ mod tests {
     }
 
     #[test]
+    fn mutacion_con_alcance_lleva_package_y_features_en_listado_y_corrida() {
+        let t = tarea_con(
+            "rust",
+            "[alcance]\npaquetes = [\"clap_complete\"]\nfeatures = [\"unstable-dynamic\"]\n",
+        );
+        let alcance = " --package clap_complete --features unstable-dynamic";
+        let listado = comando_de_listado(&t);
+        assert!(
+            listado.contains(&format!("--no-shuffle{alcance}")),
+            "{listado}"
+        );
+        assert!(es_comando_de_listado(&listado), "{listado}");
+        let corrida = comando_de_corrida(&t, "");
+        assert!(
+            corrida.contains(&format!("--no-shuffle{alcance}")),
+            "{corrida}"
+        );
+        assert!(es_comando_de_mutacion(&corrida), "{corrida}");
+        assert!(
+            corrida.contains("--output /salida/mutants -- --offline"),
+            "{corrida}"
+        );
+        let filtrada = comando_de_corrida(&t, &filtro_de(&["a".to_string()]));
+        assert_eq!(pedidos_del_comando(&filtrada), Some(vec!["a".to_string()]));
+    }
+
+    #[test]
+    fn mutacion_con_alcance_todas_las_features_lleva_all_features_sin_tras_el_guion() {
+        let t = tarea_con("rust", "[alcance]\ntodas_las_features = true\n");
+        let listado = comando_de_listado(&t);
+        assert!(listado.contains("--no-shuffle --all-features"), "{listado}");
+        let corrida = comando_de_corrida(&t, "");
+        assert!(corrida.contains("--no-shuffle --all-features"), "{corrida}");
+        let tras_guion = corrida.split(" -- ").nth(1).unwrap_or("");
+        assert!(!tras_guion.contains("--all-features"), "{corrida}");
+        assert!(!tras_guion.contains("--package"), "{corrida}");
+    }
+
+    #[test]
     fn mutacion_acotada_no_lleva_file_en_listado_ni_corrida() {
         con_archivo_acotado(Some("src/a.rs"), || {
-            let listado = comando_de_listado();
+            let listado = comando_de_listado(&tarea_pruebas(5));
             assert!(!listado.contains("--file"), "{listado}");
             assert!(es_comando_de_listado(&listado), "{listado}");
             let corrida = comando_de_corrida(&tarea_pruebas(5), "");
@@ -1720,7 +1762,7 @@ mod tests {
     fn mutacion_listado_y_corrida_excluyen_los_delete_field() {
         // cargo-mutants 27.1.0 ignora `-F` en los mutantes "delete field ... from struct ... expression".
         let exclusion = " --exclude-re 'delete field .* from struct .* expression'";
-        let listado = comando_de_listado();
+        let listado = comando_de_listado(&tarea_pruebas(5));
         assert!(listado.contains(exclusion), "{listado}");
         let corrida = comando_de_corrida(&tarea_pruebas(5), "");
         assert!(corrida.contains(exclusion), "{corrida}");
@@ -1729,7 +1771,7 @@ mod tests {
     #[test]
     fn mutacion_sin_acotar_los_comandos_son_iguales_a_hoy() {
         assert_eq!(archivo_acotado(), None);
-        let listado = comando_de_listado();
+        let listado = comando_de_listado(&tarea_pruebas(5));
         assert_eq!(
             listado,
             format!(
@@ -2530,14 +2572,18 @@ mod tests {
 
     #[test]
     fn mutacion_con_carpeta_fija_el_listado_no_lleva_jobs() {
-        let cmd = con_carpeta_de_mutacion(Some(Path::new("/tmp/c")), comando_de_listado);
+        let cmd = con_carpeta_de_mutacion(Some(Path::new("/tmp/c")), || {
+            comando_de_listado(&tarea_pruebas(5))
+        });
         assert!(!cmd.contains("--jobs"), "{cmd}");
         assert!(es_comando_de_listado(&cmd), "{cmd}");
     }
 
     #[test]
     fn mutacion_con_carpeta_fija_el_listado_limpia_y_usa_in_place() {
-        let cmd = con_carpeta_de_mutacion(Some(Path::new("/tmp/c")), comando_de_listado);
+        let cmd = con_carpeta_de_mutacion(Some(Path::new("/tmp/c")), || {
+            comando_de_listado(&tarea_pruebas(5))
+        });
         assert!(cmd.contains("rm -rf /salida/work"), "{cmd}");
         assert!(cmd.contains("--in-place"), "{cmd}");
         assert!(es_comando_de_listado(&cmd), "{cmd}");
@@ -2548,7 +2594,7 @@ mod tests {
         let t = tarea_pruebas(5);
         let rm = "rm -f /salida/outcomes.json /salida/tests-fallidos.txt /salida/listado.json";
         con_carpeta_de_mutacion(Some(Path::new("/tmp/c")), || {
-            for cmd in [comando_de_corrida(&t, ""), comando_de_listado()] {
+            for cmd in [comando_de_corrida(&t, ""), comando_de_listado(&t)] {
                 let pos_rm = cmd.find(rm).unwrap_or_else(|| panic!("falta el rm: {cmd}"));
                 let pos_cargo = cmd.find("cargo mutants").expect("hay cargo mutants");
                 assert!(pos_rm < pos_cargo, "el rm va antes de cargo: {cmd}");
@@ -2559,7 +2605,7 @@ mod tests {
     #[test]
     fn mutacion_sin_carpeta_fija_los_comandos_son_los_de_hoy() {
         let t = tarea_pruebas(5);
-        let listado = comando_de_listado();
+        let listado = comando_de_listado(&tarea_pruebas(5));
         assert_eq!(
             listado,
             format!(

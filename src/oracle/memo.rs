@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn reusador_deterministas_reusa_el_listado_de_mutantes() {
         use crate::oracle::mutacion::comando_de_listado;
-        let cmd = comando_de_listado();
+        let cmd = comando_de_listado(&tarea_rust());
         let grabada = con_outcomes("{\"listado\":true}");
         let memo = Arc::new(MemoSondas::nuevo());
         memo.anotar(&cmd, &grabada);
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn reusador_solo_mutacion_no_reusa_el_listado() {
         use crate::oracle::mutacion::comando_de_listado;
-        let cmd = comando_de_listado();
+        let cmd = comando_de_listado(&tarea_rust());
         let memo = Arc::new(MemoSondas::nuevo());
         memo.anotar(&cmd, &con_outcomes("{}"));
         let real = falso(con_outcomes("{\"real\":true}"), false);

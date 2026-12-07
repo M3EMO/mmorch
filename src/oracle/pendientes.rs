@@ -1162,6 +1162,7 @@ mod tests {
     #[test]
     fn pendiente_desde_marca_el_resultado_de_colab_por_test() {
         let tarea = Tarea {
+            alcance: None,
             nombre: "memora".into(),
             lenguaje: "rust".into(),
             imagen: "x".into(),

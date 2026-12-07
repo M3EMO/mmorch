@@ -3786,6 +3786,7 @@ mod tests {
     /// Tarea sin disco para `puntaje_de`, que solo lee su lenguaje, sus requisitos y su eficiencia.
     fn tarea_sin_disco() -> Tarea {
         Tarea {
+            alcance: None,
             nombre: "tarea-prueba".into(),
             lenguaje: "rust".into(),
             imagen: "x".into(),
@@ -5014,6 +5015,7 @@ mod tests {
         fs::create_dir_all(base.join("contrato")).expect("contrato");
         fs::create_dir_all(base.join("oculto")).expect("oculto");
         Tarea {
+            alcance: None,
             nombre: "tarea-prueba".into(),
             lenguaje: "python".into(),
             imagen: "x".into(),
@@ -7610,7 +7612,7 @@ mod tests {
                     .insert("Cargo.lock".into(), LOCK_SANO.into());
                 return Ok(salida);
             }
-            if cmd == eficiencia::cmd_lista() {
+            if cmd == eficiencia::cmd_lista("") {
                 let mut salida = SalidaHerramienta::default();
                 if self.repo.join("Cargo.lock").is_file() {
                     let lista = r#"<testsuites><testsuite name="x"><testcase name="t1" classname="c"/></testsuite></testsuites>"#;
@@ -7789,7 +7791,7 @@ mod tests {
             !comandos
                 .borrow()
                 .iter()
-                .any(|c| *c == eficiencia::cmd_lista()),
+                .any(|c| *c == eficiencia::cmd_lista("")),
             "{:?}",
             comandos.borrow()
         );
@@ -7834,8 +7836,8 @@ mod tests {
                 return Ok(salida);
             }
             let medicion = cmd == eficiencia::cmd_metadata()
-                || cmd == eficiencia::cmd_lista()
-                || cmd == eficiencia::cmd_compilar_tests()
+                || cmd == eficiencia::cmd_lista("")
+                || cmd == eficiencia::cmd_compilar_tests("")
                 || cmd.contains("date +%s%N");
             if !medicion {
                 return self.base.ejecutar(cmd);
@@ -7848,7 +7850,7 @@ mod tests {
                 salida
                     .archivos
                     .insert("metadata.json".into(), metadata.into());
-            } else if cmd == eficiencia::cmd_lista() {
+            } else if cmd == eficiencia::cmd_lista("") {
                 let lista = r#"<testsuites><testsuite name="x"><testcase name="t1" classname="c"/></testsuite></testsuites>"#;
                 salida.archivos.insert("lista.xml".into(), lista.into());
             } else if cmd.contains("--no-run") {
@@ -8128,7 +8130,7 @@ mod tests {
 
     impl EjecutorHerramienta for ListaDelInicial {
         fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
-            if cmd != eficiencia::cmd_lista() {
+            if cmd != eficiencia::cmd_lista("") {
                 return self.dentro.ejecutar(cmd);
             }
             let mut salida = SalidaHerramienta::default();
