@@ -21380,3 +21380,154 @@ La pregunta de dirección llega después de remedir con la Tarea 189: si Root su
 2. Congelar, y correr `validar` sin juez sobre los 13 pares, a 0 USD.
 3. Aplicar los tres pasos del armado de la sección 3, y correr `validar` sin juez y con juez. El tope sigue en 1 USD por P147 a.
 4. Escribir el brief de la Tarea 190, el guardia de A.
+
+## Vuelta 143 (2026-12-07): por qué Root encuentra 4 de 13, y no 6
+
+Fuentes: los 52 veredictos de `d4/casos-z8/` y `casos-z8-juez/`, sus `validez.json`, `validar-serie-z8.out`, `validar-juez-z8.out` y el código de 4024c892. Ninguna salida trajo un nombre de test. No leí `oculto/`, `junit/`, `con_tests/` ni archivos sellados.
+
+### 1. Por qué 4 y no 6
+
+**La cuenta de la vuelta 142 fue optimista.** Supuso que cada par abierto por R1, R2 o R4 daba un hallazgo. Pasó esto:
+
+| Arreglo | Pares que debía abrir | Qué pasó |
+|---|---|---|
+| R2, nextest | clap-4a694f3592, tracing-37c2434f21 | Los dos miden y encuentran. **+2.** |
+| R1, `[alcance]` | clap-58b0c504d8, los dos ripgrep, tracing-5cd4b57142 | Ninguno suma. Ver la tabla de la sección 2. **+0.** |
+| R1 en json-e759c5b64e | no estaba en la cuenta | Con `features = ["raw_value"]`, los mutantes vivos del bloque de Z7 mueren. **−1.** |
+| R4, chrono | chrono-557bcd5f44 | La 189 no lo arregló: pide una corrida real. **+0.** |
+
+Z7 tenía 3. Z8 suma 3 + 2 − 1 = 4.
+
+**Dos causas nuevas, que la vuelta 142 no vio:**
+- **V1, la validez mide contra la línea central del bloque.** `encuentra` en `validez.rs`, línea 578, compara con `defecto.linea` ± 3. `defectos.toml` no trae el rango del bloque. Un mutante vivo dentro del bloque, a más de 3 líneas del centro, no cuenta.
+- **R6, el juez no puede dar hallazgos en una tarea sin requisitos.** `procesar_hallazgo` en `juez.rs`, líneas 1379 a 1400, descarta todo hallazgo sin un requisito real. El prompt (línea 61) lo pide igual, con "R1" de ejemplo. En los 26 lados con juez, Root aceptó 0 hallazgos del juez y descartó 21.
+
+**El hallazgo de ripgrep-6d17b3ed68 es casual.** Es un `unwrap()` de `seguridad-nativa` a una línea del defecto. La mutación midió ese lado y no marcó el bloque. **El recall honesto es 3/13:** clap-4a694f3592, json-236cc8247d y tracing-37c2434f21, los tres por mutantes vivos.
+
+### 2. La causa por par no encontrado
+
+Uso las cinco categorías de la vuelta 142. Sumo dos que faltaban: **"la validez no lo cuenta"** (V1) y **"el juez lo vio y Root lo descartó"** (R6).
+
+| Par | Categoría | Detalle |
+|---|---|---|
+| chrono-557bcd5f44 | sonda sin veredicto (R4) | "el reporte no trae el mutante pedido". El mutante pedido es `delete !` en la línea 368, la línea del defecto. |
+| clap-58b0c504d8 | fuera de lo que Root mide (L4) | R1 abrió el miembro. La línea del defecto es un literal de texto, y cargo-mutants no muta literales. Con juez: `en_evidencia`. |
+| clap-de89c050c9-a484f622de | la validez no lo cuenta (V1) | Mutante vivo en la línea 544. El bloque va de 535 a 544, con centro 539. |
+| clap-e962ad8ce6 | fuera de lo que Root mide (L4) | El cambio no da mutantes en ningún lado. |
+| clap-ec4735a44e | fuera de lo que Root mide (L4) | El bloque está en `examples/`. |
+| json-e759c5b64e | fuera de lo que Root mide (L4), por confirmar | Pruebas da 1,0 en el lado bug: todos los mutantes mueren con la feature. El hallazgo de Z7 venía de compilar sin ella. Con juez: `en_evidencia`. |
+| ripgrep-c5e744cb43 | sonda sin veredicto, causa sin diagnosticar | "ningún mutante del cambio compila", en los dos lados. Root no guarda el reporte, así que no puedo ver por qué. |
+| toml-9aacd69aa2 | el juez lo vio y Root lo descartó (R6) | El juez marcó `pretty.rs:19`, la línea exacta, y Root lo descartó: "R1 no existe". La mutación: L4. |
+| tracing-5cd4b57142 | fuera de lo que Root mide (L4) | La línea es un `let` con una constante, sin mutante. La tarea no trae `[alcance]`. |
+
+**Dos datos más de esta tabla:**
+- **El paso 1 del armado de la vuelta 142 quedó a medias.** `[alcance]` está en 7 pares. Faltan chrono, clap-de89, clap-e962, json-236, tracing-37 y tracing-5cd4.
+- **Root no guarda los reportes de cargo-mutants.** Tres causas de la tabla (chrono, ripgrep-c5e7, json-e759) piden ese reporte. Hoy, cada pregunta cuesta otra corrida.
+
+### 3. El orden
+
+Z8 da 6/13 sin juez y 7/13 con juez. **El orden honesto es 3/13:** solo clap-4a694f3592, clap-de89c050c9-a484f622de y tracing-37c2434f21 ordenan por una señal de Pruebas.
+
+| Causa | Pares | Efecto |
+|---|---|---|
+| Señal de Pruebas | clap-4a69, clap-de89, tracing-37 | Aciertos reales. |
+| L8, global con distintas dimensiones | clap-58b0, toml | Aciertos sin señal: el control mide Pruebas y el bug da `no_aplica`. El promedio del control suma una dimensión alta. |
+| L6, ruido de Funciona | ripgrep-c5e7 acierta, ripgrep-6d17 falla | Ruido. ripgrep-6d17 además sale `sin_decision` en los dos lados por Eficiencia. |
+| L2, Pruebas castiga al control | json-e759 | Fallo. |
+| Criterio `decision` | clap-ec47, json-236 | Fallos honestos: R3 cumplió y borró los dos aciertos falsos. El control sale `no_listo` por un test del contrato que F cambia. |
+| Empate | chrono, clap-e962, tracing-5cd4 | Sin señal. chrono y tracing-5cd4 además están bloqueados por cargo-audit (L5). |
+
+**Con juez, clap-e962ad8ce6 pasa a acierto** por Estructura (0,19 contra 0). Ningún hallazgo cae cerca del bloque. Lo cuento como señal sin ligar al defecto, hasta repetirla.
+
+### 4. Los arreglos, por efecto y costo
+
+**Defectos de Root, prioridad 1.** Van en la Tarea 191, con brief `docs/builds/brief-local-191.md`.
+
+| Orden | Arreglo | Orden | Recall | Costo |
+|---|---|---|---|---|
+| 1 | **R6:** sin requisitos en la tarea, el juez da hallazgos con `impacto` vacío | incierto | +1 par con juez (toml), +1 bloque | bajo |
+| 2 | **V1:** `defectos.toml` trae `desde` y `hasta`; la validez mide contra el rango | 0 | +1 par (clap-de89), +2 bloques | bajo |
+| 3 | **V2:** Root guarda el listado y el reporte de cargo-mutants en la evidencia | 0 directo | destraba R4, ripgrep-c5e7 y json-e759 | bajo |
+| 4 | **L8 medido:** `validar` suma la exactitud de orden sobre dimensiones comunes | baja la cifra a la honesta | 0 | bajo |
+| 5 | **V3:** `validar --reusar-veredictos` lee los veredictos guardados | 0 | 0; mide V1 y L8 sobre Z8 sin podman | bajo |
+| 6 | **A1:** `minimo_de_dimension` ignora `no_aplica` | 0 | 0 | muy bajo |
+| 7 | **E:** la Tarea 188 | 0 | 0 | bajo |
+
+**Prioridad 1, con datos primero.** Van en la Tarea 192, después de remedir con la 191.
+- **R4, chrono:** el mutante pedido está en la línea del defecto. Si queda vivo, suma un par. Costo medio. El test en rojo sale de los reportes que guarda V2.
+- **R5, mutantes de cuerpo de función:** cargo-mutants pone el mutante "reemplazar el cuerpo" en la línea de la firma. `dentro_del_cambio` mira solo esa línea. En toml (firma en 17, defecto en 19) y tracing-5cd4 (firma en 1638, defecto en 1639), ese mutante cubre el defecto. Puede sumar hasta 2 pares. Toca la muestra, así que solo entra donde hoy Pruebas da "el cambio no tiene código que mutar". Antes, el orquestador lista los mutantes de esos repos.
+
+**Las reglas que cuidan la calibración:**
+- R6 cambia la conducta solo si la tarea no trae requisitos. Toda tarea de calibración los trae. El prompt de una tarea con requisitos no cambia ni en un byte.
+- V1, V3 y L8 son de `validar`. La calibración no los lee.
+- V2 escribe archivos nuevos y no cambia ningún puntaje.
+- R5 actúa solo en el caso `no_aplica` por falta de mutantes.
+
+**Arreglos del armado, sin tocar Root, prioridad 2:**
+1. `[alcance]` en los 6 pares que faltan.
+2. `desde` y `hasta` en los 13 `defectos.toml`, desde `casos.json`, después de mezclar la 191.
+3. Un test del contrato que F modifica sale del contrato de los dos lados. Cubre clap-ec47 y json-236.
+4. El filtro P2P de L6.
+5. El lock fechado de L5, para chrono y los dos tracing.
+
+**El cálculo.** Con la 191, sobre los mismos veredictos: recall por par 5/13 sin juez y 6/13 con juez. Por bloque, 6/18 y 7/18. Sin el caso casual de ripgrep, 4/13 y 5/13. Con R4 y R5, el techo llega a unos 8/13 = 0,62.
+
+**El umbral de 0,8 pide 11 de 13.** Seis pares tienen el defecto fuera de toda mutación posible. Ningún arreglo de código de esta lista llega al umbral. Por eso existe P151.
+
+**Límites de diseño.** No son defectos de Root:
+- **L1 a L6** siguen como en la vuelta 142.
+- **L4 creció a 6 pares:** clap-58b0, clap-e962, clap-ec47, json-e759, toml y tracing-5cd4.
+- **L8, nuevo:** el global promedia las dimensiones que aplican. Dos lados con distintas dimensiones no son comparables por global.
+- **Eficiencia en ripgrep-6d17b3ed68:** la compilación falla en los dos lados y en el estado inicial. Es simétrica: no mueve orden ni recall. Prioridad 3, sin diagnóstico en esta vuelta.
+
+### 5. Los pendientes A a E
+
+**A, preguntas de la 189b. Prioridad 1, dentro de la 191:**
+- **A1:** sí. `informe.rs`, cerca de la línea 623, suma `&& p.no_aplica.is_none()`. Hoy no dispara, pero la regla debe decir lo mismo que el resto.
+- **A2:** sin cambio. `correr_pedidos` repite con nextest una sola vez por corrida, así que el memo ve a lo sumo un reporte con nextest. La 191 lo deja escrito en el comentario de `salida_de_mutacion`.
+- **A3:** sí, en un commit aparte. La 191 toca `informe.rs`, y `cargo fmt` sobre ese archivo solo cuesta un commit.
+
+**B, R4. Prioridad 1, en la Tarea 192.** V2 guarda los reportes. El orquestador corre `validar` de chrono una vez con la 191, a 0 USD. Con esos dos archivos, el builder escribe el test en rojo.
+
+**C, la Tarea 190. Prioridad 1 antes de cualquier `r00t corre` con un builder real.**
+- Sigue el diseño de la vuelta 142, sección 4 A.
+- **Suma el repo anidado:** `diff_del_repo` en `tools/colab/corre-runtime.py` corre `git add -A` y `git diff --cached` sobre el repo del builder. Un subdirectorio con su propio `.git` trae su config local. `GIT_CONFIG_GLOBAL` y `core.hooksPath` no la anulan.
+- **El arreglo:** `--ignore-submodules=all` en el diff, `-c diff.ignoreSubmodules=all` y `-c submodule.recurse=false` en `GIT_OPCIONES`, más un test con repo anidado y `filter.x.clean`. El testigo no debe existir.
+- **El orden:** la 191 va primero, porque D4 no corre builders. La 190 va segunda. Hasta mezclarla, nadie corre `r00t corre` con un builder real.
+
+**D, Eficiencia y la suspensión. Prioridad 3, en la Tarea 192.**
+- **Decisión: sí, Root descarta la corrida, pero no por la razón entre reloj y CPU.** Un test con E/S o con `sleep` tiene reloj mucho mayor que CPU, y esa regla lo descartaría.
+- **La regla:** cada corrida lee `CLOCK_MONOTONIC` y `CLOCK_BOOTTIME` al inicio y al fin. En Linux, solo el segundo avanza durante una suspensión. Una diferencia mayor que 1 s descarta la corrida con un aviso.
+- **Si quedan menos de la mitad de las corridas,** Eficiencia queda sin veredicto con el motivo "el host se suspendió".
+- **La prioridad es baja:** la mediana absorbió la corrida de tracing-37, y la tapa queda abierta.
+
+**E, la Tarea 188. Prioridad 2, dentro de la 191.** La vuelta 128 dijo que entra con la próxima congelación. Z9 es esa congelación.
+
+### 6. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Qué falta |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Orden 0,46 y 0,54 contra 1,0. Recall 0,31 contra 0,8. Además, kappa por dimensión y acuerdo en la decisión siguen sin medir: falta `casos/ciego/clave.toml`, que pide paquetes a ciegas con etiqueta humana. |
+| 2. Graft | **Sin medir** | La Tarea 16b con `r00t corre` y su oráculo oculto. Ahora depende también de la Tarea 190. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con código 0 hoy, 2026-12-07. |
+| 4. | **Sin definición escrita** | No está en el plan ni en `registro.md`. El registro del 2026-12-03 solo dice "4 incompleto". El orquestador busca el texto del usuario. Si no aparece, lo pregunta. |
+
+### 7. Pregunta para el usuario
+
+**P151. Root no llega al recall de 0,8 solo con mutación.** Seis de 13 pares tienen el defecto donde ningún mutante cae. ¿Qué hacemos?
+
+- **a) Root suma un revisor del cambio:** un juez que lee el diff y marca bugs de lógica por línea. Cambia el producto y gasta API. Estimo 0,01 USD por lado: Z8 gastó 0,198 USD en 26 lados. Necesita su propia calibración, con defectos fuera de D4. *(recomendada)*
+- **b) El criterio 1 mide el recall solo sobre defectos con mutante posible.** Baja la vara para que el instrumento la pase. No la recomiendo.
+- **c) No decidir todavía.** Construir la 191 y la 192, remedir en Z9 y preguntar con esos números.
+
+Con a o c, la 191 corre igual. Con a, el planner diseña el revisor mientras la 191 se construye.
+
+### 8. Pasos del orquestador
+
+1. Lanzar la Tarea 191 con `docs/builds/brief-local-191.md`, desde 4024c892.
+2. Mientras tanto, a 0 USD: el paso 1 del armado y la lista de mutantes de R5 en los repos bug de toml, tracing-5cd4, clap-58b0 y clap-e962.
+3. Mezclar la 191 y congelarla como Z9. Sobre copias de `casos-z8` y `casos-z8-juez`, con `desde` y `hasta`, correr `validar --reusar-veredictos`. Así V1 y L8 se miden solos, a 0 USD y sin podman.
+4. Aplicar los pasos 3 a 5 del armado.
+5. Correr `validar` sin juez y con juez sobre los 13 pares. El tope sigue en 1 USD por P147 a.
+6. Escribir el brief de la Tarea 190 y lanzarla.
+7. Escribir el brief de la Tarea 192: R4, R5 si la lista da al menos 2 pares, y D.
