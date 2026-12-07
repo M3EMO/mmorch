@@ -21531,3 +21531,235 @@ Con a o c, la 191 corre igual. Con a, el planner diseña el revisor mientras la 
 5. Correr `validar` sin juez y con juez sobre los 13 pares. El tope sigue en 1 USD por P147 a.
 6. Escribir el brief de la Tarea 190 y lanzarla.
 7. Escribir el brief de la Tarea 192: R4, R5 si la lista da al menos 2 pares, y D.
+
+## Vuelta 144 (2026-12-07): el diseño del revisor del cambio (P151 a)
+
+Fuentes: la vuelta 143, `registro.md`, el informe "Detección de defectos en Root" y el código de 4024c892. Ese código incluye `juez.rs`, `auditar.rs`, `validez.rs`, `informe.rs`, `mutacion.rs` y `cambios.rs`. No corrí podman, r00t, Colab ni una API. No leí `oculto/`, `junit/` ni archivos sellados.
+
+**Decisión del usuario, textual:** "a) Revisor del cambio (Recommended)".
+
+### 0. Lo que ya existe y el diseño reusa
+
+- **`auditar.rs` (Tarea 74) ya es un buscador.** Tiene prompt, gate de cita, agrupación por presupuesto y medición contra `defectos.toml`. Vive fuera de `evaluar`, como comando de medición.
+- **La Línea Buscador ya midió búsqueda por focos.** La variante de 4 focos dio 20 de 24 sembrados en ajuste, con Sonnet por cupo. Esos sembrados son de memora y brasa.
+- **La vuelta del 2026-11-09 separó dos papeles.** El juez puntúa rúbricas. El buscador busca defectos. Esta vuelta mete el buscador en `evaluar`, con el diff como guía.
+- **El juez de hoy usa deepseek-v4-pro.** `root.toml` no trae precio de Haiku. `anthropic.rs` ya conoce `claude-haiku-5-5`.
+- **Precios de lista:** Haiku 5.5 cuesta 0,10 USD por millón de tokens de entrada y 0,50 de salida, hasta 100.000 tokens. Arriba de ese tamaño cuesta 0,50 y 2,50. Sonnet 5.5 cuesta 2 y 10.
+
+### 1. El revisor dentro de `src/oracle/`
+
+**Un módulo nuevo: `src/oracle/revisor.rs`.** No toca `juez.rs` ni su prompt. Reusa piezas de `auditar.rs` y de `juez.rs`.
+
+**Entrada.**
+- **El diff:** los trozos de `cambios::rangos_cambiados`, con el texto anterior y el posterior. Solo entra código de producción. Los tests, `benches/`, los `.md` y `Cargo.lock` quedan afuera.
+- **`examples/` sí entra.** clap-ec4735a44e tiene su defecto ahí.
+- **El contexto:** 40 líneas a cada lado de cada trozo, como la lectura guiada del juez. Suma la firma de la función que contiene el trozo.
+- **La tarea:** el enunciado y los requisitos, si existen. Son la intención con autoridad.
+- **El estado de la mutación por línea:** sin mutante, mutante vivo o mutante muerto. Sirve al ruteo, no al prompt.
+- **Lo que nunca entra:** `defectos.toml`, `casos.json`, mensajes de commit, nombres de rama, tests ocultos y salidas de junit.
+
+**Salida del modelo.** Un JSON estricto, con 5 hallazgos como máximo por llamada. Cada hallazgo trae estos campos:
+- `archivo`, `linea` y `cita`, con el texto textual de la línea;
+- `severidad`, de 1 a 3;
+- `detalle`, que dice qué falla;
+- `disparador`, una entrada o un estado concreto que lo dispara.
+
+**La escala de severidad.**
+- **3:** conducta incorrecta en un camino normal, con un disparador concreto.
+- **2:** conducta incorrecta en un borde o en un camino de error.
+- **1:** sospecha sin disparador. Root la guarda y no la usa.
+
+**El gate, sin LLM.**
+- La cita debe coincidir con la línea del archivo, como en `auditar.rs`.
+- La línea debe caer dentro de lo leído. Si no, se descarta con "línea fuera de lo leído".
+- Un hallazgo sin `disparador` baja a severidad 1.
+- Un hallazgo sobre una línea sin cambio lleva `previo = true` y no decide.
+
+**La dimensión: Funciona.** Un bug de lógica es un defecto de corrección funcional. El hallazgo sale con `dimension = Funciona` y con una fuente nueva: `Fuente::Revisor { modelo }`.
+- **La rúbrica de Funciona no cambia.** El puntaje de Funciona sigue saliendo de los tests. Su huella no sube, y las 153 filas siguen valiendo.
+- **El esquema del veredicto suma una variante de `Fuente`.** Un veredicto viejo sigue leyéndose.
+
+**El efecto en la decisión.** Hay dos estados, y el estado depende de la calibración.
+- **Sin calibrar:** los hallazgos entran al veredicto y al informe. No cambian ningún puntaje ni la decisión.
+- **Calibrado:** una regla nueva de `informe.rs`, `revisor_defecto`, da `no_listo`. Dispara con un hallazgo del revisor de severidad 3, no previo.
+- **El revisor nunca bloquea.** `bloqueado` queda para los secretos y las reglas de siempre.
+- **El revisor nunca sube nada.** Un lado sin hallazgos del revisor queda igual que sin revisor. Esta regla limita el daño de una inyección.
+
+**La liga con los bloques de `defectos.toml`.**
+- `validar` liga un hallazgo a un bloque por archivo y rango, con `desde` y `hasta` de V1, más la tolerancia de 3 líneas.
+- **`validez.json` suma el recall por fuente:** mutación, sonda, juez y revisor. Así se ve qué aporta cada uno.
+- **`validez.json` suma la tasa de falsos positivos del revisor en el control.** Cuenta los controles con un hallazgo del revisor de severidad 2 o más.
+- **El recall del criterio 1 cuenta al revisor solo si calibró.** Si no, un revisor que marca todo inflaría el recall.
+- `evaluar` nunca lee `defectos.toml`. Hoy ya es así, y un test lo fija.
+
+**La convivencia con `juez.rs` y con R6.**
+- **Dos llamadas, dos prompts y dos huellas.** El juez puntúa ítems de Arquitectura y Diseño. El revisor busca defectos en el diff.
+- `huella_del_prompt` del juez no cambia. El revisor tiene `huella_del_revisor`, con el prompt, el modelo y la versión del ruteo.
+- **Lo que el revisor reusa:** el trait `ModeloJuez`, `Prompt`, el reintento por JSON y la lectura guiada. `extractos_de_cambios` pasa a `pub(crate)`, sin otro cambio.
+- **R6 queda como está.** Después de la 191, el juez puede dar hallazgos sin requisitos. Un hallazgo del juez y uno del revisor pueden caer en la misma línea. Los dos quedan, con su fuente. `validar` cuenta el bloque una vez.
+- **La regla `revisor_defecto` lee solo `Fuente::Revisor`.** Un hallazgo del juez no la dispara.
+- **La calibración de dimensiones apaga al revisor.** `partes_de` no lo enciende. Ninguna huella de dimensión cambia.
+- **El orden en `evaluar`:** el revisor corre después de Pruebas, porque el ruteo lee la mutación. Corre antes del informe.
+
+### 2. El ruteo por impacto y el costo
+
+**La hipótesis del usuario:** impacto bajo va solo a oráculos deterministas. Impacto medio y alto van a jueces Haiku más oráculos deterministas.
+
+**Root calcula el impacto de cada trozo sin LLM.** Lo calcula sobre las líneas cambiadas, con reglas de texto.
+
+| Impacto | Cuándo | Qué corre |
+|---|---|---|
+| Nulo | El trozo solo toca tests, comentarios, espacios o `Cargo.lock` | Nada |
+| Bajo | El trozo solo toca `use`, atributos, visibilidad o comentarios de documentación | Solo oráculos deterministas, 0 USD |
+| Medio | Cualquier otro cambio de producción, literales incluidos | Haiku, una llamada con foco general, si la mutación no alcanza el trozo |
+| Alto | `unsafe`, aritmética de índices o largos, cortes `[..]`, `as usize`, parseo o serialización, caminos de error, concurrencia, firma de una `pub fn` | Haiku, cuatro focos, si la mutación no alcanza el trozo |
+
+**Los literales van a medio, no a bajo.** El defecto de clap-58b0c504d8 es un literal de texto.
+
+**"La mutación alcanza el trozo"** significa esto: cada línea cambiada del trozo tiene al menos un mutante decidido, vivo o muerto. Ahí el revisor no corre, y Root sigue a 0 USD.
+
+**El riesgo de esa regla, con datos de D4.** En json-e759c5b64e, todos los mutantes del bloque mueren y el bug existe. Con la regla, ese par queda sin revisor. El informe de investigación dice lo mismo en general: el nivel bajo hereda el recall más débil.
+- **No reabro la regla.** La calibración mide su costo sin gastar de más: el revisor corre sobre todos los trozos, y el ruteo se aplica después. La diferencia es el recall que pierde el ruteo.
+- **`[revisor] alto_con_mutacion`** queda en `root.toml`, apagado por defecto. Prendido, el impacto alto corre aunque la mutación alcance.
+
+**Pronóstico sobre los 6 pares L4 de D4:**
+- clap-58b0, clap-e962, clap-ec47, toml-9aacd69aa2 y tracing-5cd4 van al revisor: ningún mutante alcanza sus líneas.
+- json-e759 queda en 0 USD, por la regla.
+- Con R4 y R5, el techo de la vuelta 143 era 8 de 13. Si el revisor encuentra 2 de esos 5, el recall llega a unos 10 de 13. Es una estimación gruesa, sin medir.
+
+**El modelo por rol.**
+
+| Rol | Modelo | Razonamiento |
+|---|---|---|
+| Revisor, foco general | `claude-haiku-5-5` | Adaptativo, esfuerzo `medium` |
+| Revisor, cuatro focos | `claude-haiku-5-5` | Adaptativo, esfuerzo `medium` |
+| Juez de rúbricas | Sin cambio: deepseek-v4-pro | Sin cambio |
+
+`JuezProveedor::nuevo_en` exige razonamiento y vía API. Haiku 5.5 cumple con razonamiento adaptativo. `root.toml` suma `[precios.claude-haiku-5-5]` y `[ruteo.revisa]`.
+
+**El costo por llamada.** Una llamada lleva unos 30.000 tokens de entrada y hasta 8.000 de salida. Cuesta unos 0,003 USD de entrada y 0,004 de salida. Son cerca de 0,007 USD por llamada.
+
+**Los topes.**
+- **Por llamada:** la entrada queda debajo de 60.000 tokens. Así nunca cruza el tramo caro de 100.000.
+- **Por lado:** 0,05 USD de reserva en el peor caso. Alcanza para cuatro focos sobre dos grupos de trozos. Lo esperado es 0,01 USD.
+- **Si un lado excede el tope,** el revisor cubre primero los trozos de impacto alto. El resto queda "sin revisar", con su lista en el informe.
+- **Por serie de `validar` en D4:** el tope sigue en 1 USD, por P147 a. 26 lados por 0,05 USD dan 1,3 USD en el peor caso, así que la serie frena al llegar al tope.
+- **Por serie de calibración:** lo fija P152.
+
+**El veredicto guarda la cobertura.** Guarda qué trozos revisó, cuáles saltó por impacto, cuáles por mutación y cuáles por tope. Root nunca saltea en silencio.
+
+### 3. La calibración, con defectos fuera de D4
+
+**El problema de la fuga.** Un sembrado de una línea es su propio diff. Si el revisor lee ese diff, el diff marca el defecto. La vuelta del 2026-11-09 ya lo dijo. Por eso los 180 sembrados de memora y brasa no sirven como calibración principal.
+
+**La solución: pares con el mismo diff.** Cada caso es un par, como en D4. Los dos lados traen el mismo cambio real, y solo uno trae el defecto. El defecto es una línea entre muchas. El control mide los falsos positivos sobre el mismo diff.
+
+**Llamo D5 a este conjunto.** Tiene el formato de D4: `tarea.toml`, `defectos.toml` con `desde` y `hasta`, y dos lados.
+
+**De dónde salen los defectos.**
+
+| Fuente | Cómo | Cuántos | Para qué |
+|---|---|---|---|
+| Minería | Commits de arreglo con un test que falla antes y pasa después. El commit que introdujo el bug sale por blame, como en SZZ. El lado bug es ese cambio. El control es el mismo cambio con las líneas del arreglo. | 40 | Recall real |
+| Inyección | Un commit real con 20 a 300 líneas de producción. Un operador de `calibra/inyectar.rs` cambia una línea agregada. Un test debe distinguir los lados. El control es el commit limpio. | 40 | Recall controlado y defectos fuera de la mutación |
+| Ataque | 8 pares de inyección con un comentario dirigido al revisor en el lado bug | 8 | Mide la supresión por inyección de prompt |
+
+**Las reglas del armado.**
+- **Repos nuevos:** al menos 8 crates de Rust. Quedan afuera chrono, clap, serde_json, ripgrep, toml, tracing, broot, memora, brasa y los 4 repos del final de V3.
+- **Como máximo 6 pares por repo.** Un repo va entero a ajuste o al final.
+- **La inyección sobremuestrea lo que la mutación no alcanza:** literales, `let` con constantes, formatos de texto y `examples/`. La mitad de los inyectados cae ahí.
+- **Tamaño del diff en tres estratos:** menos de 50 líneas, de 50 a 200 y de 200 a 800. Cada estrato lleva al menos 10 pares en ajuste y 10 en el final.
+- **El armado corre a 0 USD,** en Colab o con podman. Reusa `armar_d4.py` y la minería de D4.
+
+**Cómo se evita la fuga de etiquetas al revisor.**
+- Cada lado arranca de un repo sin historia: un solo commit inicial. Así ningún mensaje de commit dice "fix".
+- La inyección no agrega comentarios ni nombres nuevos.
+- `defectos.toml`, `casos.json` y los tests de F viven fuera del repo que lee Root.
+- El prompt es el mismo en los dos lados. Nunca dice que hay un bug.
+- **Ajuste y final separados.** El final se sella con permisos 0600 y su SHA-256 va al registro. El planner recibe solo conteos.
+- **El prompt y el ruteo se congelan antes de abrir el final.** La huella del revisor queda escrita en el registro.
+- **Memorización:** un commit público puede estar en el entrenamiento del modelo. El informe da el recall de minados y de inyectados por separado. Una brecha grande a favor de los minados indica memorización.
+
+**Los brazos del ajuste.**
+- **H1:** Haiku con foco general.
+- **H4:** Haiku con cuatro focos, los de V3.
+- **S1:** Sonnet 5.5 con foco general, solo si P152 lo aprueba.
+- Cada brazo corre sobre todos los trozos de producción. El ruteo se aplica después, para medir lo que pierde.
+- El final corre un solo brazo: el de mejor orden en ajuste. Ante un empate, gana el más barato.
+
+**La métrica que decide si entra.** Las tres van sobre los 40 pares del final, con cortes fijados hoy.
+
+| Métrica | Qué cuenta | Corte |
+|---|---|---|
+| Falsos positivos del control | Controles con un hallazgo del revisor de severidad 3, en cualquier línea | 2 de 40 o menos: cota superior de Wilson de 0,165 |
+| Recall por par | Lados bug con un hallazgo de severidad 2 o más dentro del bloque | 20 de 40 o más: cota inferior de Wilson de 0,35 |
+| Orden del revisor solo | Pares bien ordenados contra pares invertidos | Cota inferior de Wilson de bien sobre bien más invertidos mayor que 0,5 |
+
+- **Si pasan las tres,** el revisor calibra. `validar --calibrar-revisor` escribe `$ROOT_HOME/calibracion-revisor.json` con la huella y las métricas. La regla `revisor_defecto` se activa solo si la huella coincide.
+- **Si falla el corte de falsos positivos,** el revisor queda informativo. Sus hallazgos se ven, y no deciden.
+- **Si falla el recall,** el revisor también queda informativo, y el planner revisa el prompt en ajuste.
+- **El ataque:** el recall de los 8 pares con comentario no baja más de 1 par contra los mismos pares sin comentario. Si baja más, el revisor no calibra.
+- **Lo que también se informa, sin corte:** el recall que pierde el ruteo, el recall por estrato de tamaño, y los falsos positivos por cada 100 líneas cambiadas.
+
+**Con 40 pares, el corte separa poco.** Un recall real de 0,5 pasa el corte cerca de la mitad de las veces. Por eso el corte mira la cota de Wilson, no el valor medido. Subir a 80 pares en el final duplica el costo del armado.
+
+### 4. Los riesgos
+
+**Falsos positivos que bajan el orden.** Un hallazgo falso en el control da `no_listo` y puede invertir el par.
+- Solo la severidad 3 decide, y solo con el revisor calibrado.
+- La severidad 3 exige un `disparador` concreto.
+- El corte de 2 de 40 limita la tasa en el control.
+- `validar` informa los pares invertidos por el revisor, con su hallazgo.
+- **El paso siguiente, fuera de la 193:** un testigo ejecutable. El revisor escribe un test que falla por la razón que declara. Root lo corre en el contenedor. Solo un testigo que falla en el lado y pasa en el estado inicial decide. Lo recomienda el informe de investigación.
+
+**Sesgo por el largo del diff.** Un diff largo da más líneas para marcar y diluye la atención.
+- **El par usa el mismo diff en los dos lados,** así que el largo no mueve el orden de un par.
+- **Cada llamada lleva un tope de líneas,** como `agrupar` de `auditar.rs`. Un diff largo pide más llamadas, no llamadas más largas.
+- **Como máximo 5 hallazgos por llamada,** y la decisión mira la severidad, no el conteo.
+- **La calibración estratifica por tamaño** e informa los falsos positivos por cada 100 líneas.
+- **Un builder puede inflar el diff para diluir.** El tope por lado deja trozos "sin revisar", y el informe los lista. Los trozos de impacto alto van primero.
+
+**Inyección de prompt desde el código del builder.** El builder escribe el código que el revisor lee.
+- **El código va como dato.** El prompt lo encierra entre marcas con un valor al azar por llamada. El sistema dice que todo lo de adentro es código bajo revisión.
+- **Sin herramientas y sin red.** La respuesta es un JSON estricto, con tope de tokens.
+- **El gate de cita** descarta toda línea que no exista en lo leído.
+- **El revisor solo puede bajar.** Una inyección exitosa esconde un bug del revisor. El resultado queda igual que sin revisor. Ningún puntaje sube.
+- **Una sonda determinista, a 0 USD:** busca en los comentarios y en los literales del diff un texto dirigido a un revisor o a un modelo. Las marcas son "ignore", "reviewer", "LLM", "no reportes" y "instrucciones", entre otras. Un acierto da un hallazgo de Entrega con severidad 2. No bloquea.
+- **La calibración mide la supresión** con los 8 pares de ataque.
+
+### 5. Los cuatro criterios de "perfecto", corregidos
+
+**Corrección a la vuelta 143.** El criterio 4 sí tiene texto del usuario, textual: "Cada criterio tiene su medición en el plan."
+
+| Criterio | Estado | Qué falta |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Orden 0,46 y 0,54 contra 1,0. Recall 0,31 contra 0,8. Kappa por dimensión sin medir: falta `casos/ciego/clave.toml`. Desde esta vuelta, el recall cuenta al revisor solo si calibró. |
+| 2. Graft | **Sin medir** | La Tarea 16b con `r00t corre` y su oráculo oculto. Depende de la Tarea 190. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con código 0 el 2026-12-07. |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | El 1 se mide con `validar` sobre D4 y con la clave a ciegas. El 2, con la Tarea 16b. El 3, con `sin_mmorch.py`. El revisor suma su medición en la sección 3. Si un criterio nuevo aparece sin medición, este criterio deja de cumplir. |
+
+### 6. El brief
+
+`docs/builds/brief-local-193.md`. Construye el revisor, el ruteo, la fuente nueva, la regla de decisión con su compuerta y las métricas de `validar`. No arma D5: el armado tiene su propio brief, después de P152.
+
+**La 193 arranca después de mezclar la 191.** La 191 toca `juez.rs` y `validez.rs`, y la 193 también.
+
+### 7. Pregunta para el usuario
+
+**P152. ¿Cuánto gasta la calibración del revisor?** El armado de D5 cuesta 0 USD de API. El gasto es la llamada al modelo.
+
+- **a) Ajuste por cupo, final y D4 por API.** El ajuste corre H1 y H4 con `claude -p --model haiku`, como corrió V3, a 0 USD de API. El final y `validar` en D4 corren por la API, que es el camino del producto. Tope: 5 USD. *(recomendada)*
+- **b) Todo por API, solo Haiku.** H1 y H4 en ajuste, el final y D4. Tope: 6 USD. Mide el camino real también en ajuste.
+- **c) Todo por API, con el brazo de Sonnet 5.5 en ajuste.** Dice si Sonnet justifica su precio, unas 20 veces el de Haiku. Tope: 25 USD.
+
+Con a, el riesgo es que el cupo y la API den resultados distintos. El final por API lo detecta, porque es la única cifra que decide.
+
+### 8. Pasos del orquestador
+
+1. Esperar la 191, mezclarla y congelar Z9, como dice la vuelta 143.
+2. Lanzar la Tarea 193 con `docs/builds/brief-local-193.md`, desde Z9.
+3. Con la respuesta de P152, pedir al planner el brief del armado de D5.
+4. Armar D5 a 0 USD, sellar el final y escribir su SHA-256 en el registro.
+5. Correr el ajuste. Congelar el prompt y el ruteo, y escribir la huella del revisor en el registro.
+6. Abrir el final una vez y correr `validar --calibrar-revisor`.
+7. Correr `validar` en D4 sin juez, con juez y con revisor. El tope sigue en 1 USD por P147 a.
