@@ -970,10 +970,11 @@ fn evaluar_con(
                 cache: cache.clone(),
                 rustsec: rustsec.clone(),
             });
-            eficiencia::medir(
+            eficiencia::medir_con_alcance(
                 ej_inicial.as_ref(),
                 ej_del_repo.as_ref(),
                 &home.join("tmp"),
+                &tarea.alcance_nextest(),
                 &mut avisos_eficiencia,
             )
         };
@@ -7935,6 +7936,88 @@ mod tests {
         assert!((efi.valor - 1.0).abs() < 0.01, "{efi:?}");
         assert_eq!(v.eficiencia_auto.len(), 4, "{:?}", v.eficiencia_auto);
         assert!(!cmds.borrow().is_empty(), "la medición debe correr");
+    }
+
+    /// Ejecutor de Eficiencia que anota cada comando y delega en `dentro`.
+    struct GrabadorEficiencia {
+        dentro: Box<dyn EjecutorHerramienta>,
+        cmds: Comandos,
+    }
+
+    impl EjecutorHerramienta for GrabadorEficiencia {
+        fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+            self.cmds.borrow_mut().push(cmd.to_string());
+            self.dentro.ejecutar(cmd)
+        }
+
+        fn tiene_rustsec(&self) -> bool {
+            self.dentro.tiene_rustsec()
+        }
+    }
+
+    #[test]
+    fn eficiencia_de_produccion_lleva_el_alcance_de_la_tarea_a_nextest() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust_sin_tabla_con_estado_inicial(base.path());
+        tarea.alcance = Some(crate::oracle::tarea::AlcanceTarea {
+            paquetes: vec!["clap_complete".into()],
+            features: vec!["unstable-dynamic".into()],
+            todas_las_features: false,
+        });
+        let cmds = Comandos::default();
+        let base_fabrica = fabrica_eficiencia(1_000_000_000, None, Comandos::default());
+        let grabando = {
+            let cmds = cmds.clone();
+            move |p: &Preparada| -> Box<dyn EjecutorHerramienta> {
+                Box::new(GrabadorEficiencia {
+                    dentro: base_fabrica(p),
+                    cmds: cmds.clone(),
+                })
+            }
+        };
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &grabando, None);
+        let nextest: Vec<String> = cmds
+            .borrow()
+            .iter()
+            .filter(|c| c.contains("cargo nextest"))
+            .cloned()
+            .collect();
+        assert!(!nextest.is_empty(), "la medición debe correr nextest");
+        for cmd in &nextest {
+            assert!(
+                cmd.contains(" -p clap_complete --features unstable-dynamic"),
+                "falta el alcance de [alcance]: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn eficiencia_de_produccion_sin_alcance_no_lleva_paquete_en_nextest() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_sin_tabla_con_estado_inicial(base.path());
+        let cmds = Comandos::default();
+        let base_fabrica = fabrica_eficiencia(1_000_000_000, None, Comandos::default());
+        let grabando = {
+            let cmds = cmds.clone();
+            move |p: &Preparada| -> Box<dyn EjecutorHerramienta> {
+                Box::new(GrabadorEficiencia {
+                    dentro: base_fabrica(p),
+                    cmds: cmds.clone(),
+                })
+            }
+        };
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &grabando, None);
+        let nextest: Vec<String> = cmds
+            .borrow()
+            .iter()
+            .filter(|c| c.contains("cargo nextest"))
+            .cloned()
+            .collect();
+        assert!(!nextest.is_empty(), "la medición debe correr nextest");
+        for cmd in &nextest {
+            let args = cmd.split("cargo nextest run").nth(1).unwrap_or_default();
+            assert!(!args.contains(" -p "), "sin [alcance] no debe ir -p: {cmd}");
+        }
     }
 
     #[test]
