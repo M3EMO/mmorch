@@ -1409,9 +1409,16 @@ fn medir(
                 puntaje_diseno(juez, resultado.as_ref(), &topes, &excluidos)
             }
             Dimension::Completitud => {
-                requisitos::puntaje_completitud(&estados).unwrap_or_else(|| {
-                    sin_veredicto_puntaje(dimension, "ningún requisito tiene nivel medido".into())
-                })
+                if tarea.requisito.is_empty() {
+                    puntaje_no_aplica(dimension, MOTIVO_SIN_REQUISITOS.into(), Vec::new())
+                } else {
+                    requisitos::puntaje_completitud(&estados).unwrap_or_else(|| {
+                        sin_veredicto_puntaje(
+                            dimension,
+                            "ningún requisito tiene nivel medido".into(),
+                        )
+                    })
+                }
             }
             _ => {
                 let excluidos = excluidos_de(
@@ -2240,6 +2247,9 @@ fn funciona(
 /// Motivo de Funciona sin tests esperados: no hay nada que medir.
 const MOTIVO_SIN_TESTS: &str = "no hay tests que medir";
 
+/// Motivo de Completitud sin `[[requisito]]` en la tarea: la tarea no pide requisitos que medir.
+pub(crate) const MOTIVO_SIN_REQUISITOS: &str = "la tarea no trae requisitos";
+
 /// Tests que pasan y tests medidos de una suite, sin los de `entorno` (ids sin prefijo de esa suite).
 /// Los omitidos no cuentan.
 fn fraccion_pasa(c: &Clasificacion, entorno: &BTreeSet<String>) -> (u32, u32) {
@@ -2305,6 +2315,7 @@ fn es_no_aplica(motivo: &str) -> bool {
         perfiles::herramientas::MOTIVO_SIN_EFICIENCIA,
         perfiles::herramientas::MOTIVO_SIN_ESTADO_INICIAL,
         entrega::MOTIVO_SIN_ITEMS,
+        MOTIVO_SIN_REQUISITOS,
         eficiencia::MOTIVO_SIN_LINEA_BASE,
         mutacion::MOTIVO_SIN_CODIGO_REPO,
         mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
@@ -3825,6 +3836,43 @@ mod tests {
             puntaje.no_aplica.as_deref(),
             Some(mutacion::MOTIVO_SIN_VIABLES)
         );
+    }
+
+    #[test]
+    fn completitud_sin_requisitos_da_no_aplica_y_no_sin_veredicto() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust(base.path());
+        tarea.requisito.clear();
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let v = evaluar_falso(&repo, &tarea, &home, &correr, &herramientas(&[])).expect("evalúa");
+        let completitud = puntaje_de_prueba(&v, Dimension::Completitud);
+        assert_eq!(
+            completitud.no_aplica.as_deref(),
+            Some(MOTIVO_SIN_REQUISITOS)
+        );
+        assert_eq!(completitud.sin_veredicto, None, "{completitud:?}");
+        assert!(es_no_aplica(MOTIVO_SIN_REQUISITOS));
+    }
+
+    #[test]
+    fn completitud_con_requisitos_sin_nivel_sigue_sin_veredicto() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust(base.path());
+        for requisito in &mut tarea.requisito {
+            requisito.pruebas.clear();
+        }
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let v = evaluar_falso(&repo, &tarea, &home, &correr, &herramientas(&[])).expect("evalúa");
+        let completitud = puntaje_de_prueba(&v, Dimension::Completitud);
+        assert_eq!(
+            completitud.sin_veredicto.as_deref(),
+            Some("ningún requisito tiene nivel medido")
+        );
+        assert_eq!(completitud.no_aplica, None, "{completitud:?}");
     }
 
     #[test]
