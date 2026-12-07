@@ -593,11 +593,11 @@ fn no_listo(v: &Veredicto, tarea: &Tarea, reglas: &ReglasDecision) -> Vec<Dispar
             hallazgo: None,
         });
     }
-    // Completitud sin veredicto no entra: `sin_decision` la cubre. Aquí solo se mide el mínimo.
-    let completitud = v
-        .puntajes
-        .iter()
-        .find(|p| p.dimension == Dimension::Completitud && p.sin_veredicto.is_none());
+    // Completitud sin veredicto no entra: `sin_decision` la cubre. Una completitud `no_aplica` (tarea sin
+    // requisitos) tampoco entra: no es un puntaje bajo su mínimo. Aquí solo se mide el mínimo.
+    let completitud = v.puntajes.iter().find(|p| {
+        p.dimension == Dimension::Completitud && p.sin_veredicto.is_none() && p.no_aplica.is_none()
+    });
     if let Some(p) = completitud {
         let minima = reglas.completitud_minima as f32;
         if p.valor < minima {
@@ -3607,6 +3607,29 @@ modulos = ["config"]
         let v = veredicto(vec![cumplido("R1"), cumplido("R2")], Some(0.9), Vec::new());
         let i = informe_de(&v);
         assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+    }
+
+    #[test]
+    fn completitud_no_aplica_no_dispara_completitud_bajo_minimo() {
+        // Una tarea sin requisitos: la completitud es `no_aplica` con valor 0. No es una completitud bajo su mínimo.
+        let mut v = veredicto(
+            vec![cumplido("R1"), cumplido("R2"), cumplido("R3")],
+            Some(0.0),
+            Vec::new(),
+        );
+        let completitud = v
+            .puntajes
+            .iter_mut()
+            .find(|p| p.dimension == Dimension::Completitud)
+            .expect("hay completitud");
+        completitud.no_aplica = Some("la tarea no tiene requisitos".into());
+        let i = informe_de(&v);
+        assert_ne!(i.decision, Decision::NoListo, "{}", i.motivo);
+        assert!(
+            !i.motivo.contains("completitud_bajo_minimo"),
+            "{}",
+            i.motivo
+        );
     }
 
     #[test]
