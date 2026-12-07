@@ -21265,3 +21265,12 @@ Recomiendo la (a). El sorteo ya fijó la reserva con semilla, así que el reempl
 
 - **P150:** "a) clap + ripgrep y crossbeam (Recommended)". Se suman ripgrep y crossbeam, los dos primeros de la reserva del sorteo.
 - **La calibración aplicó en D4:** tracing-5cd4b57142 y clap-e962ad8ce6 dan 5 dimensiones calibradas de 9 por veredicto, sin juez. Cada par tardó de 13 a 19 minutos.
+
+## Vuelta 141 (2026-12-06): validez con juez y el alcance del oculto
+
+- validar con juez sobre 6 pares: exactitud de orden 3/6 = 0,500, contra 0,333 sin juez. El umbral sigue en 1,0. Recall por par 1/6. Gasto 0,3171 USD de 1 USD (P147 a).
+- Los 9 pares de P150 a dieron 0 válidos. Un conteo por guion muestra la causa: en 12 pares descartados, los tests nuevos de F nunca corren.
+- La causa probable es el comando de nextest de `armar_d4.py`: no lleva `--workspace`, `-p` ni las features de los tests de F.
+- Si el arreglo rescata los 12 pares, D4 llega a 18 pares válidos y el piloto de 10 queda cubierto.
+- Brief: `docs/builds/brief-alcance-oculto-d4.md`.
+- Pendiente para el planner: `src/oracle/eficiencia.rs` usa el mismo comando sin alcance. En un workspace, Root no corre los tests de los miembros.
