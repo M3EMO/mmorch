@@ -21274,3 +21274,109 @@ Recomiendo la (a). El sorteo ya fijó la reserva con semilla, así que el reempl
 - Si el arreglo rescata los 12 pares, D4 llega a 18 pares válidos y el piloto de 10 queda cubierto.
 - Brief: `docs/builds/brief-alcance-oculto-d4.md`.
 - Pendiente para el planner: `src/oracle/eficiencia.rs` usa el mismo comando sin alcance. En un workspace, Root no corre los tests de los miembros.
+
+## Vuelta 142 (2026-12-07): por qué Root encuentra 3 de 13, y qué arreglar
+
+Fuentes: los 26 veredictos de `d4/casos-pares/` y `casos-pares-juez/`, `validar-serie2.out`, `validar-juez2.out` y el código de Z7 en `src/oracle/`. Ninguna salida trajo un nombre de test.
+
+### 1. Lo común a los 13 pares
+
+- **Funciona no separa los lados.** La tarea a ciegas corre la suite de B. Por construcción, esa suite no ve el bug: los tests F2P vienen de F. En 9 pares, los dos lados pasan todo el contrato.
+- **Completitud deja todo en `sin_decision`.** Las tareas de D4 no traen requisitos. `puntaje_completitud` da `None` con la lista vacía, y `mod.rs` (línea 1412) lo vuelve `sin_veredicto`. El estado del veredicto pasa a `sin_veredicto`, y la decisión a `sin_decision`.
+- **`sonda_sin_veredicto` no habla de una sonda.** `validez.rs` (línea 852) lo marca con `v.estado == SinVeredicto`. Los 10 lados bug marcados son los 13 menos los 3 bloqueados. La causa de los 10 es Completitud.
+- **Estructura vale 0 en los 26 lados sin juez.** Las sondas nativas dan cerca de 300 hallazgos sobre el repo entero, y el valor satura. No resta orden, pero borra la resolución.
+- **Solo Pruebas cambia entre lados.** Pruebas es la mutación sobre las líneas del cambio. En 7 pares queda sin veredicto o sin aplicar, por causas de la sección 2.
+- **El gasto con juez da 0,2 USD.** La suma de `costo_usd` de los 26 veredictos con juez coincide con los 0,199 USD reales. El 1,837 de `gasto_api` suma las reservas.
+
+### 2. La causa por par
+
+Los 3 pares con defecto encontrado son json-236cc8247d y json-e759c5b64e, por mutantes vivos a ±3 líneas, y ripgrep-6d17b3ed68, por un hallazgo de `seguridad-nativa`. Este último puede ser una coincidencia.
+
+| Par | Recall | Causa del recall | Orden sin juez / con juez | Causa del orden |
+|---|---|---|---|---|
+| chrono-557bcd5f44 | no | sonda sin veredicto: "el reporte no trae el mutante pedido" (R4) | fallo / fallo | empate de global; bloqueado por cargo-audit en los dos lados |
+| clap-4a694f3592 | no | sonda sin veredicto: la base de la mutación falla (R2) | fallo / fallo | empate de global |
+| clap-58b0c504d8 | no | la sonda no ve el código: el bloque está en el miembro `clap_complete` (R1, pendiente B) | fallo / fallo | empate de global |
+| clap-de89c050c9-a484f622de | no | fuera de lo que Root mide: la mutación midió y no marcó el bloque | acierto / acierto | Pruebas 1,0 contra 0,8: señal real |
+| clap-e962ad8ce6 | no | fuera de lo que Root mide: el cambio de B no da mutantes | fallo / acierto | empate sin juez; el juez separa |
+| clap-ec4735a44e | no | fuera de lo que Root mide: el bloque está en `examples/` | acierto falso / acierto falso | ver nota |
+| json-236cc8247d | sí | — | acierto falso / acierto falso | ver nota |
+| json-e759c5b64e | sí | — | fallo / fallo | Pruebas castiga al control (L2) |
+| ripgrep-6d17b3ed68 | sí, quizás casual | — | acierto / fallo | ruido de Funciona (L6); Eficiencia sin veredicto, "la compilación falló" (R1) |
+| ripgrep-c5e744cb43 | no | la sonda no ve el código: el bloque está en `crates/` (R1) | fallo / acierto | ruido de Funciona (L6) |
+| toml-9aacd69aa2 | no | fuera de lo que Root mide: el cambio de B no da mutantes; la base falla en el control (R2) | fallo / fallo | empate de global |
+| tracing-37c2434f21 | no | sonda sin veredicto: la base de la mutación falla (R2) | fallo / fallo | bloqueado por cargo-audit en los dos lados; Seguridad del control más baja |
+| tracing-5cd4b57142 | no | probable: la sonda no ve el código del miembro (R1) | fallo / fallo | empate de global; bloqueado por cargo-audit |
+
+**Nota de los aciertos falsos.** En clap-ec4735a44e y json-236cc8247d, el control falla un test del contrato de B. F cambió ese test, y el control no trae los tests de F. El control sale `no_listo`. El bug sale `sin_decision` por Completitud. `rango_decision` pone `no_listo` arriba de `sin_decision`, y el par cuenta como acierto.
+
+**La exactitud honesta** es 2/13 sin juez y 3/13 con juez. Solo clap-de89c050c9-a484f622de y clap-e962ad8ce6 (con juez) ordenan por una señal. Los ripgrep ordenan por ruido.
+
+**Resumen de causas del recall, en 10 pares sin hallazgo:**
+- la sonda no ve el código: 3 o 4 pares, por el alcance de cargo;
+- sonda sin veredicto: 3 pares, por la base de la mutación o el mutante pedido;
+- fuera de lo que Root mide: 4 pares;
+- empate de global: no afecta al recall; afecta al orden en 6 pares;
+- bloqueado por una dimensión ajena: no afecta al recall; los 3 bloqueos son cargo-audit, iguales en los dos lados.
+
+### 3. Los arreglos, por efecto y costo
+
+**Defectos de Root, prioridad 1.** Van juntos en la Tarea 189, con brief `docs/builds/brief-local-189.md`.
+
+| Orden | Arreglo | Efecto esperado | Costo |
+|---|---|---|---|
+| R3 | Completitud sin requisitos da `no_aplica`, no `sin_veredicto` | La decisión pasa a ser real en los 13 pares. Los 2 aciertos falsos desaparecen. La exactitud medida baja a la honesta. | Bajo: una rama y sus tests |
+| R2 | Si la base de `cargo mutants` falla con `cargo test`, Root la repite con `--test-tool nextest`, sin los tests rojos del contrato | Pruebas mide en hasta 4 pares más: clap-4a69, tracing-37c2 y los controles de toml y json-236 | Medio |
+| R1 | Una tabla `[alcance]` opcional en `tarea.toml`, con paquetes y features, que usan Eficiencia y la mutación (pendiente B) | Pruebas mide en clap-58b0, los dos ripgrep y quizás tracing-5cd4. Eficiencia puede medir en ripgrep-6d17. | Medio |
+| R4 | El mutante pedido que falta en el reporte de chrono | Pruebas mide en chrono | Bajo a medio: primero un test en rojo con ese nombre |
+
+**El cálculo grueso.** La mutación encontró 2 bloques de los 3 que vio con mutantes vivos. Si R1, R2 y R4 abren 6 pares, el recall puede subir de 3/13 a unos 6/13. El umbral de 0,8 sigue lejos. La exactitud depende de Pruebas, que hoy castiga al control (L2).
+
+**Las tres reglas que cuidan la calibración:**
+- R1 cambia la conducta solo si la tarea trae `[alcance]`. Ninguna tarea de calibración lo trae.
+- R2 cambia la conducta solo si la base con `cargo test` falla.
+- R3 cambia la conducta solo si la tarea no trae requisitos. Toda tarea de calibración los trae.
+
+Por eso ninguna huella sube, y las 153 filas siguen valiendo.
+
+**Límites de diseño.** No son defectos de Root, y no entran en la Tarea 189.
+- **L1, la tarea a ciegas:** la suite de B no ve el bug en ningún par. Es el techo de Funciona en D4.
+- **L2, el sesgo de Pruebas:** el control trae el arreglo sin sus tests. Los mutantes del arreglo quedan vivos, y el control baja. Invirtió json-e759c5b64e.
+- **L3, la saturación:** las sondas sobre el repo entero dejan Estructura en 0 en repos grandes.
+- **L4, el bug fuera de alcance:** un bloque en `examples/`, o un cambio sin mutantes. Root no tiene un componente que busque bugs de lógica sin tests.
+- **L5, cargo-audit con el lock de hoy:** bloquea los dos lados de chrono y tracing. El lock fechado del brief de la vuelta 135 lo resuelve en el armado.
+- **L6, el ruido de ripgrep:** el mismo repo da otro conteo de tests entre contrato y oculto, con 10 a 20 rojos en los dos lados. El armado debe aplicar la regla P2P de SWE-bench: un test rojo en los dos lados sale del filtro.
+
+**Después de la Tarea 189, en el armado, sin tocar Root:**
+1. `armar_d4.py` escribe `[alcance]` en las 13 tareas, desde `alcance.json`.
+2. El filtro P2P de L6.
+3. Un resumen que recalcula el orden sin Pruebas, desde los veredictos, para medir L2.
+
+### 4. Los pendientes A, B y C
+
+**B, prioridad 1.** Confirmado en Z7:
+- `eficiencia.rs`, líneas 381, 390, 399 y 477, corre `cargo nextest run` sin `-p`, `--workspace` ni features;
+- `mutacion.rs`, líneas 742 y 797, corre `cargo mutants` igual;
+- `calibra/sonda_lastre.rs`, línea 153, también, pero es una sonda de calibración y queda fuera.
+
+Entra como R1 en la Tarea 189.
+
+**A, prioridad 2.** Va en la Tarea 190, después de la 189. D4 no tiene builder, así que A no toca la validez de hoy.
+- **A(1):** `args.rs`, línea 40, pasa `--setting-sources project`. El builder escribe en `/trabajo`, que es el proyecto. Un `.claude/settings.json` suyo puede apagar los hooks en la próxima llamada con `--resume`.
+- **A(2):** `juez_config` cubre solo las entradas de `.cargo/config.toml` y `config`, incluidas `target`, `build`, `env` y `alias`. Es un juicio del modelo al descargar: da hallazgos de Entrega que no bloquean, y no corre sin juez. No cubre `autotests`, `harness` ni `build` de `Cargo.toml`, ni `rust-toolchain.toml`.
+- **Lo que ya existe:** un junit sin tests da sin veredicto (`mod.rs`, línea 3217).
+- **El arreglo de la Tarea 190:** una guarda determinista, sin API. Compara el repo con `bootstrap/` en `.claude/settings*.json`, `.cargo/config*`, `rust-toolchain*` y esas claves de `Cargo.toml`. Un cambio da un hallazgo de Entrega con severidad 3, que bloquea, y Funciona queda sin veredicto con su motivo. Además, antes de cada `--resume`, `src/corre/` repone `.claude/settings*.json` desde el estado inicial.
+
+**C, sin arreglo.** Los veredictos con 5 calibradas tienen Pruebas en `no_aplica`, con "el cambio no tiene código que mutar". Un puntaje `no_aplica` sale con `calibrada = false`. No es la calibración: es la mutación, por lado. toml-9aacd69aa2 da 6 en el control y 5 en el bug por eso. R1 baja estos casos.
+
+### 5. Pregunta para el usuario
+
+No hay P151. Todo lo de esta vuelta es código de Root o del armado, a 0 USD.
+La pregunta de dirección llega después de remedir con la Tarea 189: si Root suma un juez que busque bugs de lógica en el cambio. Eso cambia el producto y gasta API.
+
+### 6. Pasos del orquestador
+
+1. Lanzar la Tarea 189 con `docs/builds/brief-local-189.md`, desde Z7.
+2. Congelar, y correr `validar` sin juez sobre los 13 pares, a 0 USD.
+3. Aplicar los tres pasos del armado de la sección 3, y correr `validar` sin juez y con juez. El tope sigue en 1 USD por P147 a.
+4. Escribir el brief de la Tarea 190, el guardia de A.
