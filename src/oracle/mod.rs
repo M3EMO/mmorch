@@ -880,6 +880,9 @@ fn evaluar_con(
                     sin_veredicto(&repo, tarea, &colab, hallazgos, avisos, rubricas, &motivo);
                 v.ambiguedades = ambiguedades.clone();
                 v.commit = identidad.clone();
+                v.contrato = contrato.conteo.clone();
+                v.contrato_fallidos = fallidos_de(&contrato);
+                v.inestables_contrato = contrato.inestables.clone();
                 return Ok(con_costo(v, &juez_config));
             }
         }
@@ -9533,6 +9536,36 @@ mod tests {
         assert!(v.puntajes.iter().all(|p| p.sin_veredicto.is_some()));
         let motivo = v.puntajes[0].sin_veredicto.clone().unwrap_or_default();
         assert!(motivo.contains("contrato"), "{motivo}");
+    }
+
+    #[test]
+    fn oraculo_suite_oculta_sin_veredicto_conserva_el_contrato() {
+        // La rama de la oculta sin veredicto arma el veredicto con `sin_veredicto`: debe traer el contrato
+        // como el camino normal, sin cambiar estado ni puntajes.
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust(base.path());
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        // El contrato trae dos tests que pasan. La oculta deja un junit sin tests aunque pytest recolectó dos.
+        let correr = correr_suites_oculto("<testsuite></testsuite>");
+        let v = evaluar_falso(&repo, &tarea, &home, &correr, &herramientas(&[])).expect("evalúa");
+        assert_eq!(v.contrato.pasa, 2, "{:?}", v.contrato);
+        assert_eq!(v.contrato.total, 2, "{:?}", v.contrato);
+        assert!(v.contrato_fallidos.is_empty(), "{:?}", v.contrato_fallidos);
+        assert!(
+            v.inestables_contrato.is_empty(),
+            "{:?}",
+            v.inestables_contrato
+        );
+        assert_eq!(v.estado, Estado::SinVeredicto);
+        assert_eq!(v.puntajes.len(), 9);
+        assert!(
+            v.puntajes
+                .iter()
+                .all(|p| p.sin_veredicto.is_some() && p.valor == 0.0),
+            "{:?}",
+            v.puntajes
+        );
     }
 
     #[test]
