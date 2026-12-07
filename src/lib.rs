@@ -83,6 +83,7 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     preparar_ciego,
                     fuentes,
                     semilla,
+                    reusar_veredictos,
                 },
         } => oraculo_validar(
             cli.json,
@@ -90,6 +91,7 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
             *preparar_ciego,
             fuentes.as_deref(),
             *semilla,
+            *reusar_veredictos,
         ),
         Comando::Oraculo {
             accion:
@@ -322,13 +324,15 @@ fn texto_version(version: &oracle::calibra::Version, juez: bool) -> String {
 }
 
 /// `oraculo validar`: mide la validez del juicio de Root y escribe `casos/validez.json` (Tarea 12b). Con
-/// `--preparar-ciego`, arma los paquetes a ciegas. Sale con 0 aunque una métrica no cumpla: es una medida.
+/// `--preparar-ciego`, arma los paquetes a ciegas (`reusar_veredictos` no aplica ahí). Sale con 0 aunque
+/// una métrica no cumpla: es una medida.
 fn oraculo_validar(
     json: bool,
     casos: &Path,
     preparar_ciego: bool,
     fuentes: Option<&Path>,
     semilla: Option<u64>,
+    reusar_veredictos: bool,
 ) -> Result<u8, Error> {
     if preparar_ciego {
         let fuentes =
@@ -358,7 +362,7 @@ fn oraculo_validar(
         }
         return Ok(0);
     }
-    let validez = oracle::validez::validar(casos)?;
+    let validez = oracle::validez::validar(casos, reusar_veredictos)?;
     let texto = serde_json::to_string_pretty(&validez)?;
     let ruta = casos.join(oracle::validez::ARCHIVO);
     fs::write(&ruta, format!("{texto}\n"))

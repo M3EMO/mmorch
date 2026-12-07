@@ -373,6 +373,9 @@ pub enum OraculoAccion {
         /// Semilla de los ids del paquete a ciegas. Sin ella, vale el reloj. Exige `--preparar-ciego`.
         #[arg(long, requires = "preparar_ciego")]
         semilla: Option<u64>,
+        /// Lee `veredictos/<nombre>.json` de los casos en vez de evaluar de nuevo. Sin el archivo, evalúa.
+        #[arg(long)]
+        reusar_veredictos: bool,
     },
     /// Audita un repo con el juez de Root y el reporte de gitleaks. Escribe la auditoría en `--salida`.
     Auditar {
@@ -1292,5 +1295,42 @@ mod tests {
         ])
         .expect_err("los flags planos y el subcomando se excluyen");
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn oraculo_validar_con_reusar_veredictos_parsea_en_true() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "x",
+            "--reusar-veredictos",
+        ])
+        .expect("oraculo validar con --reusar-veredictos parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Validar {
+                        reusar_veredictos, ..
+                    },
+            } => assert!(reusar_veredictos),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_validar_sin_reusar_veredictos_da_falso() {
+        let cli = Cli::try_parse_from(["r00t", "oraculo", "validar", "--casos", "x"])
+            .expect("oraculo validar parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Validar {
+                        reusar_veredictos, ..
+                    },
+            } => assert!(!reusar_veredictos),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
     }
 }

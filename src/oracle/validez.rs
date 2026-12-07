@@ -225,17 +225,30 @@ pub struct ResumenRastros {
     pub avisos: u32,
 }
 
-/// Mide la validez de Root con el evaluador de producción (`evaluar_por_nombre`).
-pub fn validar(casos: &Path) -> Result<Validez, ErrorOraculo> {
-    validar_con(casos, &|ruta: &Path, tarea: &str| {
-        evaluar_por_nombre(tarea, ruta)
-    })
+/// Mide la validez de Root con el evaluador de producción (`evaluar_por_nombre`). Con
+/// `reusar_veredictos`, lee los veredictos ya guardados en `veredictos/` en vez de evaluar de nuevo.
+pub fn validar(casos: &Path, reusar_veredictos: bool) -> Result<Validez, ErrorOraculo> {
+    validar_con_opciones(
+        casos,
+        &|ruta: &Path, tarea: &str| evaluar_por_nombre(tarea, ruta),
+        reusar_veredictos,
+    )
 }
 
 /// Mide la validez con un evaluador inyectado. Un error del evaluador aborta la medición: no hay veredicto.
 pub fn validar_con(
     casos: &Path,
     evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+) -> Result<Validez, ErrorOraculo> {
+    validar_con_opciones(casos, evaluador, false)
+}
+
+/// Como `validar_con`, con la opción `reusar_veredictos`: si `casos/veredictos/<clon>.json` existe, se
+/// lee en vez de llamar al evaluador. Un veredicto ilegible es error; no se evalúa en su lugar.
+pub fn validar_con_opciones(
+    casos: &Path,
+    evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+    reusar_veredictos: bool,
 ) -> Result<Validez, ErrorOraculo> {
     if !casos.is_dir() {
         return Err(ErrorOraculo::Uso(format!(
@@ -247,6 +260,7 @@ pub fn validar_con(
         evaluador,
         cache: BTreeMap::new(),
         veredictos: casos.join("veredictos"),
+        reusar: reusar_veredictos,
     };
     let mut avisos = Vec::new();
     let pares = leer_orden(casos)?;
@@ -737,6 +751,8 @@ struct Evaluaciones<'a> {
     evaluador: &'a dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
     cache: BTreeMap<(String, PathBuf), Veredicto>,
     veredictos: PathBuf,
+    /// Con `--reusar-veredictos`: un veredicto guardado en `veredictos/` reemplaza a la evaluación.
+    reusar: bool,
 }
 
 impl Evaluaciones<'_> {
@@ -745,6 +761,12 @@ impl Evaluaciones<'_> {
         if let Some(v) = self.cache.get(&clave) {
             return Ok(v.clone());
         }
+        if self.reusar
+            && let Some(v) = leer_veredicto_guardado(&self.veredictos, ruta)?
+        {
+            self.cache.insert(clave, v.clone());
+            return Ok(v);
+        }
         let v = (self.evaluador)(ruta, tarea)?;
         guardar_veredicto(&self.veredictos, ruta, &v)?;
         self.cache.insert(clave, v.clone());
@@ -752,12 +774,41 @@ impl Evaluaciones<'_> {
     }
 }
 
+/// Dónde queda el veredicto de `ruta`: `<carpeta>/<nombre del clon>.json`.
+fn ruta_del_veredicto(carpeta: &Path, ruta: &Path) -> PathBuf {
+    carpeta.join(format!("{}.json", nombre_del_clon(ruta)))
+}
+
+/// Lee el veredicto guardado de `ruta`, si existe. Sin archivo da `None`. Un archivo que no se puede
+/// leer o no parsea da error con su ruta: no se evalúa en su lugar.
+fn leer_veredicto_guardado(carpeta: &Path, ruta: &Path) -> Result<Option<Veredicto>, ErrorOraculo> {
+    let archivo = ruta_del_veredicto(carpeta, ruta);
+    let texto = match fs::read_to_string(&archivo) {
+        Ok(texto) => texto,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(ErrorOraculo::Infra(format!(
+                "leer el veredicto {}: {e}",
+                archivo.display()
+            )));
+        }
+    };
+    serde_json::from_str::<Veredicto>(&texto)
+        .map(Some)
+        .map_err(|e| {
+            ErrorOraculo::Uso(format!(
+                "veredicto ilegible {}: {e}; bórralo o evalúa sin --reusar-veredictos",
+                archivo.display()
+            ))
+        })
+}
+
 /// Escribe el veredicto de `ruta` en `<carpeta>/<nombre>.json`, de forma atómica.
 fn guardar_veredicto(carpeta: &Path, ruta: &Path, v: &Veredicto) -> Result<(), ErrorOraculo> {
     fs::create_dir_all(carpeta).map_err(|e| io_infra("crear la carpeta de veredictos", &e))?;
     let texto = serde_json::to_string_pretty(v)
         .map_err(|e| ErrorOraculo::Infra(format!("serializar el veredicto: {e}")))?;
-    let destino = carpeta.join(format!("{}.json", nombre_del_clon(ruta)));
+    let destino = ruta_del_veredicto(carpeta, ruta);
     let mut temporal = tempfile::NamedTempFile::new_in(carpeta)
         .map_err(|e| io_infra("crear el temporal del veredicto", &e))?;
     temporal
@@ -3594,5 +3645,133 @@ fuente = "fixture"
         let cercano = detalle.hallazgo_cercano.clone().expect("hay hallazgo");
         assert_eq!(cercano.linea, 104);
         assert_eq!(cercano.distancia, 100u32.abs_diff(104));
+    }
+
+    /// Orden con un par `a` (mejor) y `b` (peor). Sin veredictos guardados, el evaluador no debe correr.
+    fn casos_de_un_par(casos: &Path) {
+        escribir(
+            &casos.join("orden.toml"),
+            "[[par]]\ntarea = \"memora\"\nmejor = \"a\"\npeor = \"b\"\nfuente = \"fixture: resultado medido\"\n",
+        );
+    }
+
+    /// Evaluador que cuenta sus llamadas y falla si lo llaman: sirve para probar que NO evalúa.
+    fn evaluador_que_no_debe_correr(
+        llamadas: &std::cell::Cell<u32>,
+    ) -> impl Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo> + '_ {
+        move |_ruta: &Path, _tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            Err(ErrorOraculo::Infra("el evaluador no debía correr".into()))
+        }
+    }
+
+    #[test]
+    fn validez_reusar_con_veredicto_guardado_no_llama_al_evaluador() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        // Guardados invertidos: si se usan, el par `a`/`b` NO está bien ordenado.
+        let va = veredicto(Some(Decision::NoListo), Some(0.2), None, &[]);
+        let vb = veredicto(Some(Decision::NoListo), Some(0.8), None, &[]);
+        escribir(
+            &casos.join("veredictos/a.json"),
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&va).expect("serializa")
+            ),
+        );
+        escribir(
+            &casos.join("veredictos/b.json"),
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&vb).expect("serializa")
+            ),
+        );
+        let llamadas = std::cell::Cell::new(0);
+        let v = validar_con_opciones(casos, &evaluador_que_no_debe_correr(&llamadas), true)
+            .expect("mide con los veredictos guardados");
+        assert_eq!(llamadas.get(), 0, "con --reusar-veredictos no se evalúa");
+        let par = &v.pares[0];
+        assert_eq!(
+            par.global_mejor,
+            Some(0.2),
+            "usa el veredicto guardado de a"
+        );
+        assert_eq!(par.global_peor, Some(0.8), "usa el veredicto guardado de b");
+        assert!(
+            !par.acierto,
+            "con esos veredictos el par no está bien ordenado"
+        );
+        assert_eq!(
+            leer_veredicto(&casos.join("veredictos/a.json")),
+            va,
+            "no reescribe a"
+        );
+    }
+
+    #[test]
+    fn validez_sin_reusar_con_veredicto_guardado_evalua_como_hoy() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        let viejo = veredicto(Some(Decision::NoListo), Some(0.2), None, &[]);
+        escribir(
+            &casos.join("veredictos/a.json"),
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&viejo).expect("serializa")
+            ),
+        );
+        let nuevo_a = veredicto(Some(Decision::Listo), Some(0.9), None, &[]);
+        let nuevo_b = veredicto(Some(Decision::NoListo), Some(0.4), None, &[]);
+        let llamadas = std::cell::Cell::new(0);
+        let mapa = falso(vec![clave("a", nuevo_a.clone()), clave("b", nuevo_b)]);
+        let contar = |ruta: &Path, tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            mapa(ruta, tarea)
+        };
+        validar_con_opciones(casos, &contar, false).expect("mide");
+        assert_eq!(llamadas.get(), 2, "sin la opción evalúa a y b");
+        assert_eq!(
+            leer_veredicto(&casos.join("veredictos/a.json")),
+            nuevo_a,
+            "sobrescribe a"
+        );
+    }
+
+    #[test]
+    fn validez_reusar_sin_archivo_evalua_y_guarda() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        let va = veredicto(Some(Decision::Listo), Some(0.9), None, &[]);
+        let vb = veredicto(Some(Decision::NoListo), Some(0.4), None, &[]);
+        let llamadas = std::cell::Cell::new(0);
+        let mapa = falso(vec![clave("a", va.clone()), clave("b", vb.clone())]);
+        let contar = |ruta: &Path, tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            mapa(ruta, tarea)
+        };
+        validar_con_opciones(casos, &contar, true).expect("mide");
+        assert_eq!(llamadas.get(), 2, "sin archivo, evalúa a y b");
+        assert_eq!(leer_veredicto(&casos.join("veredictos/a.json")), va);
+        assert_eq!(leer_veredicto(&casos.join("veredictos/b.json")), vb);
+    }
+
+    #[test]
+    fn validez_reusar_veredicto_ilegible_da_error_con_la_ruta() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        escribir(&casos.join("veredictos/a.json"), "{ esto no es json\n");
+        let llamadas = std::cell::Cell::new(0);
+        let error = validar_con_opciones(casos, &evaluador_que_no_debe_correr(&llamadas), true)
+            .expect_err("un veredicto ilegible no se evalúa en su lugar");
+        assert_eq!(llamadas.get(), 0, "no evalúa en su lugar");
+        let ruta = casos.join("veredictos/a.json");
+        assert!(
+            error.to_string().contains(&ruta.display().to_string()),
+            "el error nombra la ruta: {error}"
+        );
     }
 }
