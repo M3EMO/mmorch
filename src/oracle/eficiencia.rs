@@ -330,6 +330,8 @@ struct Lado<'a> {
     nombre: &'static str,
     ej: &'a dyn EjecutorHerramienta,
     salida: PathBuf,
+    /// Argumentos de `[alcance]` para nextest (`alcance_nextest` de la tarea). Vacío: sin alcance.
+    alcance: &'a str,
 }
 
 impl Lado<'_> {
@@ -376,27 +378,27 @@ pub(crate) fn cmd_metadata() -> String {
 }
 
 /// Ejecuta nextest y deja el junit en `/salida/lista.xml`. Su código de salida no cuenta.
-pub(crate) fn cmd_lista() -> String {
+pub(crate) fn cmd_lista(alcance: &str) -> String {
     format!(
-        "{PRELUDIO}cd /repo && rm -f /salida/target/nextest/ci/junit.xml; CARGO_TARGET_DIR=/salida/target cargo nextest run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml; s=$?; cp /salida/target/nextest/ci/junit.xml /salida/lista.xml 2>/dev/null; exit $s"
+        "{PRELUDIO}cd /repo && rm -f /salida/target/nextest/ci/junit.xml; CARGO_TARGET_DIR=/salida/target cargo nextest run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{alcance}; s=$?; cp /salida/target/nextest/ci/junit.xml /salida/lista.xml 2>/dev/null; exit $s"
     )
 }
 
 /// Ejecuta una corrida de tiempo de tests con el filtro `filtro` (vacío o ` -E '...'`). No compila: los tests
 /// ya están compilados por `cmd_compilar_tests`. Lee `ROOT_NS` (nanosegundos). No fija el runner: el arranque
 /// de Python cambiaría el tiempo. Las líneas `Compiling` de cargo salen en stdout: si hay una, la corrida recompiló.
-pub(crate) fn cmd_tests(filtro: &str) -> String {
+pub(crate) fn cmd_tests(alcance: &str, filtro: &str) -> String {
     format!(
-        "{PRELUDIO}cd /repo && export CARGO_TARGET_DIR=/salida/target && a=$(date +%s%N); cargo nextest run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{filtro} 2>&1 | grep -E '^ *Compiling'; b=$(date +%s%N); echo \"ROOT_NS $((b-a))\""
+        "{PRELUDIO}cd /repo && export CARGO_TARGET_DIR=/salida/target && a=$(date +%s%N); cargo nextest run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{alcance}{filtro} 2>&1 | grep -E '^ *Compiling'; b=$(date +%s%N); echo \"ROOT_NS $((b-a))\""
     )
 }
 
 /// Corrida de memoria con el filtro `filtro`. El runner de nextest es el guion `root-medir.py rss`: cada test
 /// anota en `root-rss.lista` su pico de memoria. Imprime `ROOT_MEM` con el mayor valor de la lista, vacío si
 /// la lista falta o está vacía. No mide tiempo.
-pub(crate) fn cmd_memoria(filtro: &str) -> String {
+pub(crate) fn cmd_memoria(alcance: &str, filtro: &str) -> String {
     format!(
-        "{PRELUDIO}cd /repo && export CARGO_TARGET_DIR=/salida/target && rm -f /salida/root-rss.lista && export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"python3 /salida/{NOMBRE_GUION} rss\" && cargo nextest run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{filtro} 2>&1 | grep -E '^ *Compiling'; echo \"ROOT_MEM $(sort -n /salida/root-rss.lista 2>/dev/null | tail -1)\""
+        "{PRELUDIO}cd /repo && export CARGO_TARGET_DIR=/salida/target && rm -f /salida/root-rss.lista && export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"python3 /salida/{NOMBRE_GUION} rss\" && cargo nextest run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{alcance}{filtro} 2>&1 | grep -E '^ *Compiling'; echo \"ROOT_MEM $(sort -n /salida/root-rss.lista 2>/dev/null | tail -1)\""
     )
 }
 
@@ -472,9 +474,9 @@ if __name__ == "__main__":
 "#;
 
 /// Compila los tests antes de las corridas medidas. Lee `ROOT_COMPILAR` (código de salida de nextest).
-pub(crate) fn cmd_compilar_tests() -> String {
+pub(crate) fn cmd_compilar_tests(alcance: &str) -> String {
     format!(
-        "{PRELUDIO}cd /repo && export CARGO_TARGET_DIR=/salida/target && cargo nextest run --no-run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml >/dev/null 2>&1; echo \"ROOT_COMPILAR $?\""
+        "{PRELUDIO}cd /repo && export CARGO_TARGET_DIR=/salida/target && cargo nextest run --no-run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{alcance} >/dev/null 2>&1; echo \"ROOT_COMPILAR $?\""
     )
 }
 
@@ -596,7 +598,7 @@ fn es_error_de_compilacion(salida: &SalidaHerramienta) -> bool {
 /// Lee la lista de tests de un lado. Dice además si el lado no compila: no deja lista y la salida trae un error
 /// de compilación. Un error del ejecutor, como un plazo vencido, no cuenta como no compilar.
 fn leer_lista_y_causa(lado: &Lado) -> (Result<Listas, String>, bool) {
-    let salida = match lado.ejecutar(&cmd_lista()) {
+    let salida = match lado.ejecutar(&cmd_lista(lado.alcance)) {
         Ok(salida) => salida,
         Err(e) => return (Err(e.to_string()), false),
     };
@@ -659,7 +661,7 @@ fn recompilo(stdout: &str) -> bool {
 fn compilar_tests(lado: &Lado) -> Result<(), String> {
     let nombre = lado.nombre;
     let salida = lado
-        .ejecutar(&cmd_compilar_tests())
+        .ejecutar(&cmd_compilar_tests(lado.alcance))
         .map_err(|e| format!("{nombre}: {e}"))?;
     match leer_marca(&salida.stdout, "ROOT_COMPILAR") {
         Some(0.0) => Ok(()),
@@ -673,7 +675,7 @@ fn compilar_tests(lado: &Lado) -> Result<(), String> {
 /// Una corrida medida de tests. Anota su tiempo. Una corrida que recompila no vale. Corre bajo `vigilancia`.
 fn correr_tests(lado: &Lado, filtro: &str, tiempo: &mut Serie, vigilancia: &mut Vigilancia) {
     let nombre = lado.nombre;
-    match vigilancia.correr(lado, &cmd_tests(filtro)) {
+    match vigilancia.correr(lado, &cmd_tests(lado.alcance, filtro)) {
         Err(e) => anotar(tiempo, Err(format!("{nombre}: {e}"))),
         Ok(salida) if recompilo(&salida.stdout) => {
             anotar(tiempo, Err(MOTIVO_RECOMPILO.into()));
@@ -688,7 +690,7 @@ fn correr_tests(lado: &Lado, filtro: &str, tiempo: &mut Serie, vigilancia: &mut 
 /// Una corrida medida de memoria. Anota el mayor pico de un proceso de test. Una corrida que recompila no vale.
 fn correr_memoria(lado: &Lado, filtro: &str, memoria: &mut Serie) {
     let nombre = lado.nombre;
-    match lado.ejecutar(&cmd_memoria(filtro)) {
+    match lado.ejecutar(&cmd_memoria(lado.alcance, filtro)) {
         Err(e) => anotar(memoria, Err(format!("{nombre}: {e}"))),
         Ok(salida) if recompilo(&salida.stdout) => {
             anotar(memoria, Err(MOTIVO_RECOMPILO.into()));
@@ -1029,15 +1031,35 @@ pub fn medir(
     tmp: &Path,
     avisos: &mut Vec<String>,
 ) -> Vec<ResultadoMedida> {
-    medir_con(inicial, repo, tmp, &borrado::borrar_dir_dentro, avisos)
+    medir_con_alcance(inicial, repo, tmp, "", avisos)
 }
 
-/// `medir` con el borrado por parámetro. Los tests inyectan un borrado que falla para ver el aviso.
+/// `medir` con el alcance de `[alcance]` (`alcance_nextest` de la tarea): sus argumentos van en los comandos
+/// de nextest de los dos lados. Vacío: los comandos son los de `medir`.
+pub fn medir_con_alcance(
+    inicial: &dyn EjecutorHerramienta,
+    repo: &dyn EjecutorHerramienta,
+    tmp: &Path,
+    alcance: &str,
+    avisos: &mut Vec<String>,
+) -> Vec<ResultadoMedida> {
+    medir_con(
+        inicial,
+        repo,
+        tmp,
+        &borrado::borrar_dir_dentro,
+        alcance,
+        avisos,
+    )
+}
+
+/// `medir_con_alcance` con el borrado por parámetro. Los tests inyectan un borrado que falla para ver el aviso.
 fn medir_con(
     inicial: &dyn EjecutorHerramienta,
     repo: &dyn EjecutorHerramienta,
     tmp: &Path,
     borrar: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    alcance: &str,
     avisos: &mut Vec<String>,
 ) -> Vec<ResultadoMedida> {
     let fija = CARPETA_DE_EFICIENCIA.with(|c| c.borrow().clone());
@@ -1056,11 +1078,13 @@ fn medir_con(
         nombre: "inicial",
         ej: inicial,
         salida: raiz.join("inicial"),
+        alcance,
     };
     let lado_r = Lado {
         nombre: "repo",
         ej: repo,
         salida: raiz.join("repo"),
+        alcance,
     };
     let resultados = medir_lados(&lado_i, &lado_r, avisos);
     // La carpeta fija es de quien la fijó: no se borra aquí. Un fallo de borrado no cambia las medidas: la
@@ -2281,7 +2305,7 @@ mod tests {
 
     #[test]
     fn cmd_tests_corre_solo_los_tests_sin_compilar() {
-        let cmd = cmd_tests(" -E 'not (test(=b))'");
+        let cmd = cmd_tests("", " -E 'not (test(=b))'");
         assert!(!cmd.contains("--no-run"), "{cmd}");
         assert!(!cmd.contains("cargo build"), "{cmd}");
         assert!(cmd.contains("cargo nextest run"), "{cmd}");
@@ -2293,7 +2317,7 @@ mod tests {
 
     #[test]
     fn cmd_memoria_fija_el_runner_y_no_lee_memory_peak() {
-        let cmd = cmd_memoria(" -E 'not (test(=b))'");
+        let cmd = cmd_memoria("", " -E 'not (test(=b))'");
         assert!(
             cmd.contains(
                 "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=\"python3 /salida/root-medir.py rss\""
@@ -2309,10 +2333,75 @@ mod tests {
 
     #[test]
     fn cmd_compilar_tests_compila_con_no_run_y_deja_su_codigo() {
-        let cmd = cmd_compilar_tests();
+        let cmd = cmd_compilar_tests("");
         assert!(cmd.contains("cargo nextest run --no-run"), "{cmd}");
         assert!(cmd.contains("CARGO_TARGET_DIR=/salida/target"), "{cmd}");
         assert!(cmd.contains("ROOT_COMPILAR $?"), "{cmd}");
+    }
+
+    #[test]
+    fn cmd_con_alcance_lleva_los_argumentos_antes_del_filtro_en_los_cuatro_comandos() {
+        let alcance = " -p clap_complete --features unstable-dynamic";
+        let lista = cmd_lista(alcance);
+        assert!(
+            lista.contains(&format!("nextest.toml{alcance}; s=$?")),
+            "{lista}"
+        );
+        let tests = cmd_tests(alcance, " -E 'not (test(=b))'");
+        assert!(
+            tests.contains(&format!("nextest.toml{alcance} -E 'not (test(=b))' 2>&1")),
+            "{tests}"
+        );
+        let memoria = cmd_memoria(alcance, " -E 'not (test(=b))'");
+        assert!(
+            memoria.contains(&format!("nextest.toml{alcance} -E 'not (test(=b))' 2>&1")),
+            "{memoria}"
+        );
+        let compilar = cmd_compilar_tests(alcance);
+        assert!(
+            compilar.contains(&format!("cargo nextest run --no-run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml{alcance} >/dev/null")),
+            "{compilar}"
+        );
+    }
+
+    #[test]
+    fn cmd_sin_alcance_no_cambia_el_comando_de_hoy() {
+        assert!(
+            cmd_lista("").contains("--tool-config-file root:/etc/root-oraculo/nextest.toml; s=$?")
+        );
+        assert!(
+            cmd_tests("", "")
+                .contains("--tool-config-file root:/etc/root-oraculo/nextest.toml 2>&1")
+        );
+        assert!(
+            cmd_memoria("", "")
+                .contains("--tool-config-file root:/etc/root-oraculo/nextest.toml 2>&1")
+        );
+        assert!(cmd_compilar_tests("").contains(
+            "cargo nextest run --no-run --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml >/dev/null"
+        ));
+    }
+
+    #[test]
+    fn medir_con_alcance_lleva_el_alcance_a_todos_los_nextest_de_los_dos_lados() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &["a"]);
+        let repo = sano("repo", &log, &["a"]);
+        let alcance = " -p clap_complete --features unstable-dynamic";
+        medir_con_alcance(&inicial, &repo, tmp.path(), alcance, &mut Vec::new());
+        let entradas = log.borrow();
+        let nextest: Vec<&String> = entradas
+            .iter()
+            .filter(|e| e.contains("cargo nextest run"))
+            .collect();
+        assert!(nextest.len() >= 4, "{entradas:?}");
+        for entrada in nextest {
+            assert!(
+                entrada.contains(&format!("nextest.toml{alcance}")),
+                "{entrada}"
+            );
+        }
     }
 
     #[test]
@@ -2401,7 +2490,14 @@ mod tests {
         let inicial = con_carpeta("inicial", &log, None);
         let repo = con_carpeta("repo", &log, None);
         let mut avisos = Vec::new();
-        medir_con(&inicial, &repo, tmp.path(), &borrado_que_falla, &mut avisos);
+        medir_con(
+            &inicial,
+            &repo,
+            tmp.path(),
+            &borrado_que_falla,
+            "",
+            &mut avisos,
+        );
         let raiz = inicial.carpetas.borrow()[0]
             .parent()
             .expect("carpeta de trabajo")
@@ -2430,6 +2526,7 @@ mod tests {
             &repo,
             tmp.path(),
             &borrado::borrar_dir_dentro,
+            "",
             &mut sin_fallo,
         );
         let tmp_fallo = tempfile::tempdir().expect("temp dir");
@@ -2440,6 +2537,7 @@ mod tests {
             &repo_f,
             tmp_fallo.path(),
             &borrado_que_falla,
+            "",
             &mut con_fallo,
         );
         assert!(sin_fallo.is_empty(), "{sin_fallo:?}");
@@ -2745,6 +2843,7 @@ mod tests {
                 &repo,
                 tmp.path(),
                 &borrado::borrar_dir_dentro,
+                "",
                 &mut avisos,
             )
         });
@@ -2810,6 +2909,7 @@ mod tests {
                 &repo,
                 tmp.path(),
                 &borrado::borrar_dir_dentro,
+                "",
                 &mut avisos,
             )
         });
@@ -2837,6 +2937,7 @@ mod tests {
                 &repo,
                 tmp.path(),
                 &borrado::borrar_dir_dentro,
+                "",
                 &mut avisos,
             )
         });

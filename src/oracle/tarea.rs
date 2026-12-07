@@ -51,6 +51,9 @@ pub struct Tarea {
     /// Calibración del Oracle (Tarea 12). Sin tabla, `oraculo calibrar` pide `--repo`.
     #[serde(default)]
     pub calibracion: Option<CalibracionTarea>,
+    /// Paquetes y features con los que corren nextest y cargo-mutants. Sin tabla, corren sin esos argumentos.
+    #[serde(default)]
+    pub alcance: Option<AlcanceTarea>,
     /// Carpeta de la tarea. Se monta como `/oraculo`. No viene del TOML.
     #[serde(skip)]
     pub dir: PathBuf,
@@ -178,6 +181,55 @@ pub struct CalibracionTarea {
     pub equivalentes: Vec<Equivalente>,
 }
 
+/// `[alcance]` de `tarea.toml`: qué paquetes y features miden nextest y cargo-mutants. Sin tabla, el
+/// proyecto corre con sus defaults.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AlcanceTarea {
+    /// Paquetes del workspace. Solo `[A-Za-z0-9_-]`. Ej.: `clap_complete`.
+    #[serde(default)]
+    pub paquetes: Vec<String>,
+    /// Features del paquete. Solo `[A-Za-z0-9_/+-]`. Se pasan separadas por coma.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// Pasa `--all-features`. No puede combinarse con `features`.
+    #[serde(default)]
+    pub todas_las_features: bool,
+}
+
+impl AlcanceTarea {
+    /// Argumentos de `cargo nextest`: ` -p <paquete>` por paquete, luego las features. Vacío si no hay nada.
+    pub fn args_nextest(&self) -> String {
+        self.args("-p")
+    }
+
+    /// Argumentos de `cargo mutants`: como `args_nextest`, con ` --package <paquete>`. Vacío si no hay nada.
+    pub fn args_mutants(&self) -> String {
+        self.args("--package")
+    }
+
+    /// Une los paquetes con `flag_paquete` y luego las features. Los nombres ya están validados.
+    fn args(&self, flag_paquete: &str) -> String {
+        let mut args = String::new();
+        for paquete in &self.paquetes {
+            args.push_str(&format!(" {flag_paquete} {paquete}"));
+        }
+        if self.todas_las_features {
+            args.push_str(" --all-features");
+        } else if !self.features.is_empty() {
+            args.push_str(&format!(" --features {}", self.features.join(",")));
+        }
+        args
+    }
+}
+
+/// Dice si `texto` no está vacío y solo trae ASCII alfanumérico o alguno de `extra`.
+fn solo_con(texto: &str, extra: &[char]) -> bool {
+    !texto.is_empty()
+        && texto
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
+}
+
 /// Un flujo real de usuario. `cmd` sale 0 si el flujo funciona.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Escenario {
@@ -246,7 +298,29 @@ impl Tarea {
         }
         self.validar_equivalentes()?;
         self.validar_pruebas()?;
+        self.validar_alcance()?;
         self.validar_requisitos()
+    }
+
+    /// Paquetes con `[A-Za-z0-9_-]`, features con `[A-Za-z0-9_/+-]`. `todas_las_features` no combina con features.
+    fn validar_alcance(&self) -> Result<(), String> {
+        let Some(alcance) = &self.alcance else {
+            return Ok(());
+        };
+        for paquete in &alcance.paquetes {
+            if !solo_con(paquete, &['_', '-']) {
+                return Err(format!("paquete de [alcance] inválido: {paquete:?}"));
+            }
+        }
+        for feature in &alcance.features {
+            if !solo_con(feature, &['_', '/', '+', '-']) {
+                return Err(format!("feature de [alcance] inválida: {feature:?}"));
+            }
+        }
+        if alcance.todas_las_features && !alcance.features.is_empty() {
+            return Err("[alcance] con todas_las_features = true no puede traer features".into());
+        }
+        Ok(())
     }
 
     /// Cada equivalente declarado tiene un motivo con texto. El error dice el archivo y la línea.
@@ -330,6 +404,20 @@ impl Tarea {
     /// Lee la tarea `nombre` de `<root_home()>/oraculos/<nombre>/`.
     pub fn cargar(nombre: &str) -> Result<Tarea, ErrorOraculo> {
         cargar_en(&root_home(), nombre)
+    }
+
+    /// Argumentos de alcance para `cargo nextest`. Vacío sin `[alcance]`.
+    pub fn alcance_nextest(&self) -> String {
+        self.alcance
+            .as_ref()
+            .map_or(String::new(), AlcanceTarea::args_nextest)
+    }
+
+    /// Argumentos de alcance para `cargo mutants`. Vacío sin `[alcance]`.
+    pub fn alcance_mutants(&self) -> String {
+        self.alcance
+            .as_ref()
+            .map_or(String::new(), AlcanceTarea::args_mutants)
     }
 }
 
@@ -929,6 +1017,142 @@ cmd = "exit 0"
         escribir(dir.path(), MINIMO);
         let t = Tarea::cargar_de(dir.path()).expect("parsea");
         assert!(t.calibracion.is_none());
+    }
+
+    const ALCANCE: &str = "\n[alcance]\npaquetes = [\"clap_complete\"]\n\
+        features = [\"unstable-dynamic\"]\ntodas_las_features = false\n";
+
+    fn alcance_de(paquetes: &[&str], features: &[&str], todas: bool) -> AlcanceTarea {
+        AlcanceTarea {
+            paquetes: paquetes.iter().map(|s| s.to_string()).collect(),
+            features: features.iter().map(|s| s.to_string()).collect(),
+            todas_las_features: todas,
+        }
+    }
+
+    #[test]
+    fn alcance_tabla_se_parsea_con_sus_valores() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        escribir(dir.path(), &format!("{MINIMO}{ALCANCE}"));
+        let t = Tarea::cargar_de(dir.path()).expect("parsea");
+        let a = t.alcance.expect("alcance");
+        assert_eq!(a.paquetes, ["clap_complete"]);
+        assert_eq!(a.features, ["unstable-dynamic"]);
+        assert!(!a.todas_las_features);
+    }
+
+    #[test]
+    fn alcance_sin_tabla_queda_none_y_los_metodos_dan_vacio() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        escribir(dir.path(), MINIMO);
+        let t = Tarea::cargar_de(dir.path()).expect("parsea");
+        assert!(t.alcance.is_none());
+        assert_eq!(t.alcance_nextest(), "");
+        assert_eq!(t.alcance_mutants(), "");
+    }
+
+    #[test]
+    fn alcance_tabla_vacia_da_argumentos_vacios() {
+        let a = alcance_de(&[], &[], false);
+        assert_eq!(a.args_nextest(), "");
+        assert_eq!(a.args_mutants(), "");
+    }
+
+    #[test]
+    fn alcance_args_con_varios_paquetes_y_features_separadas_por_coma() {
+        let a = alcance_de(
+            &["clap_complete", "clap-lex"],
+            &["unstable-dynamic", "serde/derive"],
+            false,
+        );
+        assert_eq!(
+            a.args_nextest(),
+            " -p clap_complete -p clap-lex --features unstable-dynamic,serde/derive"
+        );
+        assert_eq!(
+            a.args_mutants(),
+            " --package clap_complete --package clap-lex --features unstable-dynamic,serde/derive"
+        );
+    }
+
+    #[test]
+    fn alcance_todas_las_features_da_all_features() {
+        let a = alcance_de(&["clap_complete"], &[], true);
+        assert_eq!(a.args_nextest(), " -p clap_complete --all-features");
+        assert_eq!(a.args_mutants(), " --package clap_complete --all-features");
+        let solo = alcance_de(&[], &[], true);
+        assert_eq!(solo.args_nextest(), " --all-features");
+    }
+
+    #[test]
+    fn alcance_metodos_de_tarea_usan_la_tabla() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        escribir(dir.path(), &format!("{MINIMO}{ALCANCE}"));
+        let t = Tarea::cargar_de(dir.path()).expect("parsea");
+        assert_eq!(
+            t.alcance_nextest(),
+            " -p clap_complete --features unstable-dynamic"
+        );
+        assert_eq!(
+            t.alcance_mutants(),
+            " --package clap_complete --features unstable-dynamic"
+        );
+    }
+
+    #[test]
+    fn alcance_paquete_invalido_es_error_de_carga() {
+        for paquete in ["a b", "a;b", "", "a$(x)", "ñu", "a'b"] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let texto = format!("{MINIMO}\n[alcance]\npaquetes = [\"{paquete}\"]\n");
+            escribir(dir.path(), &texto);
+            assert!(
+                matches!(Tarea::cargar_de(dir.path()), Err(ErrorOraculo::Tarea(_))),
+                "debe rechazar el paquete {paquete:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn alcance_feature_invalida_es_error_de_carga() {
+        for feature in ["x y", "$x", "", "a;b", "a'b", "ñu"] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let texto = format!("{MINIMO}\n[alcance]\nfeatures = [\"{feature}\"]\n");
+            escribir(dir.path(), &texto);
+            assert!(
+                matches!(Tarea::cargar_de(dir.path()), Err(ErrorOraculo::Tarea(_))),
+                "debe rechazar la feature {feature:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn alcance_nombres_validos_con_guion_barra_y_mas_cargan() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let texto = format!(
+            "{MINIMO}\n[alcance]\npaquetes = [\"clap-lex_2\"]\nfeatures = [\"serde/derive\", \"c+x\"]\n"
+        );
+        escribir(dir.path(), &texto);
+        assert!(Tarea::cargar_de(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn alcance_todas_las_features_con_features_es_error_de_carga() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let texto = format!("{MINIMO}\n[alcance]\nfeatures = [\"x\"]\ntodas_las_features = true\n");
+        escribir(dir.path(), &texto);
+        assert!(matches!(
+            Tarea::cargar_de(dir.path()),
+            Err(ErrorOraculo::Tarea(_))
+        ));
+    }
+
+    #[test]
+    fn alcance_todas_las_features_sin_features_carga() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let texto = format!("{MINIMO}\n[alcance]\ntodas_las_features = true\n");
+        escribir(dir.path(), &texto);
+        let t = Tarea::cargar_de(dir.path()).expect("parsea");
+        assert_eq!(t.alcance_nextest(), " --all-features");
     }
 
     #[test]

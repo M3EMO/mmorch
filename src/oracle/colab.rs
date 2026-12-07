@@ -2334,6 +2334,7 @@ mod tests {
 
     fn tarea() -> Tarea {
         Tarea {
+            alcance: None,
             nombre: "memora".into(),
             lenguaje: "rust".into(),
             imagen: "x".into(),

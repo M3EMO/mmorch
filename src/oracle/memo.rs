@@ -60,13 +60,18 @@ impl MemoSondas {
         mutacion::mutantes_muertos(json, &pedidos, mutacion::mutantes_max(tarea), tests)
     }
 
-    /// Comando y salida grabados de la primera corrida de mutación, si hay una.
+    /// Comando y salida grabados de la corrida de mutación, si hay una. Si `cargo test` dejó la base
+    /// fallida, `mutacion` repite con nextest: se prefiere esa repetición, que es la que mide.
     fn salida_de_mutacion(&self) -> Option<(String, SalidaHerramienta)> {
-        self.salidas
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(cmd, _)| mutacion::es_comando_de_mutacion(cmd))
+        let salidas = self.salidas.lock().unwrap_or_else(PoisonError::into_inner);
+        let de_mutacion = || {
+            salidas
+                .iter()
+                .filter(|(cmd, _)| mutacion::es_comando_de_mutacion(cmd))
+        };
+        de_mutacion()
+            .find(|(cmd, _)| cmd.contains("--test-tool nextest"))
+            .or_else(|| de_mutacion().next())
             .map(|(cmd, salida)| (cmd.clone(), salida.clone()))
     }
 }
@@ -290,6 +295,50 @@ mod tests {
             &crate::oracle::mutacion::construir_comando(&tarea),
             &con_outcomes(OUTCOMES),
         );
+        let muertos = memo.mutantes_muertos(&tarea);
+        assert_eq!(
+            muertos,
+            vec![MutanteMuerto {
+                archivo: "src/a.rs".into(),
+                linea: 7,
+                nombre: "muerto".into(),
+                tests: vec![],
+            }]
+        );
+    }
+
+    #[test]
+    fn memo_mutantes_muertos_prefiere_el_reporte_de_la_repeticion_con_nextest() {
+        // La base falla con `cargo test` y la repetición con nextest sí mide. Los dos son comandos de
+        // mutación, y el de `cargo test` queda primero en el orden del BTreeMap.
+        const FALLIDO: &str = r#"{"total_mutants":0,"outcomes":[
+            {"scenario":"Baseline","summary":"Failed"}]}"#;
+        const NEXTEST: &str = r#"{"total_mutants":1,"outcomes":[
+            {"scenario":"Baseline","summary":"Success"},
+            {"scenario":{"Mutant":{"name":"muerto","file":"src/a.rs","span":{"start":{"line":7}}}},"summary":"CaughtMutant"}]}"#;
+        let tarea = tarea_rust();
+        let cargo_test = crate::oracle::mutacion::construir_comando(&tarea);
+        let nextest = cargo_test.replacen(
+            "/salida/mutants -- --offline",
+            "/salida/mutants --test-tool nextest -- --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml",
+            1,
+        );
+        let memo = MemoSondas::nuevo();
+        memo.anotar(&cargo_test, &con_outcomes(FALLIDO));
+        memo.anotar(&nextest, &con_outcomes(NEXTEST));
+        let claves: Vec<String> = memo
+            .salidas
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            claves,
+            vec![cargo_test.clone(), nextest.clone()],
+            "el comando de cargo test debe ir primero en el BTreeMap"
+        );
+        assert!(mutacion::es_comando_de_mutacion(&nextest), "{nextest}");
         let muertos = memo.mutantes_muertos(&tarea);
         assert_eq!(
             muertos,
@@ -550,7 +599,7 @@ mod tests {
     #[test]
     fn reusador_deterministas_reusa_el_listado_de_mutantes() {
         use crate::oracle::mutacion::comando_de_listado;
-        let cmd = comando_de_listado();
+        let cmd = comando_de_listado(&tarea_rust());
         let grabada = con_outcomes("{\"listado\":true}");
         let memo = Arc::new(MemoSondas::nuevo());
         memo.anotar(&cmd, &grabada);
@@ -571,7 +620,7 @@ mod tests {
     #[test]
     fn reusador_solo_mutacion_no_reusa_el_listado() {
         use crate::oracle::mutacion::comando_de_listado;
-        let cmd = comando_de_listado();
+        let cmd = comando_de_listado(&tarea_rust());
         let memo = Arc::new(MemoSondas::nuevo());
         memo.anotar(&cmd, &con_outcomes("{}"));
         let real = falso(con_outcomes("{\"real\":true}"), false);

@@ -970,10 +970,11 @@ fn evaluar_con(
                 cache: cache.clone(),
                 rustsec: rustsec.clone(),
             });
-            eficiencia::medir(
+            eficiencia::medir_con_alcance(
                 ej_inicial.as_ref(),
                 ej_del_repo.as_ref(),
                 &home.join("tmp"),
+                &tarea.alcance_nextest(),
                 &mut avisos_eficiencia,
             )
         };
@@ -1249,6 +1250,23 @@ struct Juicio {
     descartados: Vec<HallazgoDescartado>,
 }
 
+/// Nombres `name` de los tests rojos del contrato: los `estables` que fallan, sin repetidos y ordenados.
+/// Un id sin `nombres` usa el último segmento tras `::`.
+fn nombres_rojos_del_contrato(c: &Clasificacion) -> Vec<String> {
+    let mut nombres: Vec<String> = c
+        .estables
+        .iter()
+        .filter(|(_, resultado)| **resultado == ResultadoTest::Falla)
+        .map(|(id, _)| match c.nombres.get(id) {
+            Some(nombre) => nombre.clone(),
+            None => id.rsplit("::").next().unwrap_or(id).to_string(),
+        })
+        .collect();
+    nombres.sort();
+    nombres.dedup();
+    nombres
+}
+
 /// Mide las nueve dimensiones con las sondas, los requisitos y el juez de diseño. `descarga` son los
 /// hallazgos de la descarga: los que tocan una dimensión con sondas entran a su puntaje. `partes` dice qué
 /// corre: lo que no corre no llama a su contenedor, y su dimensión no se mide (Tarea 12). `auto` son las
@@ -1289,7 +1307,8 @@ fn medir(
         .is_dir()
         .then(|| cambios::rangos_cambiados(&bootstrap, repo));
     if partes.mutacion {
-        let mutacion = mutacion::sonda_mutacion_en(ej, tarea, cambios.as_ref());
+        let rojos = nombres_rojos_del_contrato(contrato);
+        let mutacion = mutacion::sonda_mutacion_con_rojos(ej, tarea, cambios.as_ref(), &rojos);
         // Los mutantes de más no cuentan en el puntaje. El veredicto avisa cuántos corrieron.
         avisos_de_mutacion.extend(mutacion::aviso_de_mas(&mutacion.fuera_de_la_muestra));
         sondas.push(mutacion.sonda);
@@ -1409,9 +1428,16 @@ fn medir(
                 puntaje_diseno(juez, resultado.as_ref(), &topes, &excluidos)
             }
             Dimension::Completitud => {
-                requisitos::puntaje_completitud(&estados).unwrap_or_else(|| {
-                    sin_veredicto_puntaje(dimension, "ningún requisito tiene nivel medido".into())
-                })
+                if tarea.requisito.is_empty() {
+                    puntaje_no_aplica(dimension, MOTIVO_SIN_REQUISITOS.into(), Vec::new())
+                } else {
+                    requisitos::puntaje_completitud(&estados).unwrap_or_else(|| {
+                        sin_veredicto_puntaje(
+                            dimension,
+                            "ningún requisito tiene nivel medido".into(),
+                        )
+                    })
+                }
             }
             _ => {
                 let excluidos = excluidos_de(
@@ -2240,6 +2266,9 @@ fn funciona(
 /// Motivo de Funciona sin tests esperados: no hay nada que medir.
 const MOTIVO_SIN_TESTS: &str = "no hay tests que medir";
 
+/// Motivo de Completitud sin `[[requisito]]` en la tarea: la tarea no pide requisitos que medir.
+pub(crate) const MOTIVO_SIN_REQUISITOS: &str = "la tarea no trae requisitos";
+
 /// Tests que pasan y tests medidos de una suite, sin los de `entorno` (ids sin prefijo de esa suite).
 /// Los omitidos no cuentan.
 fn fraccion_pasa(c: &Clasificacion, entorno: &BTreeSet<String>) -> (u32, u32) {
@@ -2305,6 +2334,7 @@ fn es_no_aplica(motivo: &str) -> bool {
         perfiles::herramientas::MOTIVO_SIN_EFICIENCIA,
         perfiles::herramientas::MOTIVO_SIN_ESTADO_INICIAL,
         entrega::MOTIVO_SIN_ITEMS,
+        MOTIVO_SIN_REQUISITOS,
         eficiencia::MOTIVO_SIN_LINEA_BASE,
         mutacion::MOTIVO_SIN_CODIGO_REPO,
         mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
@@ -2977,6 +3007,21 @@ fn reintento_rust(
         .collect::<Vec<_>>()
         .join(" | ");
     plantilla.replace("{tests}", &comillas(&filtro))
+}
+
+/// Filtro `-E` de nextest que deja fuera los tests `nombres`. Vacío si no hay ninguno.
+pub(crate) fn filtro_excluyente(nombres: &[String]) -> String {
+    if nombres.is_empty() {
+        return String::new();
+    }
+    let matchers: Vec<String> = nombres
+        .iter()
+        .map(|nombre| format!("test(={})", escapar_nextest(nombre)))
+        .collect();
+    format!(
+        " -E {}",
+        comillas(&format!("not ({})", matchers.join(" | ")))
+    )
 }
 
 /// Escapa un `name` de Rust para un matcher `test(=<name>)` de nextest. Antepone `\` a `\`, `)` y `,`.
@@ -3682,6 +3727,39 @@ mod tests {
     use crate::oracle::entrega::{CorredorDeEscenario, FabricaEscenarios, Podman};
 
     #[test]
+    fn nombres_rojos_del_contrato_son_los_estables_que_fallan() {
+        let mut c = Clasificacion::default();
+        c.estables.insert("a::rojo1".into(), ResultadoTest::Falla);
+        c.estables.insert("b::rojo1".into(), ResultadoTest::Falla);
+        c.estables.insert("c::verde".into(), ResultadoTest::Pasa);
+        c.estables.insert("d::rojo2".into(), ResultadoTest::Falla);
+        c.nombres.insert("d::rojo2".into(), "rojo_dos".into());
+        c.estables.insert("e::rojo3".into(), ResultadoTest::Falla);
+        assert_eq!(
+            nombres_rojos_del_contrato(&c),
+            vec![
+                "rojo1".to_string(),
+                "rojo3".to_string(),
+                "rojo_dos".to_string()
+            ]
+        );
+        assert!(nombres_rojos_del_contrato(&Clasificacion::default()).is_empty());
+    }
+
+    #[test]
+    fn filtro_excluyente_arma_el_e_de_nextest_con_los_nombres() {
+        assert_eq!(
+            filtro_excluyente(&["a".into(), "b".into()]),
+            " -E 'not (test(=a) | test(=b))'"
+        );
+        assert_eq!(filtro_excluyente(&[]), "");
+        assert_eq!(
+            filtro_excluyente(&["x,y".into()]),
+            " -E 'not (test(=x\\,y))'"
+        );
+    }
+
+    #[test]
     fn es_no_aplica_da_verdadero_para_los_motivos_de_ausencia_estructural() {
         // Motivos de la ausencia de código o de línea base: la dimensión no aplica a la tarea.
         assert!(es_no_aplica(eficiencia::MOTIVO_SIN_LINEA_BASE));
@@ -3709,6 +3787,7 @@ mod tests {
     /// Tarea sin disco para `puntaje_de`, que solo lee su lenguaje, sus requisitos y su eficiencia.
     fn tarea_sin_disco() -> Tarea {
         Tarea {
+            alcance: None,
             nombre: "tarea-prueba".into(),
             lenguaje: "rust".into(),
             imagen: "x".into(),
@@ -3825,6 +3904,43 @@ mod tests {
             puntaje.no_aplica.as_deref(),
             Some(mutacion::MOTIVO_SIN_VIABLES)
         );
+    }
+
+    #[test]
+    fn completitud_sin_requisitos_da_no_aplica_y_no_sin_veredicto() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust(base.path());
+        tarea.requisito.clear();
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let v = evaluar_falso(&repo, &tarea, &home, &correr, &herramientas(&[])).expect("evalúa");
+        let completitud = puntaje_de_prueba(&v, Dimension::Completitud);
+        assert_eq!(
+            completitud.no_aplica.as_deref(),
+            Some(MOTIVO_SIN_REQUISITOS)
+        );
+        assert_eq!(completitud.sin_veredicto, None, "{completitud:?}");
+        assert!(es_no_aplica(MOTIVO_SIN_REQUISITOS));
+    }
+
+    #[test]
+    fn completitud_con_requisitos_sin_nivel_sigue_sin_veredicto() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust(base.path());
+        for requisito in &mut tarea.requisito {
+            requisito.pruebas.clear();
+        }
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let v = evaluar_falso(&repo, &tarea, &home, &correr, &herramientas(&[])).expect("evalúa");
+        let completitud = puntaje_de_prueba(&v, Dimension::Completitud);
+        assert_eq!(
+            completitud.sin_veredicto.as_deref(),
+            Some("ningún requisito tiene nivel medido")
+        );
+        assert_eq!(completitud.no_aplica, None, "{completitud:?}");
     }
 
     #[test]
@@ -4900,6 +5016,7 @@ mod tests {
         fs::create_dir_all(base.join("contrato")).expect("contrato");
         fs::create_dir_all(base.join("oculto")).expect("oculto");
         Tarea {
+            alcance: None,
             nombre: "tarea-prueba".into(),
             lenguaje: "python".into(),
             imagen: "x".into(),
@@ -7496,7 +7613,7 @@ mod tests {
                     .insert("Cargo.lock".into(), LOCK_SANO.into());
                 return Ok(salida);
             }
-            if cmd == eficiencia::cmd_lista() {
+            if cmd == eficiencia::cmd_lista("") {
                 let mut salida = SalidaHerramienta::default();
                 if self.repo.join("Cargo.lock").is_file() {
                     let lista = r#"<testsuites><testsuite name="x"><testcase name="t1" classname="c"/></testsuite></testsuites>"#;
@@ -7675,7 +7792,7 @@ mod tests {
             !comandos
                 .borrow()
                 .iter()
-                .any(|c| *c == eficiencia::cmd_lista()),
+                .any(|c| *c == eficiencia::cmd_lista("")),
             "{:?}",
             comandos.borrow()
         );
@@ -7720,8 +7837,8 @@ mod tests {
                 return Ok(salida);
             }
             let medicion = cmd == eficiencia::cmd_metadata()
-                || cmd == eficiencia::cmd_lista()
-                || cmd == eficiencia::cmd_compilar_tests()
+                || cmd == eficiencia::cmd_lista("")
+                || cmd == eficiencia::cmd_compilar_tests("")
                 || cmd.contains("date +%s%N");
             if !medicion {
                 return self.base.ejecutar(cmd);
@@ -7734,7 +7851,7 @@ mod tests {
                 salida
                     .archivos
                     .insert("metadata.json".into(), metadata.into());
-            } else if cmd == eficiencia::cmd_lista() {
+            } else if cmd == eficiencia::cmd_lista("") {
                 let lista = r#"<testsuites><testsuite name="x"><testcase name="t1" classname="c"/></testsuite></testsuites>"#;
                 salida.archivos.insert("lista.xml".into(), lista.into());
             } else if cmd.contains("--no-run") {
@@ -7819,6 +7936,88 @@ mod tests {
         assert!((efi.valor - 1.0).abs() < 0.01, "{efi:?}");
         assert_eq!(v.eficiencia_auto.len(), 4, "{:?}", v.eficiencia_auto);
         assert!(!cmds.borrow().is_empty(), "la medición debe correr");
+    }
+
+    /// Ejecutor de Eficiencia que anota cada comando y delega en `dentro`.
+    struct GrabadorEficiencia {
+        dentro: Box<dyn EjecutorHerramienta>,
+        cmds: Comandos,
+    }
+
+    impl EjecutorHerramienta for GrabadorEficiencia {
+        fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+            self.cmds.borrow_mut().push(cmd.to_string());
+            self.dentro.ejecutar(cmd)
+        }
+
+        fn tiene_rustsec(&self) -> bool {
+            self.dentro.tiene_rustsec()
+        }
+    }
+
+    #[test]
+    fn eficiencia_de_produccion_lleva_el_alcance_de_la_tarea_a_nextest() {
+        let base = tempfile::tempdir().expect("base");
+        let mut tarea = tarea_rust_sin_tabla_con_estado_inicial(base.path());
+        tarea.alcance = Some(crate::oracle::tarea::AlcanceTarea {
+            paquetes: vec!["clap_complete".into()],
+            features: vec!["unstable-dynamic".into()],
+            todas_las_features: false,
+        });
+        let cmds = Comandos::default();
+        let base_fabrica = fabrica_eficiencia(1_000_000_000, None, Comandos::default());
+        let grabando = {
+            let cmds = cmds.clone();
+            move |p: &Preparada| -> Box<dyn EjecutorHerramienta> {
+                Box::new(GrabadorEficiencia {
+                    dentro: base_fabrica(p),
+                    cmds: cmds.clone(),
+                })
+            }
+        };
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &grabando, None);
+        let nextest: Vec<String> = cmds
+            .borrow()
+            .iter()
+            .filter(|c| c.contains("cargo nextest"))
+            .cloned()
+            .collect();
+        assert!(!nextest.is_empty(), "la medición debe correr nextest");
+        for cmd in &nextest {
+            assert!(
+                cmd.contains(" -p clap_complete --features unstable-dynamic"),
+                "falta el alcance de [alcance]: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn eficiencia_de_produccion_sin_alcance_no_lleva_paquete_en_nextest() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_sin_tabla_con_estado_inicial(base.path());
+        let cmds = Comandos::default();
+        let base_fabrica = fabrica_eficiencia(1_000_000_000, None, Comandos::default());
+        let grabando = {
+            let cmds = cmds.clone();
+            move |p: &Preparada| -> Box<dyn EjecutorHerramienta> {
+                Box::new(GrabadorEficiencia {
+                    dentro: base_fabrica(p),
+                    cmds: cmds.clone(),
+                })
+            }
+        };
+        let _ = evaluar_con_eficiencia(base.path(), &tarea, &grabando, None);
+        let nextest: Vec<String> = cmds
+            .borrow()
+            .iter()
+            .filter(|c| c.contains("cargo nextest"))
+            .cloned()
+            .collect();
+        assert!(!nextest.is_empty(), "la medición debe correr nextest");
+        for cmd in &nextest {
+            let args = cmd.split("cargo nextest run").nth(1).unwrap_or_default();
+            assert!(!args.contains(" -p "), "sin [alcance] no debe ir -p: {cmd}");
+        }
     }
 
     #[test]
@@ -8014,7 +8213,7 @@ mod tests {
 
     impl EjecutorHerramienta for ListaDelInicial {
         fn ejecutar(&self, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
-            if cmd != eficiencia::cmd_lista() {
+            if cmd != eficiencia::cmd_lista("") {
                 return self.dentro.ejecutar(cmd);
             }
             let mut salida = SalidaHerramienta::default();
