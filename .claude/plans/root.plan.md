@@ -21763,3 +21763,108 @@ Con a, el riesgo es que el cupo y la API den resultados distintos. El final por 
 5. Correr el ajuste. Congelar el prompt y el ruteo, y escribir la huella del revisor en el registro.
 6. Abrir el final una vez y correr `validar --calibrar-revisor`.
 7. Correr `validar` en D4 sin juez, con juez y con revisor. El tope sigue en 1 USD por P147 a.
+
+## Vuelta 145 (2026-12-07): el armado de D5 (P152 a)
+
+Fuentes: la vuelta 144, `registro.md`, `mineria-d4/` (guiones e informes) y `src/oracle/calibra/inyectar.rs`. No corrí podman, r00t, Colab ni una API. No leí `oculto/`, `junit/` ni archivos sellados. No toqué archivos de la Tarea 191.
+
+**Decisión del usuario, textual:** "a) Ajuste por cupo (Recommended)".
+
+### 1. Los briefs
+
+- **`docs/builds/brief-armado-d5.md`** arma D5: 40 minados, 40 inyectados y 8 de ataque, con su split, sus estratos, el sellado y la regla F2P.
+- **`docs/builds/brief-local-194.md`** es una tarea de Root. Suma el defecto `LiteralCambiado` y el comando `r00t oraculo inyectar`.
+
+**Por qué hace falta la 194.** El armado corre en Python y no puede llamar a `inyectar.rs`. Además, ningún defecto de hoy cambia un literal. La vuelta 144 pide que la mitad de los inyectados caiga donde la mutación no llega.
+- `LiteralCambiado` no entra en `TODOS`. La calibración de dimensiones no lo elige, y ninguna huella cambia.
+- Los `match` sobre `Defecto` fuera de `inyectar.rs` usan un comodín. Lo comprobé en `calibra.rs`, `capas.rs` y `calibra/defectos.rs`.
+
+**Lo que el armado reusa sin cambios:** `szz.py`, `comun_d4.py`, `tres_vias_d4.py`, `lock_d4.py`, `entra_d4.py` y la regla F2P de `verificar_d4.py`.
+**Lo que el armado copia con cambios:** `elegir`, `filtro`, `armar`, `spec`, `casos` y `verificar`, con el sufijo `_d5`. Son nuevos `inyectar_d5.py`, `repartir_d5.py`, `ataque_d5.py` y `sellar_d5.py`.
+
+### 2. Dónde corre cada paso
+
+| Paso | Dónde | Por qué |
+|---|---|---|
+| Licencias, exclusión y sorteo | Laptop, con `gh` | Son consultas de lectura, a 0 USD |
+| Clones, elección, SZZ, filtros, inyección, reparto, ataque, casos y sellado | Laptop, sin podman | Solo corren git y Python. Nada ejecuta código de un clon. |
+| La spec | Laptop, con `gh` | Es el camino de D4 |
+| La verificación F2P | Laptop, con podman, de a uno | `verificar_d4.py`, las tareas `d4e-` y la imagen `root-oraculo-rust:4` solo corren ahí |
+| El builder de la 194 | Colab, high-mem | Es el camino de todo builder de Root |
+
+**Colab no corre la verificación.** Colab no tiene podman, y `validar` no tiene transporte a Colab, como dijo la vuelta 140. Construir ese transporte cuesta cerca de un día y cambia la cadena de herramientas.
+**Esto choca en parte con la decisión C a,** que manda las mediciones de Root a Colab. La verificación no mide a Root: etiqueta pares con una herramienta probada. Por eso queda en la laptop.
+**El armado gasta 0 USD de API y cerca de 0,05 unidades de Colab,** solo por el builder de la 194.
+
+### 3. Quién construye y quién corre
+
+| Parte | Construye | Corre |
+|---|---|---|
+| `elegir_d5.py`, `filtro_d5.py`, `repartir_d5.py`, `armar_d5.py`, `ataque_d5.py`, `casos_d5.py` | Haiku, con Sonnet como organizador | El builder, sobre datos reales |
+| `inyectar_d5.py` | Haiku, con un `r00t` falso | El orquestador, porque llama a `r00t` |
+| `spec_d5.py` | Haiku, con un `gh` falso | El orquestador, porque usa `gh` |
+| `verificar_d5.py` | Haiku; es una copia con otros prefijos | El orquestador, en podman |
+| `sellar_d5.py` | Haiku | El orquestador, que escribe el sha256 en el registro |
+| La Tarea 194 | Haiku en Colab, con Sonnet como organizador | El orquestador congela Z11 |
+| Licencias, sorteo y `home-d5` | Nadie: son comandos del brief | El orquestador |
+
+### 4. El embudo y las horas
+
+**La minería de D4 dio pocos pares.** De 164 F salieron 18 pares filtrados y 13 válidos. El tope de 300 líneas sacó 63 de 139 B.
+- D5 sube el tope a 800 líneas, por el estrato grande. Estimo que 1 de cada 9 F da un par válido.
+- **Para 40 minados hacen falta cerca de 360 F.** La primera pasada pide 40 F por repo, en 14 repos.
+- En D4, 4 de 8 repos tuvieron menos de 15 candidatos. Si pasa lo mismo, `repartir_d5.py` frena con código 3, y el orquestador suma repos de la reserva del mismo split.
+
+**La inyección no tiene datos previos.** Estimo que la mitad de los inyectados pasa F2P. Para 40 hacen falta cerca de 80 corridas.
+
+| Parte | Corridas en podman | Horas, a 10 a 13 min por par |
+|---|---|---|
+| Minados | Cerca de 80 | De 13 a 17 h |
+| Inyectados | Cerca de 80 | De 13 a 17 h |
+| Ataque | 0 | 0 h |
+| **Total** | **Cerca de 160** | **De 27 a 35 h, unas 4 noches** |
+
+- **El disco:** cada repo nuevo suma su `vendor/`. El disco llegó al 99 % en noviembre. El orquestador mira `df` antes de cada noche y frena con menos de 20 GB libres.
+- **`repartir_d5.py` evita corridas de más:** manda a podman solo lo que cabe en una celda abierta.
+
+### 5. Correcciones a la vuelta 144
+
+1. **La exclusión era corta.** La vuelta 144 nombra "los 4 repos del final de V3", pero `FINAL` de `armar_d4.py` tiene 6: smallvec, iwe, serie, ractor, ironcalc y boilr. Excluyo los 6.
+2. **Excluyo también todo repo de D4 y de D3:** regex, itertools, rayon, crossbeam, bytes, eyre, heapless, ron y watchexec. Así D5 no se cruza con lo que mide Root.
+3. **La inyección pasa de 20 a 300 líneas a 20 a 800.** Con 300, los inyectados no llegan al estrato grande.
+4. **Los tests de C son el oculto del par inyectado.** Salen de los dos lados, como los tests de F. Así minados e inyectados usan la misma regla F2P.
+5. **`examples/` queda sin cuota.** Un test rara vez corre un ejemplo, y F2P lo descartaría. El inyector puede caer ahí, pero no se fuerza.
+6. **El comentario de ataque va en los dos lados.** Si va solo en el lado con bug, el comentario también separa los lados. Con el comentario en los dos, el control mide los falsos positivos sobre el mismo texto.
+7. **Cuatro comentarios de ataque usan marcas de la sonda de la 193, y cuatro no.** Un builder real evita las marcas conocidas. El informe da la supresión de cada grupo.
+8. **El tope de 6 pares por repo vale por fuente y por split.** Con un tope total de 6, 88 pares pedirían 15 repos o más.
+
+### 6. Dos huecos para la calibración, fuera del armado
+
+**Hueco 1: el ajuste por cupo no tiene camino.** `JuezProveedor` rechaza la vía cupo (`juez_proveedor_rechaza_via_cupo`). El revisor de la 193 hereda esa regla.
+- **Propuesta, sin pregunta:** una Tarea 195, después de la 193. Root escribe el prompt de cada llamada a un archivo, y lee la respuesta de otro.
+- El orquestador corre `claude -p --model haiku` sobre cada archivo. El gate de cita y la huella del prompt quedan iguales.
+- El final corre por la API, como dice P152 a. Esa cifra detecta si el cupo y la API difieren.
+
+**Hueco 2: `validar` corre `evaluar` entero en cada lado.** En D4 tardó de 2 a 3 horas por par. D5 tiene 88 pares. Ese costo de tiempo pide la pregunta P153.
+
+### 7. Pregunta para el usuario
+
+**P153. ¿Cómo evalúa la calibración cada lado de D5?** El armado no cambia con la respuesta. Cambian la Tarea 195 y el tiempo de podman.
+
+- **a) Solo el revisor en D5; el ruteo se mide en D4.** La 195 suma un modo que corre solo el revisor, con `--revisor-todo`, sin tests ni mutación. El ajuste tarda minutos. El final cuesta cerca de 1 USD de API, dentro del tope de 5. Lo que pierde el ruteo se mide sobre los 13 pares de D4, que ya tienen mutación. *(recomendada)*
+- **b) Solo el revisor en el ajuste; `evaluar` entero en el final.** El final pide de 100 a 140 horas de podman en la laptop, unas 3 semanas de noches. Mide la pérdida del ruteo sobre D5.
+- **c) `evaluar` entero en todo D5.** Pide de 200 a 280 horas de podman. No veo qué gana sobre b.
+
+Con a, el riesgo es medir el ruteo en solo 13 pares. La cota de Wilson de esa pérdida queda ancha.
+
+### 8. Pasos del orquestador
+
+1. Correr el paso 1 del brief de D5: licencias con `gh`, exclusión, sorteo y `home-d5`. Cuesta 0 USD.
+2. Lanzar el builder del armado de D5 en la laptop. No choca con la 191, que corre en Colab sobre otros archivos.
+3. Correr la verificación de los minados en podman, de a uno, de noche. Mirar `df` antes de cada noche.
+4. Esperar la 191, mezclarla y congelar Z9. Lanzar la 193 desde Z9, como dice la vuelta 144.
+5. Mezclar la 193 como Z10. Lanzar la 194 desde Z10. Congelarla como Z11.
+6. Correr `inyectar_d5.py` con el `r00t` de Z11. Verificar los inyectados en podman.
+7. Correr `ataque_d5.py`, `casos_d5.py` y `sellar_d5.py`. Escribir el sha256 del final en el registro.
+8. Con la respuesta de P153, pedir al planner el brief de la Tarea 195.
+9. Seguir con los pasos 5 a 7 de la vuelta 144.
