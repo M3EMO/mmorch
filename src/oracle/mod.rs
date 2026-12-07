@@ -1249,6 +1249,23 @@ struct Juicio {
     descartados: Vec<HallazgoDescartado>,
 }
 
+/// Nombres `name` de los tests rojos del contrato: los `estables` que fallan, sin repetidos y ordenados.
+/// Un id sin `nombres` usa el último segmento tras `::`.
+fn nombres_rojos_del_contrato(c: &Clasificacion) -> Vec<String> {
+    let mut nombres: Vec<String> = c
+        .estables
+        .iter()
+        .filter(|(_, resultado)| **resultado == ResultadoTest::Falla)
+        .map(|(id, _)| match c.nombres.get(id) {
+            Some(nombre) => nombre.clone(),
+            None => id.rsplit("::").next().unwrap_or(id).to_string(),
+        })
+        .collect();
+    nombres.sort();
+    nombres.dedup();
+    nombres
+}
+
 /// Mide las nueve dimensiones con las sondas, los requisitos y el juez de diseño. `descarga` son los
 /// hallazgos de la descarga: los que tocan una dimensión con sondas entran a su puntaje. `partes` dice qué
 /// corre: lo que no corre no llama a su contenedor, y su dimensión no se mide (Tarea 12). `auto` son las
@@ -1289,7 +1306,8 @@ fn medir(
         .is_dir()
         .then(|| cambios::rangos_cambiados(&bootstrap, repo));
     if partes.mutacion {
-        let mutacion = mutacion::sonda_mutacion_en(ej, tarea, cambios.as_ref());
+        let rojos = nombres_rojos_del_contrato(contrato);
+        let mutacion = mutacion::sonda_mutacion_con_rojos(ej, tarea, cambios.as_ref(), &rojos);
         // Los mutantes de más no cuentan en el puntaje. El veredicto avisa cuántos corrieron.
         avisos_de_mutacion.extend(mutacion::aviso_de_mas(&mutacion.fuera_de_la_muestra));
         sondas.push(mutacion.sonda);
@@ -2990,6 +3008,21 @@ fn reintento_rust(
     plantilla.replace("{tests}", &comillas(&filtro))
 }
 
+/// Filtro `-E` de nextest que deja fuera los tests `nombres`. Vacío si no hay ninguno.
+pub(crate) fn filtro_excluyente(nombres: &[String]) -> String {
+    if nombres.is_empty() {
+        return String::new();
+    }
+    let matchers: Vec<String> = nombres
+        .iter()
+        .map(|nombre| format!("test(={})", escapar_nextest(nombre)))
+        .collect();
+    format!(
+        " -E {}",
+        comillas(&format!("not ({})", matchers.join(" | ")))
+    )
+}
+
 /// Escapa un `name` de Rust para un matcher `test(=<name>)` de nextest. Antepone `\` a `\`, `)` y `,`.
 /// El `(` no se escapa. La barra va primero, para no escapar dos veces lo que se agrega.
 fn escapar_nextest(nombre: &str) -> String {
@@ -3691,6 +3724,39 @@ mod tests {
         salida_red_no_configurada, salida_sin_red,
     };
     use crate::oracle::entrega::{CorredorDeEscenario, FabricaEscenarios, Podman};
+
+    #[test]
+    fn nombres_rojos_del_contrato_son_los_estables_que_fallan() {
+        let mut c = Clasificacion::default();
+        c.estables.insert("a::rojo1".into(), ResultadoTest::Falla);
+        c.estables.insert("b::rojo1".into(), ResultadoTest::Falla);
+        c.estables.insert("c::verde".into(), ResultadoTest::Pasa);
+        c.estables.insert("d::rojo2".into(), ResultadoTest::Falla);
+        c.nombres.insert("d::rojo2".into(), "rojo_dos".into());
+        c.estables.insert("e::rojo3".into(), ResultadoTest::Falla);
+        assert_eq!(
+            nombres_rojos_del_contrato(&c),
+            vec![
+                "rojo1".to_string(),
+                "rojo3".to_string(),
+                "rojo_dos".to_string()
+            ]
+        );
+        assert!(nombres_rojos_del_contrato(&Clasificacion::default()).is_empty());
+    }
+
+    #[test]
+    fn filtro_excluyente_arma_el_e_de_nextest_con_los_nombres() {
+        assert_eq!(
+            filtro_excluyente(&["a".into(), "b".into()]),
+            " -E 'not (test(=a) | test(=b))'"
+        );
+        assert_eq!(filtro_excluyente(&[]), "");
+        assert_eq!(
+            filtro_excluyente(&["x,y".into()]),
+            " -E 'not (test(=x\\,y))'"
+        );
+    }
 
     #[test]
     fn es_no_aplica_da_verdadero_para_los_motivos_de_ausencia_estructural() {

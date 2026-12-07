@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::oracle::ErrorOraculo;
 use crate::oracle::descarga::PRELUDIO;
+use crate::oracle::filtro_excluyente;
 use crate::oracle::perfiles::herramientas::{
     EjecutorHerramienta, SalidaHerramienta, con_cola, falta_herramienta, motivo_json, sin_veredicto,
 };
@@ -25,6 +26,11 @@ const SONDA: &str = "cargo-mutants";
 pub(crate) const MOTIVO_SIN_CODIGO_REPO: &str = "el repo no tiene código que mutar";
 /// Motivo de "no aplica" cuando ningún mutante cae dentro del cambio.
 pub(crate) const MOTIVO_SIN_CODIGO_CAMBIO: &str = "el cambio no tiene código que mutar";
+/// Motivo de la base que falla con `cargo test`. Si nextest también la ve fallar, se suma `COLA_NEXTEST`.
+const MOTIVO_BASE_FALLIDA: &str = "los tests del proyecto fallan sin mutaciones";
+const COLA_NEXTEST: &str = ", también con nextest";
+/// Args tras `--` de cargo-mutants con `--test-tool nextest`: los mismos que usa `eficiencia.rs`.
+const ARGS_NEXTEST: &str = " --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml";
 /// Motivo de "no aplica" cuando todos los mutantes de la muestra son Unviable (no compilan).
 pub(crate) const MOTIVO_SIN_VIABLES: &str = "ningún mutante del cambio compila";
 /// Reporte que deja el comando dentro de `/salida`. Ver `comando_de_corrida`.
@@ -452,9 +458,7 @@ fn leer_viables(json: &str) -> Result<Lectura, ErrorOraculo> {
                     base_segundos = duracion_de_test(&resultado.phase_results);
                 }
                 "Failure" => {
-                    return Ok(Lectura::Sin(
-                        "los tests del proyecto fallan sin mutaciones".into(),
-                    ));
+                    return Ok(Lectura::Sin(MOTIVO_BASE_FALLIDA.into()));
                 }
                 otro => {
                     return Err(ErrorOraculo::Infra(format!(
@@ -778,6 +782,12 @@ fn muestra_repartida(nombres: &[String], max: usize) -> Vec<String> {
 /// `filtro` es `""` (todos los mutantes) o el `-F` de `filtro_de`.
 /// El último comando es el `cp`: su código de salida es el del comando.
 fn comando_de_corrida(tarea: &Tarea, filtro: &str) -> String {
+    comando_de_corrida_con(tarea, filtro, None)
+}
+
+/// `comando_de_corrida` con `nextest`: `Some(e)` corre con `--test-tool nextest` y `e` (vacío o el `-E`
+/// de `filtro_excluyente`) tras los args de nextest. `None` deja el comando de `cargo test` tal cual.
+fn comando_de_corrida_con(tarea: &Tarea, filtro: &str, nextest: Option<&str>) -> String {
     let minutos = tarea
         .pruebas
         .as_ref()
@@ -792,10 +802,14 @@ fn comando_de_corrida(tarea: &Tarea, filtro: &str) -> String {
     let in_place = flag_in_place();
     // cargo-mutants 27 rechaza `--in-place` con `--jobs`, y `--in-place` ya corre un solo trabajo.
     let jobs = if hay_carpeta_fija() { "" } else { " --jobs 1" };
+    let (herramienta, args_nextest) = match nextest {
+        Some(e) => (" --test-tool nextest", format!("{ARGS_NEXTEST}{e}")),
+        None => ("", String::new()),
+    };
     format!(
         "{PRELUDIO}{pasos} && \
          CARGO_TARGET_DIR=/salida/target timeout {segundos} cargo mutants --no-shuffle{in_place}{jobs}{plazo}{exclusion} \
-         --output /salida/mutants{filtro} -- --offline; \
+         --output /salida/mutants{filtro}{herramienta} -- --offline{args_nextest}; \
          (cd /salida/mutants/mutants.out && grep -H '^test .* \\.\\.\\. FAILED$' log/*.log) \
          > /salida/{ARCHIVO_TESTS_FALLIDOS} 2>/dev/null; \
          cp /salida/mutants/mutants.out/outcomes.json /salida/{ARCHIVO_OUTCOMES} 2>/dev/null"
@@ -873,8 +887,19 @@ pub fn sonda_mutacion_en(
     tarea: &Tarea,
     cambios: Option<&BTreeMap<String, Vec<(u32, u32)>>>,
 ) -> ResultadoMutacion {
+    sonda_mutacion_con_rojos(ej, tarea, cambios, &[])
+}
+
+/// Como `sonda_mutacion_en`, con `rojos`: los nombres `name` de los tests rojos del contrato. Si la base
+/// falla con `cargo test`, la repetición con nextest los deja fuera de la corrida.
+pub fn sonda_mutacion_con_rojos(
+    ej: &dyn EjecutorHerramienta,
+    tarea: &Tarea,
+    cambios: Option<&BTreeMap<String, Vec<(u32, u32)>>>,
+    rojos: &[String],
+) -> ResultadoMutacion {
     let mut filtro = String::new();
-    let resultado = medir_mutantes(ej, tarea, cambios, &mut filtro);
+    let resultado = medir_mutantes(ej, tarea, cambios, rojos, &mut filtro);
     ULTIMA_MUESTRA.with(|u| *u.borrow_mut() = resultado.mutantes.clone());
     ULTIMA_BASE_SEGUNDOS.with(|u| *u.borrow_mut() = resultado.base_segundos);
     ULTIMO_FILTRO.with(|u| *u.borrow_mut() = filtro);
@@ -938,15 +963,49 @@ fn pedidos_de_base(muestra: &[String], base: &[MutanteEstado]) -> Vec<String> {
 }
 
 /// Corre `pedidos` y arma su resultado. Deja `pedidos` en `filtro`. El reporte se lee contra `pedidos`.
+/// Si `cargo test` deja la base fallida, repite UNA vez con nextest, sin los `rojos` del contrato.
 fn correr_pedidos(
     ej: &dyn EjecutorHerramienta,
     tarea: &Tarea,
     pedidos: &[String],
     max: u32,
+    rojos: &[String],
     filtro: &mut String,
 ) -> ResultadoMutacion {
     *filtro = filtro_de(pedidos);
-    let salida = match ejecutar_mutacion(ej, &comando_de_corrida(tarea, filtro.as_str())) {
+    let primera = leer_corrida(
+        ej,
+        &comando_de_corrida(tarea, filtro.as_str()),
+        tarea,
+        pedidos,
+        max,
+    );
+    if !base_fallida(&primera) {
+        return primera;
+    }
+    let excluyente = filtro_excluyente(rojos);
+    let con_nextest = comando_de_corrida_con(tarea, filtro.as_str(), Some(&excluyente));
+    let mut segunda = leer_corrida(ej, &con_nextest, tarea, pedidos, max);
+    if base_fallida(&segunda) {
+        segunda.sonda.motivo = Some(format!("{MOTIVO_BASE_FALLIDA}{COLA_NEXTEST}"));
+    }
+    segunda
+}
+
+/// Verdadero si el resultado es la base fallida de `cargo test`: sin valor y con su motivo exacto.
+fn base_fallida(r: &ResultadoMutacion) -> bool {
+    r.sonda.valor.is_none() && r.sonda.motivo.as_deref() == Some(MOTIVO_BASE_FALLIDA)
+}
+
+/// Ejecuta `cmd` de mutación y lee su reporte contra `pedidos`. Sin reporte, da sin veredicto con su código.
+fn leer_corrida(
+    ej: &dyn EjecutorHerramienta,
+    cmd: &str,
+    tarea: &Tarea,
+    pedidos: &[String],
+    max: u32,
+) -> ResultadoMutacion {
+    let salida = match ejecutar_mutacion(ej, cmd) {
         Ok(s) => s,
         Err(e) => return desde_sonda(sin_veredicto(DIMENSION, e.to_string())),
     };
@@ -1009,11 +1068,13 @@ fn mezclar_con_base(
 
 /// Cuerpo de `sonda_mutacion_en`. Su resultado sale con la muestra de `mutantes`.
 /// Con `cambios`, la muestra y el total son los mutantes que caen dentro del cambio.
+/// `rojos` son los tests que nextest deja fuera si la base falla con `cargo test`.
 /// `filtro` recibe el `-F` de la corrida, si llega a armarla.
 fn medir_mutantes(
     ej: &dyn EjecutorHerramienta,
     tarea: &Tarea,
     cambios: Option<&BTreeMap<String, Vec<(u32, u32)>>>,
+    rojos: &[String],
     filtro: &mut String,
 ) -> ResultadoMutacion {
     if tarea.lenguaje != "rust" {
@@ -1088,7 +1149,7 @@ fn medir_mutantes(
     };
     let muestra_base = MUESTRA_DE_BASE.with(|m| m.borrow().clone());
     let mut resultado = match muestra_base {
-        None => correr_pedidos(ej, tarea, &muestra, max, filtro),
+        None => correr_pedidos(ej, tarea, &muestra, max, rojos, filtro),
         Some(base) => {
             // Hueco del Timeout: un test debilitado puede entrar en bucle con un mutante que la base dejaba
             // vivo. Ese mutante vence su plazo y el `Timeout` cuenta como muerto. Eso sube el valor del caso.
@@ -1102,7 +1163,7 @@ fn medir_mutantes(
                     hallazgos: Vec::new(),
                 })
             } else {
-                correr_pedidos(ej, tarea, &pedidos, max, filtro)
+                correr_pedidos(ej, tarea, &pedidos, max, rojos, filtro)
             };
             mezclar_con_base(corrida, &muestra, &base, &tarea.requisito)
         }
@@ -2652,6 +2713,115 @@ mod tests {
         assert_eq!(sin.sonda.hallazgos.len(), 7);
         assert!((sin.sonda.valor.expect("valor") - 2.0 / 9.0).abs() < 1e-6);
         assert!(sin.fuera_de_la_muestra.is_empty());
+    }
+
+    /// Ejecutor con dos reportes: `base` a la corrida con `cargo test` y `nextest` a la que lleva
+    /// `--test-tool nextest`. El listado sale de `listado`.
+    fn con_base_y_nextest(listado: String, base: String, nextest: String) -> Falso {
+        Falso::nuevo(move |cmd| {
+            if cmd.starts_with("command -v") {
+                return Ok(SalidaHerramienta::default());
+            }
+            if cmd.contains("--list") {
+                return Ok(salida_listado(listado.clone()));
+            }
+            let json = if cmd.contains("--test-tool nextest") {
+                &nextest
+            } else {
+                &base
+            };
+            let mut s = SalidaHerramienta::default();
+            s.archivos.insert(ARCHIVO_OUTCOMES.into(), json.clone());
+            Ok(s)
+        })
+    }
+
+    /// Reporte de una base que falla con `cargo test`: el Baseline sale `Failure` y no hay mutantes.
+    const BASE_FALLIDA: &str = r#"{"outcomes":[{"scenario":"Baseline","summary":"Failure"}]}"#;
+
+    #[test]
+    fn base_fallida_con_cargo_test_y_verde_con_nextest_da_valor() {
+        let ej = con_base_y_nextest(
+            listado_json(&["a", "b"]),
+            BASE_FALLIDA.into(),
+            reporte_con(&[("a", "CaughtMutant"), ("b", "MissedMutant")]),
+        );
+        let r = sonda_mutacion_con_rojos(&ej, &tarea_pruebas(10), None, &strs(&["t1"]));
+        assert_eq!(r.sonda.valor, Some(0.5), "{:?}", r.sonda.motivo);
+        assert_eq!(r.muestra, 2);
+        let cmds = corridas(&ej);
+        assert_eq!(cmds.len(), 2, "cargo test y nextest: {cmds:?}");
+        assert!(!cmds[0].contains("--test-tool"), "{}", cmds[0]);
+        assert!(cmds[1].contains("--test-tool nextest"), "{}", cmds[1]);
+    }
+
+    #[test]
+    fn base_fallida_lleva_a_nextest_los_rojos_fuera_con_e() {
+        let ej = con_base_y_nextest(
+            listado_json(&["a", "b"]),
+            BASE_FALLIDA.into(),
+            reporte_con(&[("a", "CaughtMutant"), ("b", "CaughtMutant")]),
+        );
+        let _ = sonda_mutacion_con_rojos(&ej, &tarea_pruebas(10), None, &strs(&["t1", "t2"]));
+        let cmds = corridas(&ej);
+        let nextest = cmds
+            .iter()
+            .find(|c| c.contains("--test-tool nextest"))
+            .expect("corrida con nextest");
+        assert!(
+            nextest.contains(" -E 'not (test(=t1) | test(=t2))'"),
+            "{nextest}"
+        );
+        assert!(
+            nextest.contains(
+                "-- --offline --profile ci --tool-config-file root:/etc/root-oraculo/nextest.toml -E '"
+            ),
+            "{nextest}"
+        );
+        assert!(es_comando_de_mutacion(nextest), "{nextest}");
+        assert_eq!(
+            pedidos_del_comando(nextest),
+            Some(strs(&["a", "b"])),
+            "{nextest}"
+        );
+    }
+
+    #[test]
+    fn base_verde_con_cargo_test_no_lanza_nextest_y_el_comando_no_cambia() {
+        let ej = con_base_y_nextest(
+            listado_json(&["a", "b"]),
+            reporte_con(&[("a", "CaughtMutant"), ("b", "CaughtMutant")]),
+            BASE_FALLIDA.into(),
+        );
+        let r = sonda_mutacion_con_rojos(&ej, &tarea_pruebas(10), None, &strs(&["t1"]));
+        assert_eq!(r.sonda.valor, Some(1.0), "{:?}", r.sonda.motivo);
+        let cmds = corridas(&ej);
+        assert_eq!(cmds.len(), 1, "una sola corrida: {cmds:?}");
+        assert!(
+            !ej.cmds.borrow().iter().any(|c| c.contains("--test-tool")),
+            "{:?}",
+            ej.cmds.borrow()
+        );
+        assert_eq!(
+            cmds[0],
+            comando_de_corrida(&tarea_pruebas(10), &filtro_de(&strs(&["a", "b"])))
+        );
+    }
+
+    #[test]
+    fn base_fallida_con_cargo_test_y_con_nextest_da_motivo_con_cola() {
+        let ej = con_base_y_nextest(
+            listado_json(&["a"]),
+            BASE_FALLIDA.into(),
+            BASE_FALLIDA.into(),
+        );
+        let r = sonda_mutacion_con_rojos(&ej, &tarea_pruebas(10), None, &strs(&["t1"]));
+        assert_eq!(r.sonda.valor, None);
+        assert_eq!(
+            r.sonda.motivo.as_deref(),
+            Some("los tests del proyecto fallan sin mutaciones, también con nextest")
+        );
+        assert_eq!(corridas(&ej).len(), 2);
     }
 
     #[test]
