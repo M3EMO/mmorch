@@ -85,6 +85,10 @@ pub struct Validez {
     pub v: u32,
     /// Fracción de pares de `orden.toml` que Root ordena como el resultado medido. Umbral 1,0.
     pub exactitud_orden: Metrica,
+    /// Como `exactitud_orden`, pero a igual decisión compara solo las dimensiones con valor en los dos lados.
+    /// Un empate no es acierto. Sin umbral.
+    #[serde(default = "metrica_sin_medir_vieja")]
+    pub exactitud_orden_comun: Metrica,
     /// Un detalle por par de `orden.toml`, en su orden. Vacío sin `orden.toml` o sin pares.
     #[serde(default)]
     pub pares: Vec<DetallePar>,
@@ -265,7 +269,8 @@ pub fn validar_con_opciones(
     let mut avisos = Vec::new();
     let pares = leer_orden(casos)?;
     let defectos = leer_defectos(casos)?;
-    let (exactitud_orden, detalle_pares) = medir_orden(casos, pares.as_deref(), &mut ev)?;
+    let (exactitud_orden, exactitud_orden_comun, detalle_pares) =
+        medir_orden(casos, pares.as_deref(), &mut ev)?;
     let (recall, recall_linea, recall_test, detalle_defectos) =
         medir_recall(casos, defectos.as_deref(), &mut ev)?;
     let ciego = leer_paquetes(casos, &mut ev, &mut avisos)?;
@@ -292,6 +297,7 @@ pub fn validar_con_opciones(
     Ok(Validez {
         v: VERSION,
         exactitud_orden,
+        exactitud_orden_comun,
         pares: detalle_pares,
         recall,
         recall_linea,
@@ -588,6 +594,43 @@ fn ordena(mejor: &Veredicto, peor: &Veredicto) -> (bool, &'static str) {
     }
 }
 
+/// Como `ordena`, pero a igual decisión compara el promedio (pesos iguales) de las dimensiones con valor que
+/// los dos lados tienen. Acierto solo si el del mejor es estrictamente mayor. Sin dimensiones comunes, no ordena.
+fn ordena_comun(mejor: &Veredicto, peor: &Veredicto) -> bool {
+    let (Some(dm), Some(dp)) = (decision_de(mejor), decision_de(peor)) else {
+        return false;
+    };
+    if rango_decision(dm) != rango_decision(dp) {
+        return rango_decision(dm) > rango_decision(dp);
+    }
+    let del_peor = valores_con_valor(peor);
+    let comunes: Vec<(f32, f32)> = valores_con_valor(mejor)
+        .into_iter()
+        .filter_map(|(dimension, valor_mejor)| {
+            del_peor
+                .iter()
+                .find(|(d, _)| *d == dimension)
+                .map(|(_, valor_peor)| (valor_mejor, *valor_peor))
+        })
+        .collect();
+    if comunes.is_empty() {
+        return false;
+    }
+    let n = comunes.len() as f32;
+    let media_mejor = comunes.iter().map(|(m, _)| m).sum::<f32>() / n;
+    let media_peor = comunes.iter().map(|(_, p)| p).sum::<f32>() / n;
+    media_mejor > media_peor
+}
+
+/// Dimensiones con valor de un veredicto: calibradas y sin `sin_valor`. Mismo criterio que `global_de`.
+fn valores_con_valor(v: &Veredicto) -> Vec<(Dimension, f32)> {
+    v.puntajes
+        .iter()
+        .filter(|p| p.calibrada && !p.sin_valor())
+        .map(|p| (p.dimension, p.valor))
+        .collect()
+}
+
 /// Rango de líneas del defecto. Sin `desde` ni `hasta`, es `linea` sola.
 fn rango(defecto: &DefectoReal) -> (u32, u32) {
     (
@@ -838,22 +881,31 @@ fn nombre_de(ruta: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
-/// Mide la exactitud de orden y devuelve un `DetallePar` por par, en el orden de `orden.toml`.
+/// Mide la exactitud de orden y la de orden común, y devuelve un `DetallePar` por par, en el orden de
+/// `orden.toml`.
 fn medir_orden(
     casos: &Path,
     pares: Option<&[ParOrden]>,
     ev: &mut Evaluaciones,
-) -> Result<(Metrica, Vec<DetallePar>), ErrorOraculo> {
+) -> Result<(Metrica, Metrica, Vec<DetallePar>), ErrorOraculo> {
     let Some(pares) = pares else {
+        let motivo = "falta orden.toml: sin pares de orden conocido";
         return Ok((
-            Metrica::sin_medir("falta orden.toml: sin pares de orden conocido"),
+            Metrica::sin_medir(motivo),
+            Metrica::sin_medir(motivo),
             Vec::new(),
         ));
     };
     if pares.is_empty() {
-        return Ok((Metrica::sin_medir("orden.toml no tiene pares"), Vec::new()));
+        let motivo = "orden.toml no tiene pares";
+        return Ok((
+            Metrica::sin_medir(motivo),
+            Metrica::sin_medir(motivo),
+            Vec::new(),
+        ));
     }
     let mut aciertos = 0;
+    let mut aciertos_comun = 0;
     let mut detalle = Vec::with_capacity(pares.len());
     for par in pares {
         let mejor = ev.veredicto(&par.tarea, &casos.join(&par.mejor))?;
@@ -861,6 +913,9 @@ fn medir_orden(
         let (acierto, criterio) = ordena(&mejor, &peor);
         if acierto {
             aciertos += 1;
+        }
+        if ordena_comun(&mejor, &peor) {
+            aciertos_comun += 1;
         }
         detalle.push(DetallePar {
             tarea: par.tarea.clone(),
@@ -876,8 +931,10 @@ fn medir_orden(
             criterio: criterio.to_string(),
         });
     }
-    let metrica = Metrica::fraccion(aciertos, pares.len() as u32, Some(UMBRAL_ORDEN));
-    Ok((metrica, detalle))
+    let total = pares.len() as u32;
+    let metrica = Metrica::fraccion(aciertos, total, Some(UMBRAL_ORDEN));
+    let metrica_comun = Metrica::fraccion(aciertos_comun, total, None);
+    Ok((metrica, metrica_comun, detalle))
 }
 
 /// Mide el recall. Devuelve `recall` (hallazgo por línea o test rojo), `recall_linea`, `recall_test` y un
@@ -2816,6 +2873,137 @@ fuente = "fixture"
         let viejo: Validez = serde_json::from_value(json).expect("lee un validez sin pares");
         assert!(viejo.pares.is_empty());
         assert_eq!(viejo.exactitud_orden, v.exactitud_orden);
+    }
+
+    /// Puntaje de `dimension` sin valor: `no_aplica`, como una tarea que no pide la dimensión.
+    fn puntaje_no_aplica(dimension: Dimension) -> Puntaje {
+        Puntaje {
+            valor: 0.0,
+            no_aplica: Some("la tarea no pide la dimensión".into()),
+            ..puntaje(dimension, 0.0, vec![])
+        }
+    }
+
+    /// Veredicto con decisión, global y puntajes dados.
+    fn veredicto_con(decision: Decision, global: f32, puntajes: Vec<Puntaje>) -> Veredicto {
+        Veredicto {
+            informe: Some(informe(decision)),
+            global: Some(global),
+            puntajes,
+            ..Veredicto::default()
+        }
+    }
+
+    #[test]
+    fn orden_comun_empate_en_dimensiones_comunes_no_es_acierto() {
+        // Control: Funciona 0,6 y Pruebas 0,8, global 0,7. Bug: Funciona 0,6 y Pruebas no_aplica, global 0,6.
+        // `ordena` acierta por global (0,7 > 0,6). Solo Funciona es común, y ahí hay empate.
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir(
+            &casos.join("orden.toml"),
+            "[[par]]\ntarea = \"memora\"\nmejor = \"control\"\npeor = \"bug\"\nfuente = \"fixture\"\n",
+        );
+        let mapa = falso(vec![
+            clave(
+                "control",
+                veredicto_con(
+                    Decision::Listo,
+                    0.7,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.6, vec![]),
+                        puntaje(Dimension::Pruebas, 0.8, vec![]),
+                    ],
+                ),
+            ),
+            clave(
+                "bug",
+                veredicto_con(
+                    Decision::Listo,
+                    0.6,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.6, vec![]),
+                        puntaje_no_aplica(Dimension::Pruebas),
+                    ],
+                ),
+            ),
+        ]);
+        let v = validar_con(casos, &mapa).expect("mide");
+        assert_eq!(v.pares[0].criterio, "global");
+        assert_eq!(v.exactitud_orden.aciertos, Some(1));
+        assert_eq!(v.exactitud_orden_comun.aciertos, Some(0));
+        assert_eq!(v.exactitud_orden_comun.casos, 1);
+        assert_eq!(v.exactitud_orden_comun.cumple, None);
+    }
+
+    #[test]
+    fn orden_comun_acierta_si_el_mejor_gana_en_lo_comun() {
+        // Pruebas solo está en el control. En Funciona, el control gana 0,9 a 0,3: acierto en las dos.
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir(
+            &casos.join("orden.toml"),
+            "[[par]]\ntarea = \"memora\"\nmejor = \"control\"\npeor = \"bug\"\nfuente = \"fixture\"\n",
+        );
+        let mapa = falso(vec![
+            clave(
+                "control",
+                veredicto_con(
+                    Decision::Listo,
+                    0.85,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.9, vec![]),
+                        puntaje(Dimension::Pruebas, 0.8, vec![]),
+                    ],
+                ),
+            ),
+            clave(
+                "bug",
+                veredicto_con(
+                    Decision::Listo,
+                    0.3,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.3, vec![]),
+                        puntaje_no_aplica(Dimension::Pruebas),
+                    ],
+                ),
+            ),
+        ]);
+        let v = validar_con(casos, &mapa).expect("mide");
+        assert_eq!(v.exactitud_orden.aciertos, Some(1));
+        assert_eq!(v.exactitud_orden_comun.aciertos, Some(1));
+        assert_eq!(v.exactitud_orden_comun.casos, 1);
+        assert!(v.pares[0].acierto);
+    }
+
+    #[test]
+    fn ordena_comun_sin_dimensiones_comunes_no_ordena() {
+        let mejor = veredicto_con(
+            Decision::Listo,
+            0.9,
+            vec![puntaje(Dimension::Pruebas, 0.9, vec![])],
+        );
+        let peor = veredicto_con(
+            Decision::Listo,
+            0.1,
+            vec![puntaje(Dimension::Funciona, 0.1, vec![])],
+        );
+        assert!(!ordena_comun(&mejor, &peor));
+    }
+
+    #[test]
+    fn validez_viejo_sin_exactitud_comun_lee_sin_medir() {
+        let dir = TempDir::new().expect("temporal");
+        let v = validar_con(dir.path(), &falso(Vec::new())).expect("mide");
+        let mut json = serde_json::to_value(&v).expect("serializa");
+        let mapa = json.as_object_mut().expect("objeto");
+        assert!(
+            mapa.remove("exactitud_orden_comun").is_some(),
+            "la clave exactitud_orden_comun se serializa"
+        );
+        let viejo: Validez = serde_json::from_value(json).expect("lee un validez sin la métrica");
+        assert_eq!(viejo.exactitud_orden_comun.valor, None);
+        assert!(viejo.exactitud_orden_comun.motivo.is_some());
     }
 
     /// Escribe `defectos.toml` con un `[[defecto]]` por `(archivo, linea)`, todos de `memora` en `r`.

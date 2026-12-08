@@ -393,6 +393,10 @@ fn imprimir_validez(v: &oracle::validez::Validez) {
         println!("{nombre}: {}{cumple}{motivo}", medida(m.valor));
     };
     linea("exactitud de orden", &v.exactitud_orden);
+    linea(
+        "exactitud de orden (dimensiones comunes)",
+        &v.exactitud_orden_comun,
+    );
     linea("recall de defectos", &v.recall);
     linea("acuerdo en la decisión", &v.acuerdo_decision);
     linea("spearman del orden", &v.spearman);
