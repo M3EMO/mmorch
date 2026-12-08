@@ -1050,6 +1050,10 @@ fn evaluar_con(
         nombre: deps.modelo_juez,
         rubricas: deps.rubricas,
     };
+    // La evidencia de la mutación va con el historial: sin él (calibración), no se guarda nada.
+    let evidencia = ruta_historial
+        .as_deref()
+        .and_then(historial::carpeta_de_mutacion);
     let medicion = medir(
         tarea,
         &repo_copia,
@@ -1064,6 +1068,7 @@ fn evaluar_con(
         no_compila,
         base_previa.as_ref(),
         &eficiencia_auto,
+        evidencia.as_deref(),
     )?;
     let mut tasas = BTreeMap::new();
     for (id, tasa) in &contrato.tasas {
@@ -1289,6 +1294,7 @@ fn medir(
     no_compila: bool,
     base: Option<&previos::LineaBase>,
     auto: &[ResultadoMedida],
+    evidencia: Option<&Path>,
 ) -> Result<Medicion, ErrorOraculo> {
     let eficiencia_auto: Vec<MedidaEficiencia> = auto.iter().map(medida_de_eficiencia).collect();
     let carga_ajena = auto.iter().filter_map(|r| r.carga_ajena).reduce(f64::max);
@@ -1311,9 +1317,13 @@ fn medir(
         .then(|| cambios::rangos_cambiados(&bootstrap, repo));
     if partes.mutacion {
         let rojos = nombres_rojos_del_contrato(contrato);
-        let mutacion = mutacion::sonda_mutacion_con_rojos(ej, tarea, cambios.as_ref(), &rojos);
+        // La evidencia no cambia la medición: sus avisos (si no se pudo guardar) solo van al veredicto.
+        let (mutacion, avisos_evidencia) = mutacion::con_evidencia_de_mutacion(evidencia, || {
+            mutacion::sonda_mutacion_con_rojos(ej, tarea, cambios.as_ref(), &rojos)
+        });
         // Los mutantes de más no cuentan en el puntaje. El veredicto avisa cuántos corrieron.
         avisos_de_mutacion.extend(mutacion::aviso_de_mas(&mutacion.fuera_de_la_muestra));
+        avisos_de_mutacion.extend(avisos_evidencia);
         sondas.push(mutacion.sonda);
     }
     if partes.nativas {
@@ -13357,6 +13367,40 @@ mod tests {
     fn historial_de(home: &Path, tarea: &Tarea, repo: &Path) -> PathBuf {
         let version = historial::clave_de_version(repo, &tarea.dir).expect("clave de la versión");
         historial::ruta(home, &tarea.nombre, &version).expect("ruta del historial")
+    }
+
+    #[test]
+    fn oraculo_evidencia_de_mutacion_guarda_el_listado_y_no_cambia_el_veredicto() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust(base.path());
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites_oculto(JUNIT_OCULTO_VERDE);
+        let con = evaluar_falso(&repo, &tarea, &home, &correr, &herramientas(&[])).expect("evalúa");
+        // Con historial, el listado y el reporte de la mutación quedan en la carpeta hermana del historial.
+        let ruta = historial_de(&home, &tarea, &repo);
+        let carpeta = historial::carpeta_de_mutacion(&ruta).expect("carpeta de mutación");
+        assert_eq!(
+            fs::read_to_string(carpeta.join("listado.json")).expect("listado.json"),
+            r#"[{"name":"m"}]"#
+        );
+        assert!(
+            carpeta.join("outcomes-1.json").is_file(),
+            "{}",
+            carpeta.display()
+        );
+        assert!(!carpeta.join("tests-fallidos.txt").exists());
+        // Sin historial (calibración): no se guarda nada y el veredicto es el mismo.
+        let otro = tempfile::tempdir().expect("otra base");
+        let home_sin = home_con_cache(otro.path(), LOCK_SANO);
+        let mut o = opciones(&home_sin);
+        o.historial = false;
+        let sin =
+            evaluar_falso_con(&repo, &tarea, &o, &correr, &herramientas(&[])).expect("evalúa");
+        assert!(!home_sin.join("evidencia").exists());
+        assert_eq!(con.puntajes, sin.puntajes);
+        assert_eq!(con.global, sin.global);
+        assert_eq!(con.estado, sin.estado);
     }
 
     #[test]
