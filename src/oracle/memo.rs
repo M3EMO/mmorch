@@ -61,7 +61,8 @@ impl MemoSondas {
     }
 
     /// Comando y salida grabados de la corrida de mutación, si hay una. Si `cargo test` dejó la base
-    /// fallida, `mutacion` repite con nextest: se prefiere esa repetición, que es la que mide.
+    /// fallida, `correr_pedidos` (en mutacion.rs) repite con nextest UNA sola vez; por eso hay a lo sumo
+    /// una salida con `--test-tool nextest`, y se prefiere esa repetición, que es la que mide.
     fn salida_de_mutacion(&self) -> Option<(String, SalidaHerramienta)> {
         let salidas = self.salidas.lock().unwrap_or_else(PoisonError::into_inner);
         let de_mutacion = || {
