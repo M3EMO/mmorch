@@ -3,7 +3,8 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -17,7 +18,7 @@ use super::previos::es_fuente_de_secretos;
 use super::requisitos::PREFIJO_CONTRATO;
 use super::rubrica::Rubrica;
 use super::tarea::Tarea;
-use crate::config::ReglasDecision;
+use crate::config::{ReglasDecision, root_home};
 use crate::proveedores::{self, Prompt, causa_tope_alcanzado};
 use crate::tipos::{
     Accion, AvisoPrevio, Confianza, Cumplimiento, Decision, Dimension, Eleccion, Estado,
@@ -37,6 +38,8 @@ const PESO_BLOQUEANTE: u8 = 3;
 const SEVERIDAD_BLOQUEANTE: u8 = 3;
 /// Severidad mínima de un hallazgo para ser riesgo.
 const SEVERIDAD_RIESGO: u8 = 2;
+/// Severidad de un hallazgo del revisor que dispara `revisor_defecto` (`NoListo`, nunca bloquea).
+const SEVERIDAD_DEFECTO_REVISOR: u8 = 3;
 /// Instrucciones del redactor. Solo redacta: la decisión ya está tomada.
 const SISTEMA: &str = "Sos un PM que redacta el informe de una evaluación. La decisión ya está tomada: no la discutas ni la cambies.
 Redactás el resumen y los textos de riesgos y próximos pasos a partir del informe JSON que recibís.
@@ -297,6 +300,17 @@ fn decidir(
     reglas: &ReglasDecision,
     rubricas: &[Rubrica],
 ) -> Decidido {
+    decidir_en(v, tarea, reglas, rubricas, &root_home())
+}
+
+/// Como `decidir`, con la carpeta `home` de la calibración del revisor (`revisor_defecto`) explícita.
+fn decidir_en(
+    v: &Veredicto,
+    tarea: &Tarea,
+    reglas: &ReglasDecision,
+    rubricas: &[Rubrica],
+    home: &Path,
+) -> Decidido {
     let bloqueos = bloqueos(v, rubricas);
     if !bloqueos.is_empty() {
         return Decidido {
@@ -304,7 +318,8 @@ fn decidir(
             disparos: bloqueos,
         };
     }
-    let faltas = no_listo(v, tarea, reglas);
+    let mut faltas = no_listo(v, tarea, reglas);
+    faltas.extend(revisor_defecto_en(v, home));
     if !faltas.is_empty() {
         return Decidido {
             decision: Decision::NoListo,
@@ -481,6 +496,7 @@ fn es_secreto(h: &Hallazgo) -> bool {
 
 /// Reglas que bloquean: un requisito de peso 3 en nivel 0, un hallazgo de seguridad de severidad 3 que el
 /// cambio introduce (un secreto bloquea aunque sea previo), y un ítem de rúbrica con `bloquea = true` en nivel 0.
+/// Un hallazgo del revisor nunca bloquea.
 fn bloqueos(v: &Veredicto, rubricas: &[Rubrica]) -> Vec<Disparo> {
     let mut salida = Vec::new();
     for e in v
@@ -505,6 +521,7 @@ fn bloqueos(v: &Veredicto, rubricas: &[Rubrica]) -> Vec<Disparo> {
         h.dimension == Dimension::Seguridad
             && h.severidad == SEVERIDAD_BLOQUEANTE
             && (!h.previo || es_secreto(h))
+            && !es_del_revisor(h)
     }) {
         let frase = if h.previo {
             format!(
@@ -655,6 +672,47 @@ fn no_listo(v: &Veredicto, tarea: &Tarea, reglas: &ReglasDecision) -> Vec<Dispar
         }
     }
     salida
+}
+
+/// Calibración del revisor que lee `revisor_defecto`. Ignora los demás campos (`n`, las métricas con sus
+/// cotas, lo que agregue la parte 7): el archivo crece sin que esta lectura se rompa.
+#[derive(Deserialize)]
+struct CalibracionRevisorLeida {
+    huella: String,
+    pasa: bool,
+}
+
+/// Archivo de la calibración del revisor, en `ROOT_HOME`.
+const ARCHIVO_CALIBRACION_REVISOR: &str = "calibracion-revisor.json";
+
+/// Regla `revisor_defecto`: un hallazgo del revisor de severidad 3 que no estaba en el estado inicial dispara
+/// `NoListo`, un disparo por hallazgo. Solo dispara si la calibración del revisor en `home` pasó y tiene la
+/// huella de esta evaluación. Si no, está apagada: sin error ni aviso. Nunca bloquea.
+fn revisor_defecto_en(v: &Veredicto, home: &Path) -> Vec<Disparo> {
+    let Some(huella) = v.huella_revisor.as_deref() else {
+        return Vec::new();
+    };
+    let Ok(texto) = fs::read_to_string(home.join(ARCHIVO_CALIBRACION_REVISOR)) else {
+        return Vec::new();
+    };
+    let Ok(calibracion) = serde_json::from_str::<CalibracionRevisorLeida>(&texto) else {
+        return Vec::new();
+    };
+    if !calibracion.pasa || calibracion.huella != huella {
+        return Vec::new();
+    }
+    v.hallazgos
+        .iter()
+        .filter(|h| es_del_revisor(h) && h.severidad == SEVERIDAD_DEFECTO_REVISOR && !h.previo)
+        .map(|h| Disparo {
+            regla: format!("revisor_defecto: {}:{}", h.archivo, h.linea),
+            frase: format!(
+                "El revisor marca {}:{} con severidad {SEVERIDAD_DEFECTO_REVISOR} (hallazgo {}).",
+                h.archivo, h.linea, h.id
+            ),
+            hallazgo: None,
+        })
+        .collect()
 }
 
 /// Disparo de una dimensión sin veredicto que no bloquea por su rúbrica: la decisión queda en sin decisión.
@@ -4641,5 +4699,172 @@ modulos = ["config"]
             vec!["R3 falta el almacén.".to_string()]
         );
         assert!(serde_json::from_str::<Salida>("no es json").is_err());
+    }
+
+    /// Hallazgo del revisor de código en `src/a.rs:12`, con la severidad, el id y `previo` dados.
+    fn del_revisor(id: &str, severidad: u8, previo: bool) -> Hallazgo {
+        Hallazgo {
+            dimension: Dimension::Estructura,
+            severidad,
+            archivo: "src/a.rs".into(),
+            linea: 12,
+            cita: "fn a() {}".into(),
+            detalle: format!("detalle de {id}"),
+            fuente: Fuente::Revisor {
+                modelo: "claude-sonnet-5-5".into(),
+            },
+            id: id.into(),
+            impacto: Vec::new(),
+            previo,
+        }
+    }
+
+    /// Veredicto con tres requisitos cumplidos y completitud 1,0, sin más hallazgos que `hallazgos`.
+    fn con_revisor(hallazgos: Vec<Hallazgo>, huella: Option<&str>) -> Veredicto {
+        let mut v = veredicto(
+            vec![cumplido("R1"), cumplido("R2"), cumplido("R3")],
+            Some(1.0),
+            hallazgos,
+        );
+        v.huella_revisor = huella.map(String::from);
+        v
+    }
+
+    /// Carpeta `home` temporal, con `calibracion-revisor.json` = `contenido` si lo hay.
+    fn home_con(contenido: Option<&str>) -> tempfile::TempDir {
+        let home = tempfile::tempdir().expect("home");
+        if let Some(texto) = contenido {
+            fs::write(home.path().join("calibracion-revisor.json"), texto).expect("escribe");
+        }
+        home
+    }
+
+    /// Calibración del revisor con esa huella y `pasa`, y los campos que escribe la parte 7.
+    fn calibracion(huella: &str, pasa: bool) -> String {
+        format!(r#"{{"huella": "{huella}", "pasa": {pasa}}}"#)
+    }
+
+    const HUELLA: &str = "huella-rev-1";
+    const REGLA_DEFECTO: &str = "revisor_defecto: src/a.rs:12";
+
+    #[test]
+    fn revisor_defecto_sin_calibracion_no_dispara() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], Some(HUELLA));
+        let home = home_con(None);
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_con_otra_huella_no_dispara() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], Some(HUELLA));
+        let home = home_con(Some(&calibracion("otra-huella", true)));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_con_misma_huella_y_pasa_dispara_y_la_decision_es_no_listo() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        let disparos = revisor_defecto_en(&v, home.path());
+        assert_eq!(disparos.len(), 1);
+        assert_eq!(disparos[0].regla, REGLA_DEFECTO);
+        assert_eq!(disparos[0].hallazgo, None);
+        let decidido = decidir_en(&v, &tarea(), &ReglasDecision::default(), &[], home.path());
+        assert_eq!(decidido.decision, Decision::NoListo);
+        assert!(decidido.disparos.iter().any(|d| d.regla == REGLA_DEFECTO));
+    }
+
+    #[test]
+    fn revisor_defecto_de_seguridad_no_bloquea() {
+        // Un hallazgo del revisor de seguridad con severidad 3 no es bloqueo: la regla de seguridad lo ignora.
+        let mut h = del_revisor("h-r-1", 3, false);
+        h.dimension = Dimension::Seguridad;
+        let v = con_revisor(vec![h], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        let decidido = decidir_en(&v, &tarea(), &ReglasDecision::default(), &[], home.path());
+        assert_eq!(
+            decidido.decision,
+            Decision::NoListo,
+            "{:?}",
+            decidido.disparos
+        );
+        assert!(decidido.disparos.iter().any(|d| d.regla == REGLA_DEFECTO));
+    }
+
+    #[test]
+    fn revisor_defecto_con_pasa_false_no_dispara() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, false)));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_de_severidad_2_no_dispara() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 2, false)], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_previo_no_dispara() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, true)], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_de_juez_de_severidad_3_no_dispara() {
+        let mut h = del_revisor("h-j-1", 3, false);
+        h.fuente = Fuente::Juez {
+            modelo: "claude-sonnet-5-5".into(),
+        };
+        let v = con_revisor(vec![h], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_con_json_roto_no_dispara() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], Some(HUELLA));
+        let home = home_con(Some("{\"huella\": "));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_sin_huella_del_veredicto_no_dispara_aunque_el_archivo_exista() {
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], None);
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        assert!(revisor_defecto_en(&v, home.path()).is_empty());
+    }
+
+    #[test]
+    fn revisor_defecto_lee_la_calibracion_con_campos_extra() {
+        // La parte 7 escribe `n` y las métricas con sus cotas: la lectura los ignora.
+        let texto = format!(
+            r#"{{"huella": "{HUELLA}", "pasa": true, "n": 40, "metricas": {{"recall": {{"valor": 0.9, "cota": 0.8}}}}}}"#
+        );
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false)], Some(HUELLA));
+        let home = home_con(Some(&texto));
+        assert_eq!(revisor_defecto_en(&v, home.path()).len(), 1);
+    }
+
+    #[test]
+    fn revisor_defecto_da_un_disparo_por_hallazgo_en_su_orden() {
+        let mut segundo = del_revisor("h-r-2", 3, false);
+        segundo.archivo = "src/b.rs".into();
+        segundo.linea = 30;
+        let v = con_revisor(vec![del_revisor("h-r-1", 3, false), segundo], Some(HUELLA));
+        let home = home_con(Some(&calibracion(HUELLA, true)));
+        let reglas: Vec<String> = revisor_defecto_en(&v, home.path())
+            .into_iter()
+            .map(|d| d.regla)
+            .collect();
+        assert_eq!(
+            reglas,
+            vec![
+                REGLA_DEFECTO.to_string(),
+                "revisor_defecto: src/b.rs:30".to_string()
+            ]
+        );
     }
 }
