@@ -4,12 +4,14 @@
 //! Impacto de cada trozo del cambio: qué tanto puede mover la nota un cambio dado, sin LLM.
 //! Un trozo es un rango de líneas cambiadas del archivo nuevo, con su texto anterior y posterior.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use super::mutacion::MutanteEstado;
 
 /// Cuánto puede mover la nota un trozo. El orden va de menor a mayor.
 #[derive(
@@ -87,6 +89,197 @@ pub fn impacto_de(trozo: &Trozo) -> Impacto {
         return Impacto::Alto;
     }
     Impacto::Medio
+}
+
+/// Un foco de revisión: qué mira el revisor en un trozo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Foco {
+    General,
+    ConductaIncorrecta,
+    Seguridad,
+    Fiabilidad,
+    UsoDeRecursos,
+}
+
+impl Foco {
+    /// Nombre del foco en el prompt y en los informes.
+    pub fn texto(&self) -> &'static str {
+        match self {
+            Foco::General => "general",
+            Foco::ConductaIncorrecta => "conducta incorrecta",
+            Foco::Seguridad => "seguridad",
+            Foco::Fiabilidad => "fiabilidad",
+            Foco::UsoDeRecursos => "uso de recursos",
+        }
+    }
+}
+
+/// Focos que el ruteo le da a un trozo de impacto Alto.
+pub const FOCOS_ALTO: [Foco; 4] = [
+    Foco::ConductaIncorrecta,
+    Foco::Seguridad,
+    Foco::Fiabilidad,
+    Foco::UsoDeRecursos,
+];
+
+/// Qué pasó con un trozo en la revisión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EstadoTrozo {
+    Revisado,
+    SaltadoPorImpacto,
+    SaltadoPorMutacion,
+    SaltadoPorTope,
+}
+
+/// Una fila de la cobertura: lo que el revisor hizo, o no hizo, con un trozo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EntradaCobertura {
+    pub archivo: String,
+    pub desde: u32,
+    pub hasta: u32,
+    pub impacto: Impacto,
+    pub alcanzado_por_mutacion: bool,
+    pub estado: EstadoTrozo,
+    /// Lo que el ruteo habría hecho sin el modo de medición: true si habría saltado el trozo
+    /// (por impacto o por mutación).
+    pub ruteo_saltaria: bool,
+    /// Hallazgos del revisor que cayeron en este trozo. Arranca en 0 (lo llena la parte 4).
+    pub hallazgos: u32,
+}
+
+/// Cobertura del revisor sobre todos los trozos del cambio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CoberturaRevisor {
+    pub trozos: Vec<EntradaCobertura>,
+    pub revisar_todo: bool,
+}
+
+/// Decisión del ruteo para un trozo. `indice` apunta a la lista de trozos.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionRuteo {
+    pub indice: usize,
+    pub impacto: Impacto,
+    pub alcanzado: bool,
+    /// Vacío = no se revisa en el ruteo normal.
+    pub focos: Vec<Foco>,
+    /// `SaltadoPorImpacto` o `SaltadoPorMutacion` si `focos` está vacío; `None` si se revisa.
+    pub saltado_por: Option<EstadoTrozo>,
+    /// Lo que el ruteo normal habría hecho: true si lo saltaría. En modo todo puede diferir de `focos`.
+    pub ruteo_saltaria: bool,
+}
+
+/// true si cada línea de código del trozo tiene al menos un mutante con ese archivo y esa línea.
+/// Las líneas vacías y de comentario no exigen mutantes. Un trozo sin líneas de código da false.
+pub fn mutacion_alcanza(trozo: &Trozo, mutantes: &[MutanteEstado]) -> bool {
+    let con_mutante: HashSet<(&str, u32)> = mutantes
+        .iter()
+        .filter_map(|m| archivo_y_linea_de(&m.nombre))
+        .collect();
+    let lineas_de_codigo: Vec<u32> = trozo
+        .posterior
+        .lines()
+        .enumerate()
+        .filter(|(_, linea)| !es_comentario_o_vacia(linea))
+        .map(|(i, _)| trozo.desde + i as u32)
+        .collect();
+    !lineas_de_codigo.is_empty()
+        && lineas_de_codigo
+            .iter()
+            .all(|&n| con_mutante.contains(&(trozo.archivo.as_str(), n)))
+}
+
+/// Archivo y línea del nombre de un mutante (`<archivo>:<línea>:<col>: ...`).
+fn archivo_y_linea_de(nombre: &str) -> Option<(&str, u32)> {
+    let mut partes = nombre.split(':');
+    let archivo = partes.next()?;
+    let linea = partes.next()?.parse().ok()?;
+    Some((archivo, linea))
+}
+
+/// Decide qué focos recibe cada trozo. Con `mutantes == None` (sin veredicto de mutación), ningún
+/// trozo cuenta como alcanzado. Con `revisar_todo`, los trozos de impacto Medio y Alto se revisan
+/// aunque el ruteo normal los saltaría por mutación.
+pub fn rutear(
+    trozos: &[Trozo],
+    mutantes: Option<&[MutanteEstado]>,
+    alto_con_mutacion: bool,
+    revisar_todo: bool,
+) -> Vec<DecisionRuteo> {
+    trozos
+        .iter()
+        .enumerate()
+        .map(|(indice, trozo)| {
+            let impacto = impacto_de(trozo);
+            let alcanzado = mutantes.is_some_and(|m| mutacion_alcanza(trozo, m));
+            // Decisión del ruteo normal.
+            let (mut focos, saltado_por) = match impacto {
+                Impacto::Nulo | Impacto::Bajo => (vec![], Some(EstadoTrozo::SaltadoPorImpacto)),
+                Impacto::Medio if alcanzado => (vec![], Some(EstadoTrozo::SaltadoPorMutacion)),
+                Impacto::Medio => (vec![Foco::General], None),
+                Impacto::Alto if alcanzado && !alto_con_mutacion => {
+                    (vec![], Some(EstadoTrozo::SaltadoPorMutacion))
+                }
+                Impacto::Alto => (FOCOS_ALTO.to_vec(), None),
+            };
+            let ruteo_saltaria = focos.is_empty();
+            // Modo de medición: Medio y Alto se revisan aunque el ruteo normal los salte.
+            if revisar_todo && focos.is_empty() {
+                match impacto {
+                    Impacto::Medio => focos = vec![Foco::General],
+                    Impacto::Alto => focos = FOCOS_ALTO.to_vec(),
+                    Impacto::Nulo | Impacto::Bajo => {}
+                }
+            }
+            let saltado_por = if focos.is_empty() { saltado_por } else { None };
+            DecisionRuteo {
+                indice,
+                impacto,
+                alcanzado,
+                focos,
+                saltado_por,
+                ruteo_saltaria,
+            }
+        })
+        .collect()
+}
+
+/// Cobertura inicial: `Revisado` si la decisión tiene focos; si no, el motivo por el que se saltó.
+/// `hallazgos` arranca en 0.
+pub fn cobertura_inicial(
+    trozos: &[Trozo],
+    decisiones: &[DecisionRuteo],
+    revisar_todo: bool,
+) -> CoberturaRevisor {
+    let trozos = decisiones
+        .iter()
+        .map(|decision| {
+            let trozo = &trozos[decision.indice];
+            let estado = if decision.focos.is_empty() {
+                // `rutear` siempre pone `saltado_por` si no hay focos; el respaldo no se alcanza.
+                decision
+                    .saltado_por
+                    .unwrap_or(EstadoTrozo::SaltadoPorImpacto)
+            } else {
+                EstadoTrozo::Revisado
+            };
+            EntradaCobertura {
+                archivo: trozo.archivo.clone(),
+                desde: trozo.desde,
+                hasta: trozo.hasta,
+                impacto: decision.impacto,
+                alcanzado_por_mutacion: decision.alcanzado,
+                estado,
+                ruteo_saltaria: decision.ruteo_saltaria,
+                hallazgos: 0,
+            }
+        })
+        .collect();
+    CoberturaRevisor {
+        trozos,
+        revisar_todo,
+    }
 }
 
 /// Trozos de `inicial` a `repo`, por archivo y por rango. Orden estable por (archivo, desde).
@@ -337,6 +530,7 @@ fn tiene_riesgo_de_codigo(linea: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oracle::mutacion::EstadoMutante;
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
@@ -541,5 +735,265 @@ mod tests {
         assert_eq!(trozos[2].anterior, "cuatro");
         assert_eq!(trozos[2].posterior, "CUATRO");
         assert!(trozos[2].en_tests);
+    }
+
+    /// Trozo nuevo (sin texto anterior) de `posterior`, desde la línea `desde`.
+    fn trozo_en(archivo: &str, desde: u32, posterior: &str) -> Trozo {
+        let hasta = desde + posterior.lines().count() as u32 - 1;
+        Trozo {
+            archivo: archivo.to_string(),
+            desde,
+            hasta,
+            anterior: String::new(),
+            posterior: posterior.to_string(),
+            en_tests: false,
+        }
+    }
+
+    fn mutante(nombre: &str) -> MutanteEstado {
+        MutanteEstado {
+            nombre: nombre.to_string(),
+            estado: EstadoMutante::Vivo,
+            duracion_segundos: None,
+        }
+    }
+
+    /// La decisión del ruteo normal para un solo trozo.
+    fn decidir(
+        t: &Trozo,
+        mutantes: Option<&[MutanteEstado]>,
+        alto_con_mutacion: bool,
+    ) -> DecisionRuteo {
+        rutear(std::slice::from_ref(t), mutantes, alto_con_mutacion, false)
+            .into_iter()
+            .next()
+            .expect("una decisión por trozo")
+    }
+
+    #[test]
+    fn foco_texto_es_el_nombre_en_español() {
+        assert_eq!(Foco::General.texto(), "general");
+        assert_eq!(Foco::ConductaIncorrecta.texto(), "conducta incorrecta");
+        assert_eq!(Foco::Seguridad.texto(), "seguridad");
+        assert_eq!(Foco::Fiabilidad.texto(), "fiabilidad");
+        assert_eq!(Foco::UsoDeRecursos.texto(), "uso de recursos");
+    }
+
+    #[test]
+    fn ruteo_nulo_se_salta_alcanzado_o_no() {
+        let t = trozo_en("tests/t.rs", 3, "let a = 1;");
+        let cubre = [mutante("tests/t.rs:3:1: x")];
+        for (mutantes, alcanzado) in [(&cubre[..], true), (&[][..], false)] {
+            let d = decidir(&t, Some(mutantes), false);
+            assert_eq!(d.impacto, Impacto::Nulo);
+            assert_eq!(d.alcanzado, alcanzado);
+            assert!(d.focos.is_empty(), "{d:?}");
+            assert_eq!(d.saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+            assert!(d.ruteo_saltaria);
+        }
+    }
+
+    #[test]
+    fn ruteo_bajo_se_salta_alcanzado_o_no() {
+        let t = trozo_en("src/x.rs", 3, "use std::fs;");
+        let cubre = [mutante("src/x.rs:3:1: x")];
+        for (mutantes, alcanzado) in [(&cubre[..], true), (&[][..], false)] {
+            let d = decidir(&t, Some(mutantes), false);
+            assert_eq!(d.impacto, Impacto::Bajo);
+            assert_eq!(d.alcanzado, alcanzado);
+            assert!(d.focos.is_empty(), "{d:?}");
+            assert_eq!(d.saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+            assert!(d.ruteo_saltaria);
+        }
+    }
+
+    #[test]
+    fn ruteo_medio_alcanzado_no_revisa() {
+        let t = trozo_en("src/x.rs", 3, "let m = \"chau\";");
+        let cubre = [mutante("src/x.rs:3:9: x")];
+        let d = decidir(&t, Some(&cubre), false);
+        assert_eq!(d.impacto, Impacto::Medio);
+        assert!(d.alcanzado);
+        assert!(d.focos.is_empty(), "{d:?}");
+        assert_eq!(d.saltado_por, Some(EstadoTrozo::SaltadoPorMutacion));
+        assert!(d.ruteo_saltaria);
+    }
+
+    #[test]
+    fn ruteo_medio_no_alcanzado_revisa_con_general() {
+        let t = trozo_en("src/x.rs", 3, "let m = \"chau\";");
+        let d = decidir(&t, Some(&[]), false);
+        assert_eq!(d.impacto, Impacto::Medio);
+        assert!(!d.alcanzado);
+        assert_eq!(d.focos, vec![Foco::General]);
+        assert_eq!(d.saltado_por, None);
+        assert!(!d.ruteo_saltaria);
+    }
+
+    #[test]
+    fn ruteo_alto_alcanzado_no_revisa() {
+        let t = trozo_en("src/x.rs", 3, "let n = s.unwrap();");
+        let cubre = [mutante("src/x.rs:3:1: x")];
+        let d = decidir(&t, Some(&cubre), false);
+        assert_eq!(d.impacto, Impacto::Alto);
+        assert!(d.alcanzado);
+        assert!(d.focos.is_empty(), "{d:?}");
+        assert_eq!(d.saltado_por, Some(EstadoTrozo::SaltadoPorMutacion));
+        assert!(d.ruteo_saltaria);
+    }
+
+    #[test]
+    fn ruteo_alto_alcanzado_con_alto_con_mutacion_revisa_los_cuatro() {
+        let t = trozo_en("src/x.rs", 3, "let n = s.unwrap();");
+        let cubre = [mutante("src/x.rs:3:1: x")];
+        let d = decidir(&t, Some(&cubre), true);
+        assert!(d.alcanzado);
+        assert_eq!(d.focos, FOCOS_ALTO.to_vec());
+        assert_eq!(d.saltado_por, None);
+        assert!(!d.ruteo_saltaria);
+    }
+
+    #[test]
+    fn ruteo_alto_no_alcanzado_revisa_los_cuatro() {
+        let t = trozo_en("src/x.rs", 3, "let n = s.unwrap();");
+        let d = decidir(&t, Some(&[]), false);
+        assert!(!d.alcanzado);
+        assert_eq!(d.focos, FOCOS_ALTO.to_vec());
+        assert_eq!(d.saltado_por, None);
+        assert!(!d.ruteo_saltaria);
+    }
+
+    #[test]
+    fn ruteo_sin_veredicto_de_mutacion_no_alcanza_nada() {
+        let medio = trozo_en("src/x.rs", 3, "let m = \"chau\";");
+        let d = decidir(&medio, None, false);
+        assert!(!d.alcanzado);
+        assert_eq!(d.focos, vec![Foco::General]);
+
+        let alto = trozo_en("src/x.rs", 3, "let n = s.unwrap();");
+        let d = decidir(&alto, None, false);
+        assert!(!d.alcanzado);
+        assert_eq!(d.focos, FOCOS_ALTO.to_vec());
+    }
+
+    #[test]
+    fn mutacion_alcanza_con_todas_las_lineas_cubiertas() {
+        let t = trozo_en("src/x.rs", 10, "let a = 1;\nlet b = 2;");
+        let m = [mutante("src/x.rs:10:1: x"), mutante("src/x.rs:11:1: x")];
+        assert!(mutacion_alcanza(&t, &m));
+    }
+
+    #[test]
+    fn mutacion_alcanza_no_si_falta_una_linea() {
+        let t = trozo_en("src/x.rs", 10, "let a = 1;\nlet b = 2;");
+        let m = [mutante("src/x.rs:10:1: x")];
+        assert!(!mutacion_alcanza(&t, &m));
+    }
+
+    #[test]
+    fn mutacion_alcanza_no_exige_lineas_en_blanco_ni_comentarios() {
+        // 10: código, 11: en blanco, 12: comentario, 13: código.
+        let t = trozo_en("src/x.rs", 10, "let a = 1;\n\n// nota\nlet b = 2;");
+        let m = [mutante("src/x.rs:10:1: x"), mutante("src/x.rs:13:1: x")];
+        assert!(mutacion_alcanza(&t, &m));
+        let solo_primera = [mutante("src/x.rs:10:1: x")];
+        assert!(!mutacion_alcanza(&t, &solo_primera));
+    }
+
+    #[test]
+    fn mutacion_alcanza_ignora_mutantes_de_otro_archivo() {
+        let t = trozo_en("src/x.rs", 5, "let a = 1;");
+        let otro = [mutante("src/y.rs:5:1: x")];
+        assert!(!mutacion_alcanza(&t, &otro));
+        let mismo = [mutante("src/x.rs:5:1: x")];
+        assert!(mutacion_alcanza(&t, &mismo));
+    }
+
+    #[test]
+    fn mutacion_alcanza_es_falso_sin_lineas_de_codigo() {
+        let t = trozo_en("src/x.rs", 5, "// solo comentario");
+        let m = [mutante("src/x.rs:5:1: x")];
+        assert!(!mutacion_alcanza(&t, &m));
+    }
+
+    #[test]
+    fn revisar_todo_revisa_medio_y_alto_alcanzados() {
+        let trozos = [
+            trozo_en("src/a.rs", 1, "let m = \"chau\";"),
+            trozo_en("src/b.rs", 1, "let n = s.unwrap();"),
+            trozo_en("tests/c.rs", 1, "let a = 1;"),
+            trozo_en("src/d.rs", 1, "use std::fs;"),
+        ];
+        let m = [
+            mutante("src/a.rs:1:1: x"),
+            mutante("src/b.rs:1:1: x"),
+            mutante("tests/c.rs:1:1: x"),
+            mutante("src/d.rs:1:1: x"),
+        ];
+        let decs = rutear(&trozos, Some(&m), false, true);
+
+        assert_eq!(decs[0].focos, vec![Foco::General]);
+        assert!(decs[0].alcanzado);
+        assert!(decs[0].ruteo_saltaria);
+        assert_eq!(decs[1].focos, FOCOS_ALTO.to_vec());
+        assert!(decs[1].ruteo_saltaria);
+        assert!(decs[2].focos.is_empty());
+        assert_eq!(decs[2].saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+        assert!(decs[3].focos.is_empty());
+        assert_eq!(decs[3].saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+
+        let cob = cobertura_inicial(&trozos, &decs, true);
+        assert!(cob.revisar_todo);
+        let estados: Vec<_> = cob.trozos.iter().map(|e| e.estado).collect();
+        assert_eq!(
+            estados,
+            [
+                EstadoTrozo::Revisado,
+                EstadoTrozo::Revisado,
+                EstadoTrozo::SaltadoPorImpacto,
+                EstadoTrozo::SaltadoPorImpacto,
+            ]
+        );
+        let saltaria: Vec<bool> = cob.trozos.iter().map(|e| e.ruteo_saltaria).collect();
+        assert_eq!(saltaria, [true, true, true, true]);
+        assert_eq!(cob.trozos[0].archivo, "src/a.rs");
+        assert_eq!((cob.trozos[0].desde, cob.trozos[0].hasta), (1, 1));
+        assert!(cob.trozos.iter().all(|e| e.hallazgos == 0));
+    }
+
+    #[test]
+    fn cobertura_sin_modo_de_medicion_marca_revisados_y_saltados() {
+        let trozos = [
+            trozo_en("src/a.rs", 1, "let m = \"chau\";"),
+            trozo_en("src/b.rs", 1, "let m = \"hola\";"),
+        ];
+        let m = [mutante("src/b.rs:1:1: x")];
+        let decs = rutear(&trozos, Some(&m), false, false);
+        let cob = cobertura_inicial(&trozos, &decs, false);
+        assert!(!cob.revisar_todo);
+        let estados: Vec<_> = cob.trozos.iter().map(|e| e.estado).collect();
+        assert_eq!(
+            estados,
+            [EstadoTrozo::Revisado, EstadoTrozo::SaltadoPorMutacion]
+        );
+        let saltaria: Vec<bool> = cob.trozos.iter().map(|e| e.ruteo_saltaria).collect();
+        assert_eq!(saltaria, [false, true]);
+    }
+
+    #[test]
+    fn cobertura_ida_y_vuelta_por_serde() {
+        let trozos = [
+            trozo_en("src/a.rs", 1, "let m = \"chau\";"),
+            trozo_en("tests/c.rs", 1, "let a = 1;"),
+        ];
+        let m = [mutante("src/a.rs:1:1: x")];
+        let decs = rutear(&trozos, Some(&m), false, true);
+        let cob = cobertura_inicial(&trozos, &decs, true);
+
+        let texto = serde_json::to_string(&cob).expect("serializa");
+        assert!(texto.contains("\"saltado_por_impacto\""), "{texto}");
+        assert!(texto.contains("\"revisado\""), "{texto}");
+        let vuelta: CoberturaRevisor = serde_json::from_str(&texto).expect("deserializa");
+        assert_eq!(vuelta, cob);
     }
 }
