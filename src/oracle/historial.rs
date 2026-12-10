@@ -26,6 +26,8 @@ use crate::oracle::pendientes::nombre_de_tarea_valido;
 pub const CARPETA_EVIDENCIA: &str = "evidencia";
 /// Archivo del historial de una versión, dentro de su carpeta.
 pub const ARCHIVO_HISTORIAL: &str = "historial.jsonl";
+/// Carpeta de la evidencia de mutación de una versión, dentro de su carpeta: hermana de `historial.jsonl`.
+pub const CARPETA_MUTACION: &str = "mutacion";
 /// Versión del formato de cada línea.
 const VERSION_LINEA: u32 = 1;
 /// Días sin uso a partir de los cuales `evaluar` borra el historial de una versión.
@@ -183,6 +185,12 @@ pub fn ruta(home: &Path, tarea: &str, version: &str) -> Result<PathBuf, ErrorOra
         .join(tarea)
         .join(version)
         .join(ARCHIVO_HISTORIAL))
+}
+
+/// Carpeta de la evidencia de mutación de la versión cuyo historial es `ruta_historial`: la hermana de
+/// `historial.jsonl`. Sin carpeta padre, no hay carpeta.
+pub fn carpeta_de_mutacion(ruta_historial: &Path) -> Option<PathBuf> {
+    Some(ruta_historial.parent()?.join(CARPETA_MUTACION))
 }
 
 /// Corridas de `suite` guardadas en `ruta`, con los avisos de las líneas que no se pudieron leer. Sin
@@ -407,6 +415,23 @@ mod tests {
                 .join("historial.jsonl")
         );
         assert!(!ruta.starts_with(home.join("oraculos")));
+    }
+
+    #[test]
+    fn historial_carpeta_de_mutacion_es_hermana_del_historial() {
+        let home = Path::new("/home/x/.root");
+        let ruta = ruta(home, "tarea-rust", "abc123").expect("ruta");
+        let carpeta = carpeta_de_mutacion(&ruta).expect("carpeta de mutación");
+        assert_eq!(
+            carpeta,
+            home.join("evidencia")
+                .join("tarea-rust")
+                .join("abc123")
+                .join("mutacion")
+        );
+        assert_eq!(carpeta.parent(), ruta.parent());
+        assert!(!carpeta.starts_with(home.join("oraculos")));
+        assert_eq!(carpeta_de_mutacion(Path::new("/")), None);
     }
 
     #[test]

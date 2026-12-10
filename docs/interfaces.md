@@ -5657,6 +5657,18 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       "description": "Fracción de pares de `orden.toml` que Root ordena como el resultado medido. Umbral 1,0.",
       "$ref": "#/$defs/Metrica"
     },
+    "exactitud_orden_comun": {
+      "description": "Como `exactitud_orden`, pero a igual decisión compara solo las dimensiones con valor en los dos lados.\nUn empate no es acierto. Sin umbral.",
+      "$ref": "#/$defs/Metrica",
+      "default": {
+        "aciertos": null,
+        "casos": 0,
+        "cumple": null,
+        "motivo": "validez.json anterior: métrica no medida",
+        "umbral": null,
+        "valor": null
+      }
+    },
     "kappa_dimension": {
       "description": "Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. `cumple`: kappa >= 0,6.",
       "type": "array",

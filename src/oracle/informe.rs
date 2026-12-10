@@ -623,7 +623,7 @@ fn no_listo(v: &Veredicto, tarea: &Tarea, reglas: &ReglasDecision) -> Vec<Dispar
     for p in v
         .puntajes
         .iter()
-        .filter(|p| p.calibrada && p.sin_veredicto.is_none())
+        .filter(|p| p.calibrada && p.sin_veredicto.is_none() && p.no_aplica.is_none())
     {
         let Some(minimo) = reglas.minimo_de(p.dimension) else {
             continue;
@@ -2172,6 +2172,35 @@ modulos = ["config"]
         seguridad.calibrada = false;
         let i = informar_con(&v, &tarea(), &reglas, &[], &BTreeSet::new(), None).expect("informa");
         assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+    }
+
+    #[test]
+    fn minimo_de_dimension_no_aplica_no_dispara() {
+        // Una dimensión `no_aplica` no es una calibrada bajo su mínimo, aunque su valor sea 0.
+        let reglas = ReglasDecision {
+            minimo: BTreeMap::from([("seguridad".to_string(), 0.8)]),
+            ..ReglasDecision::default()
+        };
+        let mut v = ecc();
+        let seguridad = v
+            .puntajes
+            .iter_mut()
+            .find(|p| p.dimension == Dimension::Seguridad)
+            .expect("seguridad");
+        seguridad.valor = 0.0;
+        seguridad.calibrada = true;
+        seguridad.no_aplica = Some("la tarea no pide seguridad".into());
+        let i = informar_con(&v, &tarea(), &reglas, &[], &BTreeSet::new(), None).expect("informa");
+        assert!(!i.motivo.contains("minimo_de_dimension"), "{}", i.motivo);
+        // Guarda: el mismo puntaje sin `no_aplica` sí dispara la regla.
+        let seguridad = v
+            .puntajes
+            .iter_mut()
+            .find(|p| p.dimension == Dimension::Seguridad)
+            .expect("seguridad");
+        seguridad.no_aplica = None;
+        let i = informar_con(&v, &tarea(), &reglas, &[], &BTreeSet::new(), None).expect("informa");
+        assert!(i.motivo.contains("minimo_de_dimension"), "{}", i.motivo);
     }
 
     #[test]

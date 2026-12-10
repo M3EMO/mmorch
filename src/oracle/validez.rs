@@ -85,6 +85,10 @@ pub struct Validez {
     pub v: u32,
     /// Fracción de pares de `orden.toml` que Root ordena como el resultado medido. Umbral 1,0.
     pub exactitud_orden: Metrica,
+    /// Como `exactitud_orden`, pero a igual decisión compara solo las dimensiones con valor en los dos lados.
+    /// Un empate no es acierto. Sin umbral.
+    #[serde(default = "metrica_sin_medir_vieja")]
+    pub exactitud_orden_comun: Metrica,
     /// Un detalle por par de `orden.toml`, en su orden. Vacío sin `orden.toml` o sin pares.
     #[serde(default)]
     pub pares: Vec<DetallePar>,
@@ -225,17 +229,30 @@ pub struct ResumenRastros {
     pub avisos: u32,
 }
 
-/// Mide la validez de Root con el evaluador de producción (`evaluar_por_nombre`).
-pub fn validar(casos: &Path) -> Result<Validez, ErrorOraculo> {
-    validar_con(casos, &|ruta: &Path, tarea: &str| {
-        evaluar_por_nombre(tarea, ruta)
-    })
+/// Mide la validez de Root con el evaluador de producción (`evaluar_por_nombre`). Con
+/// `reusar_veredictos`, lee los veredictos ya guardados en `veredictos/` en vez de evaluar de nuevo.
+pub fn validar(casos: &Path, reusar_veredictos: bool) -> Result<Validez, ErrorOraculo> {
+    validar_con_opciones(
+        casos,
+        &|ruta: &Path, tarea: &str| evaluar_por_nombre(tarea, ruta),
+        reusar_veredictos,
+    )
 }
 
 /// Mide la validez con un evaluador inyectado. Un error del evaluador aborta la medición: no hay veredicto.
 pub fn validar_con(
     casos: &Path,
     evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+) -> Result<Validez, ErrorOraculo> {
+    validar_con_opciones(casos, evaluador, false)
+}
+
+/// Como `validar_con`, con la opción `reusar_veredictos`: si `casos/veredictos/<clon>.json` existe, se
+/// lee en vez de llamar al evaluador. Un veredicto ilegible es error; no se evalúa en su lugar.
+pub fn validar_con_opciones(
+    casos: &Path,
+    evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+    reusar_veredictos: bool,
 ) -> Result<Validez, ErrorOraculo> {
     if !casos.is_dir() {
         return Err(ErrorOraculo::Uso(format!(
@@ -247,11 +264,13 @@ pub fn validar_con(
         evaluador,
         cache: BTreeMap::new(),
         veredictos: casos.join("veredictos"),
+        reusar: reusar_veredictos,
     };
     let mut avisos = Vec::new();
     let pares = leer_orden(casos)?;
     let defectos = leer_defectos(casos)?;
-    let (exactitud_orden, detalle_pares) = medir_orden(casos, pares.as_deref(), &mut ev)?;
+    let (exactitud_orden, exactitud_orden_comun, detalle_pares) =
+        medir_orden(casos, pares.as_deref(), &mut ev)?;
     let (recall, recall_linea, recall_test, detalle_defectos) =
         medir_recall(casos, defectos.as_deref(), &mut ev)?;
     let ciego = leer_paquetes(casos, &mut ev, &mut avisos)?;
@@ -278,6 +297,7 @@ pub fn validar_con(
     Ok(Validez {
         v: VERSION,
         exactitud_orden,
+        exactitud_orden_comun,
         pares: detalle_pares,
         recall,
         recall_linea,
@@ -574,20 +594,76 @@ fn ordena(mejor: &Veredicto, peor: &Veredicto) -> (bool, &'static str) {
     }
 }
 
-/// `true` si el hallazgo cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del defecto.
+/// Como `ordena`, pero a igual decisión compara el promedio (pesos iguales) de las dimensiones con valor que
+/// los dos lados tienen. Acierto solo si el del mejor es estrictamente mayor. Sin dimensiones comunes, no ordena.
+fn ordena_comun(mejor: &Veredicto, peor: &Veredicto) -> bool {
+    let (Some(dm), Some(dp)) = (decision_de(mejor), decision_de(peor)) else {
+        return false;
+    };
+    if rango_decision(dm) != rango_decision(dp) {
+        return rango_decision(dm) > rango_decision(dp);
+    }
+    let del_peor = valores_con_valor(peor);
+    let comunes: Vec<(f32, f32)> = valores_con_valor(mejor)
+        .into_iter()
+        .filter_map(|(dimension, valor_mejor)| {
+            del_peor
+                .iter()
+                .find(|(d, _)| *d == dimension)
+                .map(|(_, valor_peor)| (valor_mejor, *valor_peor))
+        })
+        .collect();
+    if comunes.is_empty() {
+        return false;
+    }
+    let n = comunes.len() as f32;
+    let media_mejor = comunes.iter().map(|(m, _)| m).sum::<f32>() / n;
+    let media_peor = comunes.iter().map(|(_, p)| p).sum::<f32>() / n;
+    media_mejor > media_peor
+}
+
+/// Dimensiones con valor de un veredicto: calibradas y sin `sin_valor`. Mismo criterio que `global_de`.
+fn valores_con_valor(v: &Veredicto) -> Vec<(Dimension, f32)> {
+    v.puntajes
+        .iter()
+        .filter(|p| p.calibrada && !p.sin_valor())
+        .map(|p| (p.dimension, p.valor))
+        .collect()
+}
+
+/// Rango de líneas del defecto. Sin `desde` ni `hasta`, es `linea` sola.
+fn rango(defecto: &DefectoReal) -> (u32, u32) {
+    (
+        defecto.desde.unwrap_or(defecto.linea),
+        defecto.hasta.unwrap_or(defecto.linea),
+    )
+}
+
+/// Distancia de la línea de un hallazgo al rango del defecto: 0 si cae dentro (inclusive), si no,
+/// la distancia al borde más cercano.
+fn distancia(defecto: &DefectoReal, linea: u32) -> u32 {
+    let (desde, hasta) = rango(defecto);
+    if linea < desde {
+        desde - linea
+    } else {
+        linea.saturating_sub(hasta)
+    }
+}
+
+/// `true` si el hallazgo cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango del defecto.
 fn encuentra(v: &Veredicto, defecto: &DefectoReal) -> bool {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos.iter().any(|h| {
-        normaliza(&h.archivo) == archivo && h.linea.abs_diff(defecto.linea) <= TOLERANCIA_LINEAS
+        normaliza(&h.archivo) == archivo && distancia(defecto, h.linea) <= TOLERANCIA_LINEAS
     })
 }
 
-/// `true` si algún hallazgo descartado cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del defecto.
+/// `true` si algún hallazgo descartado cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango.
 /// Solo informa: no cuenta para `encuentra`.
 fn descartado_cerca(v: &Veredicto, defecto: &DefectoReal) -> bool {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos_descartados.iter().any(|h| {
-        normaliza(&h.archivo) == archivo && h.linea.abs_diff(defecto.linea) <= TOLERANCIA_LINEAS
+        normaliza(&h.archivo) == archivo && distancia(defecto, h.linea) <= TOLERANCIA_LINEAS
     })
 }
 
@@ -608,7 +684,7 @@ fn test_inestable(v: &Veredicto, defecto: &DefectoReal) -> bool {
     en_lista(&v.inestables) || en_lista(&v.inestables_contrato)
 }
 
-/// `true` si la evidencia de algún ítem cita el archivo del defecto a `TOLERANCIA_LINEAS` líneas o menos.
+/// `true` si la evidencia de algún ítem cita el archivo del defecto a `TOLERANCIA_LINEAS` líneas o menos del rango.
 /// Las citas que no tienen la forma `archivo:linea` se ignoran.
 fn en_evidencia(v: &Veredicto, defecto: &DefectoReal) -> bool {
     let archivo = normaliza(&defecto.archivo);
@@ -621,21 +697,21 @@ fn en_evidencia(v: &Veredicto, defecto: &DefectoReal) -> bool {
             let Ok(linea) = linea.trim().parse::<u32>() else {
                 return false;
             };
-            normaliza(ruta) == archivo && linea.abs_diff(defecto.linea) <= TOLERANCIA_LINEAS
+            normaliza(ruta) == archivo && distancia(defecto, linea) <= TOLERANCIA_LINEAS
         })
 }
 
-/// Hallazgo del mismo archivo con menor distancia en línea. En empate, gana el primero de `v.hallazgos`.
+/// Hallazgo del mismo archivo con menor distancia al rango del defecto. En empate, gana el primero de `v.hallazgos`.
 fn hallazgo_mas_cercano(v: &Veredicto, defecto: &DefectoReal) -> Option<HallazgoCercano> {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos
         .iter()
         .filter(|h| normaliza(&h.archivo) == archivo)
-        .min_by_key(|h| h.linea.abs_diff(defecto.linea))
+        .min_by_key(|h| distancia(defecto, h.linea))
         .map(|h| HallazgoCercano {
             linea: h.linea,
             fuente: h.fuente.clone(),
-            distancia: h.linea.abs_diff(defecto.linea),
+            distancia: distancia(defecto, h.linea),
         })
 }
 
@@ -718,6 +794,8 @@ struct Evaluaciones<'a> {
     evaluador: &'a dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
     cache: BTreeMap<(String, PathBuf), Veredicto>,
     veredictos: PathBuf,
+    /// Con `--reusar-veredictos`: un veredicto guardado en `veredictos/` reemplaza a la evaluación.
+    reusar: bool,
 }
 
 impl Evaluaciones<'_> {
@@ -726,6 +804,12 @@ impl Evaluaciones<'_> {
         if let Some(v) = self.cache.get(&clave) {
             return Ok(v.clone());
         }
+        if self.reusar
+            && let Some(v) = leer_veredicto_guardado(&self.veredictos, ruta)?
+        {
+            self.cache.insert(clave, v.clone());
+            return Ok(v);
+        }
         let v = (self.evaluador)(ruta, tarea)?;
         guardar_veredicto(&self.veredictos, ruta, &v)?;
         self.cache.insert(clave, v.clone());
@@ -733,12 +817,41 @@ impl Evaluaciones<'_> {
     }
 }
 
+/// Dónde queda el veredicto de `ruta`: `<carpeta>/<nombre del clon>.json`.
+fn ruta_del_veredicto(carpeta: &Path, ruta: &Path) -> PathBuf {
+    carpeta.join(format!("{}.json", nombre_del_clon(ruta)))
+}
+
+/// Lee el veredicto guardado de `ruta`, si existe. Sin archivo da `None`. Un archivo que no se puede
+/// leer o no parsea da error con su ruta: no se evalúa en su lugar.
+fn leer_veredicto_guardado(carpeta: &Path, ruta: &Path) -> Result<Option<Veredicto>, ErrorOraculo> {
+    let archivo = ruta_del_veredicto(carpeta, ruta);
+    let texto = match fs::read_to_string(&archivo) {
+        Ok(texto) => texto,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(ErrorOraculo::Infra(format!(
+                "leer el veredicto {}: {e}",
+                archivo.display()
+            )));
+        }
+    };
+    serde_json::from_str::<Veredicto>(&texto)
+        .map(Some)
+        .map_err(|e| {
+            ErrorOraculo::Uso(format!(
+                "veredicto ilegible {}: {e}; bórralo o evalúa sin --reusar-veredictos",
+                archivo.display()
+            ))
+        })
+}
+
 /// Escribe el veredicto de `ruta` en `<carpeta>/<nombre>.json`, de forma atómica.
 fn guardar_veredicto(carpeta: &Path, ruta: &Path, v: &Veredicto) -> Result<(), ErrorOraculo> {
     fs::create_dir_all(carpeta).map_err(|e| io_infra("crear la carpeta de veredictos", &e))?;
     let texto = serde_json::to_string_pretty(v)
         .map_err(|e| ErrorOraculo::Infra(format!("serializar el veredicto: {e}")))?;
-    let destino = carpeta.join(format!("{}.json", nombre_del_clon(ruta)));
+    let destino = ruta_del_veredicto(carpeta, ruta);
     let mut temporal = tempfile::NamedTempFile::new_in(carpeta)
         .map_err(|e| io_infra("crear el temporal del veredicto", &e))?;
     temporal
@@ -768,22 +881,31 @@ fn nombre_de(ruta: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
-/// Mide la exactitud de orden y devuelve un `DetallePar` por par, en el orden de `orden.toml`.
+/// Mide la exactitud de orden y la de orden común, y devuelve un `DetallePar` por par, en el orden de
+/// `orden.toml`.
 fn medir_orden(
     casos: &Path,
     pares: Option<&[ParOrden]>,
     ev: &mut Evaluaciones,
-) -> Result<(Metrica, Vec<DetallePar>), ErrorOraculo> {
+) -> Result<(Metrica, Metrica, Vec<DetallePar>), ErrorOraculo> {
     let Some(pares) = pares else {
+        let motivo = "falta orden.toml: sin pares de orden conocido";
         return Ok((
-            Metrica::sin_medir("falta orden.toml: sin pares de orden conocido"),
+            Metrica::sin_medir(motivo),
+            Metrica::sin_medir(motivo),
             Vec::new(),
         ));
     };
     if pares.is_empty() {
-        return Ok((Metrica::sin_medir("orden.toml no tiene pares"), Vec::new()));
+        let motivo = "orden.toml no tiene pares";
+        return Ok((
+            Metrica::sin_medir(motivo),
+            Metrica::sin_medir(motivo),
+            Vec::new(),
+        ));
     }
     let mut aciertos = 0;
+    let mut aciertos_comun = 0;
     let mut detalle = Vec::with_capacity(pares.len());
     for par in pares {
         let mejor = ev.veredicto(&par.tarea, &casos.join(&par.mejor))?;
@@ -791,6 +913,9 @@ fn medir_orden(
         let (acierto, criterio) = ordena(&mejor, &peor);
         if acierto {
             aciertos += 1;
+        }
+        if ordena_comun(&mejor, &peor) {
+            aciertos_comun += 1;
         }
         detalle.push(DetallePar {
             tarea: par.tarea.clone(),
@@ -806,8 +931,10 @@ fn medir_orden(
             criterio: criterio.to_string(),
         });
     }
-    let metrica = Metrica::fraccion(aciertos, pares.len() as u32, Some(UMBRAL_ORDEN));
-    Ok((metrica, detalle))
+    let total = pares.len() as u32;
+    let metrica = Metrica::fraccion(aciertos, total, Some(UMBRAL_ORDEN));
+    let metrica_comun = Metrica::fraccion(aciertos_comun, total, None);
+    Ok((metrica, metrica_comun, detalle))
 }
 
 /// Mide el recall. Devuelve `recall` (hallazgo por línea o test rojo), `recall_linea`, `recall_test` y un
@@ -1206,6 +1333,24 @@ fn leer_defectos(casos: &Path) -> Result<Option<Vec<DefectoReal>>, ErrorOraculo>
             "defectos.toml: cada [[defecto]] necesita `fuente` y `detalle`".into(),
         ));
     }
+    for d in &archivo.defecto {
+        let (desde, hasta) = rango(d);
+        let quien = format!(
+            "tarea `{}` repo `{}` archivo `{}`",
+            d.tarea, d.repo, d.archivo
+        );
+        if desde > hasta {
+            return Err(ErrorOraculo::Uso(format!(
+                "defectos.toml: [[defecto]] {quien}: desde ({desde}) es mayor que hasta ({hasta})"
+            )));
+        }
+        if d.linea < desde || d.linea > hasta {
+            return Err(ErrorOraculo::Uso(format!(
+                "defectos.toml: [[defecto]] {quien}: linea ({}) queda fuera del rango {desde}-{hasta}",
+                d.linea
+            )));
+        }
+    }
     Ok(Some(archivo.defecto))
 }
 
@@ -1461,6 +1606,12 @@ struct DefectoReal {
     repo: String,
     archivo: String,
     linea: u32,
+    /// Primera línea del bloque del defecto. Opcional: sin ella vale `linea`.
+    #[serde(default)]
+    desde: Option<u32>,
+    /// Última línea del bloque del defecto. Opcional: sin ella vale `linea`.
+    #[serde(default)]
+    hasta: Option<u32>,
     fuente: String,
     detalle: String,
     /// Test que marca el defecto. Opcional: los `defectos.toml` viejos no lo traen.
@@ -2724,6 +2875,137 @@ fuente = "fixture"
         assert_eq!(viejo.exactitud_orden, v.exactitud_orden);
     }
 
+    /// Puntaje de `dimension` sin valor: `no_aplica`, como una tarea que no pide la dimensión.
+    fn puntaje_no_aplica(dimension: Dimension) -> Puntaje {
+        Puntaje {
+            valor: 0.0,
+            no_aplica: Some("la tarea no pide la dimensión".into()),
+            ..puntaje(dimension, 0.0, vec![])
+        }
+    }
+
+    /// Veredicto con decisión, global y puntajes dados.
+    fn veredicto_con(decision: Decision, global: f32, puntajes: Vec<Puntaje>) -> Veredicto {
+        Veredicto {
+            informe: Some(informe(decision)),
+            global: Some(global),
+            puntajes,
+            ..Veredicto::default()
+        }
+    }
+
+    #[test]
+    fn orden_comun_empate_en_dimensiones_comunes_no_es_acierto() {
+        // Control: Funciona 0,6 y Pruebas 0,8, global 0,7. Bug: Funciona 0,6 y Pruebas no_aplica, global 0,6.
+        // `ordena` acierta por global (0,7 > 0,6). Solo Funciona es común, y ahí hay empate.
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir(
+            &casos.join("orden.toml"),
+            "[[par]]\ntarea = \"memora\"\nmejor = \"control\"\npeor = \"bug\"\nfuente = \"fixture\"\n",
+        );
+        let mapa = falso(vec![
+            clave(
+                "control",
+                veredicto_con(
+                    Decision::Listo,
+                    0.7,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.6, vec![]),
+                        puntaje(Dimension::Pruebas, 0.8, vec![]),
+                    ],
+                ),
+            ),
+            clave(
+                "bug",
+                veredicto_con(
+                    Decision::Listo,
+                    0.6,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.6, vec![]),
+                        puntaje_no_aplica(Dimension::Pruebas),
+                    ],
+                ),
+            ),
+        ]);
+        let v = validar_con(casos, &mapa).expect("mide");
+        assert_eq!(v.pares[0].criterio, "global");
+        assert_eq!(v.exactitud_orden.aciertos, Some(1));
+        assert_eq!(v.exactitud_orden_comun.aciertos, Some(0));
+        assert_eq!(v.exactitud_orden_comun.casos, 1);
+        assert_eq!(v.exactitud_orden_comun.cumple, None);
+    }
+
+    #[test]
+    fn orden_comun_acierta_si_el_mejor_gana_en_lo_comun() {
+        // Pruebas solo está en el control. En Funciona, el control gana 0,9 a 0,3: acierto en las dos.
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir(
+            &casos.join("orden.toml"),
+            "[[par]]\ntarea = \"memora\"\nmejor = \"control\"\npeor = \"bug\"\nfuente = \"fixture\"\n",
+        );
+        let mapa = falso(vec![
+            clave(
+                "control",
+                veredicto_con(
+                    Decision::Listo,
+                    0.85,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.9, vec![]),
+                        puntaje(Dimension::Pruebas, 0.8, vec![]),
+                    ],
+                ),
+            ),
+            clave(
+                "bug",
+                veredicto_con(
+                    Decision::Listo,
+                    0.3,
+                    vec![
+                        puntaje(Dimension::Funciona, 0.3, vec![]),
+                        puntaje_no_aplica(Dimension::Pruebas),
+                    ],
+                ),
+            ),
+        ]);
+        let v = validar_con(casos, &mapa).expect("mide");
+        assert_eq!(v.exactitud_orden.aciertos, Some(1));
+        assert_eq!(v.exactitud_orden_comun.aciertos, Some(1));
+        assert_eq!(v.exactitud_orden_comun.casos, 1);
+        assert!(v.pares[0].acierto);
+    }
+
+    #[test]
+    fn ordena_comun_sin_dimensiones_comunes_no_ordena() {
+        let mejor = veredicto_con(
+            Decision::Listo,
+            0.9,
+            vec![puntaje(Dimension::Pruebas, 0.9, vec![])],
+        );
+        let peor = veredicto_con(
+            Decision::Listo,
+            0.1,
+            vec![puntaje(Dimension::Funciona, 0.1, vec![])],
+        );
+        assert!(!ordena_comun(&mejor, &peor));
+    }
+
+    #[test]
+    fn validez_viejo_sin_exactitud_comun_lee_sin_medir() {
+        let dir = TempDir::new().expect("temporal");
+        let v = validar_con(dir.path(), &falso(Vec::new())).expect("mide");
+        let mut json = serde_json::to_value(&v).expect("serializa");
+        let mapa = json.as_object_mut().expect("objeto");
+        assert!(
+            mapa.remove("exactitud_orden_comun").is_some(),
+            "la clave exactitud_orden_comun se serializa"
+        );
+        let viejo: Validez = serde_json::from_value(json).expect("lee un validez sin la métrica");
+        assert_eq!(viejo.exactitud_orden_comun.valor, None);
+        assert!(viejo.exactitud_orden_comun.motivo.is_some());
+    }
+
     /// Escribe `defectos.toml` con un `[[defecto]]` por `(archivo, linea)`, todos de `memora` en `r`.
     fn escribir_defectos(casos: &Path, defectos: &[(&str, u32)]) {
         let mut texto = String::new();
@@ -3363,5 +3645,321 @@ fuente = "fixture"
             serde_json::from_value(json).expect("lee un detalle sin test ni test_rojo");
         assert_eq!(viejo.test, None);
         assert_eq!(viejo.test_rojo, None);
+    }
+
+    /// Escribe un `[[defecto]]` en `r`. `rango` son las líneas extra `desde`/`hasta`, o vacío.
+    fn escribir_defecto_con_rango(casos: &Path, archivo: &str, linea: u32, rango: &str) {
+        escribir(
+            &casos.join("defectos.toml"),
+            &format!(
+                "[[defecto]]\ntarea = \"memora\"\nrepo = \"r\"\narchivo = \"{archivo}\"\nlinea = {linea}\n\
+                 {rango}fuente = \"revisión fixture\"\ndetalle = \"defecto fixture\"\n"
+            ),
+        );
+    }
+
+    /// Motivo del error de `defectos.toml`. Falla si la medición no rechaza el archivo por uso.
+    fn motivo_de_rango(casos: &Path) -> String {
+        match validar_con(casos, &falso(Vec::new())) {
+            Err(ErrorOraculo::Uso(motivo)) => motivo,
+            Ok(_) => panic!("debía rechazar el rango"),
+            Err(otro) => panic!("error distinto de uso: {otro}"),
+        }
+    }
+
+    #[test]
+    fn validez_rango_hallazgo_en_el_borde_del_bloque_cuenta() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let v_root = Veredicto {
+            hallazgos: vec![hallazgo("src/a.rs", 544)],
+            ..Veredicto::default()
+        };
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        assert!(
+            v.defectos[0].encontrado,
+            "el 544 cae dentro del bloque 535-544"
+        );
+    }
+
+    #[test]
+    fn validez_rango_sin_bloque_el_mismo_hallazgo_no_cuenta() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "");
+        let v_root = Veredicto {
+            hallazgos: vec![hallazgo("src/a.rs", 544)],
+            ..Veredicto::default()
+        };
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        assert!(!v.defectos[0].encontrado, "sin bloque, 544 vs 539 da 5 > 3");
+    }
+
+    #[test]
+    fn validez_rango_tolerancia_se_cuenta_desde_el_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let correr = |linea: u32| {
+            let v_root = Veredicto {
+                hallazgos: vec![hallazgo("src/a.rs", linea)],
+                ..Veredicto::default()
+            };
+            validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide")
+        };
+        assert!(correr(547).defectos[0].encontrado, "547 = 544 + 3 cuenta");
+        assert!(
+            !correr(548).defectos[0].encontrado,
+            "548 = 544 + 4 no cuenta"
+        );
+    }
+
+    #[test]
+    fn validez_rango_solo_uno_de_los_dos_deja_el_otro_en_linea() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        // Solo `hasta`: el rango es 539-550. Solo `desde`: el rango es 535-539.
+        let correr = |rango: &str, linea: u32| {
+            escribir_defecto_con_rango(casos, "src/a.rs", 539, rango);
+            let v_root = Veredicto {
+                hallazgos: vec![hallazgo("src/a.rs", linea)],
+                ..Veredicto::default()
+            };
+            validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide")
+        };
+        assert!(correr("hasta = 550\n", 553).defectos[0].encontrado);
+        assert!(!correr("hasta = 550\n", 554).defectos[0].encontrado);
+        assert!(correr("desde = 535\n", 532).defectos[0].encontrado);
+        assert!(!correr("desde = 535\n", 531).defectos[0].encontrado);
+    }
+
+    #[test]
+    fn validez_rango_desde_mayor_que_hasta_es_error() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 544\nhasta = 535\n");
+        let motivo = motivo_de_rango(casos);
+        assert!(motivo.contains("memora"), "cita la tarea: {motivo}");
+        assert!(motivo.contains("`r`"), "cita el repo: {motivo}");
+        assert!(motivo.contains("desde (544)"), "cita desde: {motivo}");
+        assert!(motivo.contains("hasta (535)"), "cita hasta: {motivo}");
+    }
+
+    #[test]
+    fn validez_rango_linea_fuera_del_rango_es_error() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 530, "desde = 535\nhasta = 544\n");
+        let motivo = motivo_de_rango(casos);
+        assert!(motivo.contains("memora"), "cita la tarea: {motivo}");
+        assert!(motivo.contains("`r`"), "cita el repo: {motivo}");
+        assert!(motivo.contains("linea (530)"), "cita linea: {motivo}");
+        assert!(motivo.contains("535-544"), "cita el rango: {motivo}");
+    }
+
+    #[test]
+    fn validez_rango_descartado_cerca_usa_el_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let correr = |linea: u32| {
+            validar_con(
+                casos,
+                &falso(vec![clave("r", con_descartado("src/a.rs", linea))]),
+            )
+            .expect("mide")
+        };
+        assert!(
+            correr(547).defectos[0].descartado_cerca,
+            "547 cae a 3 del bloque"
+        );
+        assert!(
+            !correr(548).defectos[0].descartado_cerca,
+            "548 cae a 4 del bloque"
+        );
+    }
+
+    #[test]
+    fn validez_rango_en_evidencia_usa_el_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        let correr = |cita: &str| {
+            let mut v_root = veredicto(None, None, None, &[("seguridad.secretos", 2)]);
+            v_root.puntajes[0].items[0].evidencia = vec![cita.into()];
+            validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide")
+        };
+        assert!(correr("src/a.rs:547").defectos[0].en_evidencia);
+        assert!(!correr("src/a.rs:548").defectos[0].en_evidencia);
+    }
+
+    #[test]
+    fn validez_rango_hallazgo_mas_cercano_da_cero_dentro_del_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 539, "desde = 535\nhasta = 544\n");
+        // El 535 está dentro del bloque aunque a 4 de la línea 539: distancia 0, no 4.
+        let v_root = Veredicto {
+            hallazgos: vec![hallazgo("src/a.rs", 550), hallazgo("src/a.rs", 535)],
+            ..Veredicto::default()
+        };
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        assert_eq!(
+            v.defectos[0].hallazgo_cercano,
+            Some(HallazgoCercano {
+                linea: 535,
+                fuente: Fuente::Sonda("fixture".into()),
+                distancia: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn validez_viejo_defectos_sin_rango_da_los_mismos_numeros() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_defecto_con_rango(casos, "src/a.rs", 100, "");
+        // Hallazgo a 4 (no cuenta), descartado a 2 (cerca), evidencia a 3 (cuenta).
+        let mut v_root = veredicto(None, None, None, &[("seguridad.secretos", 2)]);
+        v_root.puntajes[0].items[0].evidencia = vec!["src/a.rs:97".into()];
+        v_root.hallazgos = vec![hallazgo("src/a.rs", 104)];
+        v_root.hallazgos_descartados = con_descartado("src/a.rs", 102).hallazgos_descartados;
+        let v = validar_con(casos, &falso(vec![clave("r", v_root)])).expect("mide");
+        let detalle = &v.defectos[0];
+        assert!(!detalle.encontrado, "104 vs 100 = 4 > 3");
+        assert!(detalle.descartado_cerca, "102 vs 100 = 2");
+        assert!(detalle.en_evidencia, "97 vs 100 = 3");
+        let cercano = detalle.hallazgo_cercano.clone().expect("hay hallazgo");
+        assert_eq!(cercano.linea, 104);
+        assert_eq!(cercano.distancia, 100u32.abs_diff(104));
+    }
+
+    /// Orden con un par `a` (mejor) y `b` (peor). Sin veredictos guardados, el evaluador no debe correr.
+    fn casos_de_un_par(casos: &Path) {
+        escribir(
+            &casos.join("orden.toml"),
+            "[[par]]\ntarea = \"memora\"\nmejor = \"a\"\npeor = \"b\"\nfuente = \"fixture: resultado medido\"\n",
+        );
+    }
+
+    /// Evaluador que cuenta sus llamadas y falla si lo llaman: sirve para probar que NO evalúa.
+    fn evaluador_que_no_debe_correr(
+        llamadas: &std::cell::Cell<u32>,
+    ) -> impl Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo> + '_ {
+        move |_ruta: &Path, _tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            Err(ErrorOraculo::Infra("el evaluador no debía correr".into()))
+        }
+    }
+
+    #[test]
+    fn validez_reusar_con_veredicto_guardado_no_llama_al_evaluador() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        // Guardados invertidos: si se usan, el par `a`/`b` NO está bien ordenado.
+        let va = veredicto(Some(Decision::NoListo), Some(0.2), None, &[]);
+        let vb = veredicto(Some(Decision::NoListo), Some(0.8), None, &[]);
+        escribir(
+            &casos.join("veredictos/a.json"),
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&va).expect("serializa")
+            ),
+        );
+        escribir(
+            &casos.join("veredictos/b.json"),
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&vb).expect("serializa")
+            ),
+        );
+        let llamadas = std::cell::Cell::new(0);
+        let v = validar_con_opciones(casos, &evaluador_que_no_debe_correr(&llamadas), true)
+            .expect("mide con los veredictos guardados");
+        assert_eq!(llamadas.get(), 0, "con --reusar-veredictos no se evalúa");
+        let par = &v.pares[0];
+        assert_eq!(
+            par.global_mejor,
+            Some(0.2),
+            "usa el veredicto guardado de a"
+        );
+        assert_eq!(par.global_peor, Some(0.8), "usa el veredicto guardado de b");
+        assert!(
+            !par.acierto,
+            "con esos veredictos el par no está bien ordenado"
+        );
+        assert_eq!(
+            leer_veredicto(&casos.join("veredictos/a.json")),
+            va,
+            "no reescribe a"
+        );
+    }
+
+    #[test]
+    fn validez_sin_reusar_con_veredicto_guardado_evalua_como_hoy() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        let viejo = veredicto(Some(Decision::NoListo), Some(0.2), None, &[]);
+        escribir(
+            &casos.join("veredictos/a.json"),
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&viejo).expect("serializa")
+            ),
+        );
+        let nuevo_a = veredicto(Some(Decision::Listo), Some(0.9), None, &[]);
+        let nuevo_b = veredicto(Some(Decision::NoListo), Some(0.4), None, &[]);
+        let llamadas = std::cell::Cell::new(0);
+        let mapa = falso(vec![clave("a", nuevo_a.clone()), clave("b", nuevo_b)]);
+        let contar = |ruta: &Path, tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            mapa(ruta, tarea)
+        };
+        validar_con_opciones(casos, &contar, false).expect("mide");
+        assert_eq!(llamadas.get(), 2, "sin la opción evalúa a y b");
+        assert_eq!(
+            leer_veredicto(&casos.join("veredictos/a.json")),
+            nuevo_a,
+            "sobrescribe a"
+        );
+    }
+
+    #[test]
+    fn validez_reusar_sin_archivo_evalua_y_guarda() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        let va = veredicto(Some(Decision::Listo), Some(0.9), None, &[]);
+        let vb = veredicto(Some(Decision::NoListo), Some(0.4), None, &[]);
+        let llamadas = std::cell::Cell::new(0);
+        let mapa = falso(vec![clave("a", va.clone()), clave("b", vb.clone())]);
+        let contar = |ruta: &Path, tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            mapa(ruta, tarea)
+        };
+        validar_con_opciones(casos, &contar, true).expect("mide");
+        assert_eq!(llamadas.get(), 2, "sin archivo, evalúa a y b");
+        assert_eq!(leer_veredicto(&casos.join("veredictos/a.json")), va);
+        assert_eq!(leer_veredicto(&casos.join("veredictos/b.json")), vb);
+    }
+
+    #[test]
+    fn validez_reusar_veredicto_ilegible_da_error_con_la_ruta() {
+        let dir = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        casos_de_un_par(casos);
+        escribir(&casos.join("veredictos/a.json"), "{ esto no es json\n");
+        let llamadas = std::cell::Cell::new(0);
+        let error = validar_con_opciones(casos, &evaluador_que_no_debe_correr(&llamadas), true)
+            .expect_err("un veredicto ilegible no se evalúa en su lugar");
+        assert_eq!(llamadas.get(), 0, "no evalúa en su lugar");
+        let ruta = casos.join("veredictos/a.json");
+        assert!(
+            error.to_string().contains(&ruta.display().to_string()),
+            "el error nombra la ruta: {error}"
+        );
     }
 }

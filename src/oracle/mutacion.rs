@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -90,6 +91,69 @@ thread_local! {
     static CARPETA_DE_MUTACION: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// Muestra de la base que usa `medir_mutantes` en este hilo. `None` o vacía: mide la muestra entera.
     static MUESTRA_DE_BASE: RefCell<Option<Vec<MutanteEstado>>> = const { RefCell::new(None) };
+    /// Evidencia de la mutación de este hilo: dónde guardar el listado y los reportes. `None`: no guarda.
+    static EVIDENCIA: RefCell<Option<Evidencia>> = const { RefCell::new(None) };
+}
+
+/// Estado de la evidencia de una medición: la carpeta, cuántas corridas guardó y los avisos de lo que no se
+/// pudo guardar.
+struct Evidencia {
+    carpeta: PathBuf,
+    corridas: u32,
+    avisos: Vec<String>,
+}
+
+/// Corre `f` guardando en `carpeta` el listado y los reportes de mutación que lee. Devuelve también los
+/// avisos de lo que no se pudo guardar. Sin carpeta, no guarda nada. Al salir, también ante pánico, vuelve el
+/// valor anterior.
+pub(crate) fn con_evidencia_de_mutacion<T>(
+    carpeta: Option<&Path>,
+    f: impl FnOnce() -> T,
+) -> (T, Vec<String>) {
+    /// Devuelve la evidencia anterior al salir del ámbito.
+    struct Restaura(Option<Evidencia>);
+    impl Drop for Restaura {
+        fn drop(&mut self) {
+            let anterior = self.0.take();
+            EVIDENCIA.with(|e| *e.borrow_mut() = anterior);
+        }
+    }
+    let nueva = carpeta.map(|c| Evidencia {
+        carpeta: c.to_path_buf(),
+        corridas: 0,
+        avisos: Vec::new(),
+    });
+    let anterior = EVIDENCIA.with(|e| e.replace(nueva));
+    let restaura = Restaura(anterior);
+    let resultado = f();
+    let avisos = EVIDENCIA.with(|e| {
+        e.borrow_mut()
+            .as_mut()
+            .map(|ev| std::mem::take(&mut ev.avisos))
+            .unwrap_or_default()
+    });
+    drop(restaura);
+    (resultado, avisos)
+}
+
+/// Guarda `contenido` en la carpeta de evidencia del ámbito, con el nombre que da `nombre` (que recibe el
+/// contador de corridas). Sin carpeta en el ámbito, no hace nada. Un error de crear o escribir agrega un
+/// aviso: no cambia el resultado de la medición.
+fn guardar_en_evidencia(contenido: &str, nombre: impl FnOnce(&mut u32) -> String) {
+    EVIDENCIA.with(|e| {
+        let mut e = e.borrow_mut();
+        let Some(ev) = e.as_mut() else {
+            return;
+        };
+        let archivo = ev.carpeta.join(nombre(&mut ev.corridas));
+        let escrito = fs::create_dir_all(&ev.carpeta).and_then(|()| fs::write(&archivo, contenido));
+        if let Err(error) = escrito {
+            ev.avisos.push(format!(
+                "no se pudo guardar el reporte de mutación en {}: {error}",
+                archivo.display()
+            ));
+        }
+    });
 }
 
 /// Corre `f` con `muestra` como la muestra de la base. Al salir, también ante pánico, vuelve el valor
@@ -1016,6 +1080,11 @@ fn leer_corrida(
         let base = format!("no dejó reporte (cargo-mutants código {})", salida.codigo);
         return desde_sonda(sin_veredicto(DIMENSION, con_cola(base, &salida.stderr)));
     };
+    // Cada corrida con reporte es una evidencia numerada: la repetición con nextest es la segunda.
+    guardar_en_evidencia(json, |n| {
+        *n += 1;
+        format!("outcomes-{n}.json")
+    });
     parsear_outcomes(json, max, &tarea.requisito, pedidos)
         .unwrap_or_else(|e| desde_sonda(sin_veredicto(DIMENSION, e.to_string())))
 }
@@ -1105,6 +1174,7 @@ fn medir_mutantes(
         let base = "no dejó listado de mutantes (falta listado.json)".to_string();
         return desde_sonda(sin_veredicto(DIMENSION, base));
     };
+    guardar_en_evidencia(json, |_| ARCHIVO_LISTADO.to_string());
     let nombres = match leer_listado(json) {
         Ok(nombres) => nombres,
         Err(motivo) => return desde_sonda(sin_veredicto(DIMENSION, motivo)),
@@ -2657,6 +2727,150 @@ mod tests {
         }));
         assert!(panico.is_err());
         assert_eq!(carpeta_del_hilo(), None, "tras un pánico también vuelve");
+    }
+
+    /// Carpeta de evidencia que ve este hilo. Solo para los tests de la evidencia.
+    fn evidencia_del_hilo() -> Option<PathBuf> {
+        EVIDENCIA.with(|e| e.borrow().as_ref().map(|ev| ev.carpeta.clone()))
+    }
+
+    /// Nombres de los archivos de `carpeta`, ordenados. Sin carpeta, no hay nombres.
+    fn archivos_de(carpeta: &Path) -> Vec<String> {
+        let mut nombres: Vec<String> = fs::read_dir(carpeta)
+            .map(|it| {
+                it.map(|e| {
+                    e.expect("entrada")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+        nombres.sort();
+        nombres
+    }
+
+    #[test]
+    fn mutacion_evidencia_guarda_listado_y_reporte_y_no_guarda_tests_fallidos() {
+        let nombres = ["src/a.rs:1:5: replace a -> u8 with 0"];
+        let listado = listado_json(&nombres);
+        let corrida = corrida_de(&nombres);
+        let ej = con_listado_y_corrida(listado.clone(), corrida.clone());
+        let dir = tempfile::tempdir().expect("temp dir");
+        let carpeta = dir.path().join("mutacion");
+        let (r, avisos) =
+            con_evidencia_de_mutacion(Some(&carpeta), || sonda_mutacion(&ej, &tarea_pruebas(5)));
+        assert!(r.sonda.valor.is_some(), "{:?}", r.sonda.motivo);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(
+            fs::read_to_string(carpeta.join("listado.json")).expect("listado.json"),
+            listado
+        );
+        assert_eq!(
+            fs::read_to_string(carpeta.join("outcomes-1.json")).expect("outcomes-1.json"),
+            corrida
+        );
+        assert_eq!(archivos_de(&carpeta), ["listado.json", "outcomes-1.json"]);
+    }
+
+    #[test]
+    fn mutacion_evidencia_con_listado_sin_reporte_solo_guarda_el_listado() {
+        let ej = sin_reporte();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let carpeta = dir.path().join("mutacion");
+        let (r, avisos) =
+            con_evidencia_de_mutacion(Some(&carpeta), || sonda_mutacion(&ej, &tarea_pruebas(5)));
+        assert_eq!(r.sonda.valor, None);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(
+            fs::read_to_string(carpeta.join("listado.json")).expect("listado.json"),
+            listado_json(&["m"])
+        );
+        assert_eq!(archivos_de(&carpeta), ["listado.json"]);
+    }
+
+    #[test]
+    fn mutacion_evidencia_base_fallida_guarda_outcomes_1_y_2_de_cada_corrida() {
+        let listado = listado_json(&["a", "b"]);
+        let nextest = reporte_con(&[("a", "CaughtMutant"), ("b", "MissedMutant")]);
+        let ej = con_base_y_nextest(listado.clone(), BASE_FALLIDA.into(), nextest.clone());
+        let dir = tempfile::tempdir().expect("temp dir");
+        let carpeta = dir.path().join("mutacion");
+        let (r, avisos) = con_evidencia_de_mutacion(Some(&carpeta), || {
+            sonda_mutacion_con_rojos(&ej, &tarea_pruebas(10), None, &strs(&["t1"]))
+        });
+        assert_eq!(r.sonda.valor, Some(0.5), "{:?}", r.sonda.motivo);
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(
+            fs::read_to_string(carpeta.join("outcomes-1.json")).expect("outcomes-1.json"),
+            BASE_FALLIDA
+        );
+        assert_eq!(
+            fs::read_to_string(carpeta.join("outcomes-2.json")).expect("outcomes-2.json"),
+            nextest
+        );
+        assert_eq!(
+            archivos_de(&carpeta),
+            ["listado.json", "outcomes-1.json", "outcomes-2.json"]
+        );
+    }
+
+    #[test]
+    fn mutacion_evidencia_sin_poder_crear_la_carpeta_da_aviso_y_mismo_resultado() {
+        let nombres = ["src/a.rs:1:5: replace a -> u8 with 0"];
+        let dir = tempfile::tempdir().expect("temp dir");
+        let padre = dir.path().join("archivo");
+        fs::write(&padre, "no es carpeta").expect("archivo regular");
+        let carpeta = padre.join("mutacion");
+        let con = con_listado_y_corrida(listado_json(&nombres), corrida_de(&nombres));
+        let (guardado, avisos) =
+            con_evidencia_de_mutacion(Some(&carpeta), || sonda_mutacion(&con, &tarea_pruebas(5)));
+        assert_eq!(avisos.len(), 2, "{avisos:?}");
+        assert!(
+            avisos[0].starts_with("no se pudo guardar el reporte de mutación en "),
+            "{avisos:?}"
+        );
+        assert!(avisos[0].contains("listado.json"), "{avisos:?}");
+        assert!(avisos[1].contains("outcomes-1.json"), "{avisos:?}");
+        let sin = con_listado_y_corrida(listado_json(&nombres), corrida_de(&nombres));
+        let igual = sonda_mutacion(&sin, &tarea_pruebas(5));
+        assert_eq!(guardado, igual);
+        assert!(
+            guardado.sonda.valor.is_some(),
+            "{:?}",
+            guardado.sonda.motivo
+        );
+    }
+
+    #[test]
+    fn mutacion_evidencia_sin_carpeta_no_escribe_nada_y_da_el_mismo_resultado() {
+        let nombres = ["src/a.rs:1:5: replace a -> u8 with 0"];
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ej = con_listado_y_corrida(listado_json(&nombres), corrida_de(&nombres));
+        let (con_ambito, avisos) =
+            con_evidencia_de_mutacion(None, || sonda_mutacion(&ej, &tarea_pruebas(5)));
+        assert!(avisos.is_empty(), "{avisos:?}");
+        assert_eq!(evidencia_del_hilo(), None, "tras el ámbito no queda nada");
+        let sin_ambito = sonda_mutacion(&ej, &tarea_pruebas(5));
+        assert_eq!(con_ambito, sin_ambito);
+        assert!(archivos_de(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn mutacion_evidencia_restaura_tras_f_y_tras_un_panico() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(evidencia_del_hilo(), None);
+        let (_, avisos) = con_evidencia_de_mutacion(Some(&dir.path().join("a")), || {
+            assert_eq!(evidencia_del_hilo(), Some(dir.path().join("a")));
+        });
+        assert!(avisos.is_empty());
+        assert_eq!(evidencia_del_hilo(), None, "tras f vuelve el anterior");
+        let panico = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            con_evidencia_de_mutacion(Some(&dir.path().join("b")), || panic!("a propósito"));
+        }));
+        assert!(panico.is_err());
+        assert_eq!(evidencia_del_hilo(), None, "tras un pánico también vuelve");
     }
 
     /// Reporte con un mutante por cada `(nombre, resumen)`, en orden. Cada uno tiene su línea.

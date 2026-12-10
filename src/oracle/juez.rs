@@ -286,11 +286,25 @@ fn construir_prompt_con(
         anterior = Some(extracto.archivo.clone());
     }
     Prompt {
-        sistema: Some(PROMPT_SISTEMA.into()),
+        sistema: Some(sistema_para(e.requisitos)),
         usuario,
         max_tokens: limites.max_tokens,
         fase: FASE.into(),
         reintento_juez: reintento.is_some(),
+    }
+}
+
+/// Sistema del juez para la tarea. Sin requisitos, la línea que exige impacto con ids reales se cambia
+/// por la de impacto vacío. `PROMPT_SISTEMA` no cambia: la huella la usa.
+fn sistema_para(requisitos: &[Requisito]) -> String {
+    if requisitos.is_empty() {
+        PROMPT_SISTEMA.replacen(
+            "Un hallazgo exige impacto con ids de requisitos reales. Sin requisito afectado, no reportes el hallazgo.",
+            "Esta tarea no trae requisitos. El hallazgo va con impacto vacío: \"impacto\":[].",
+            1,
+        )
+    } else {
+        PROMPT_SISTEMA.into()
     }
 }
 
@@ -1376,27 +1390,31 @@ fn procesar_hallazgo(
     if cruda.archivo.trim().is_empty() || cruda.linea == 0 || cruda.cita.trim().is_empty() {
         return Err(descarte(&que, "falta archivo, línea o cita"));
     }
-    if cruda.impacto.is_empty() {
-        return Err(descartar_hallazgo(
-            &cruda.archivo,
-            cruda.linea,
-            &cruda.item,
-            "sin requisito afectado".into(),
-            rechazados,
-        ));
-    }
-    if let Some(id) = cruda
-        .impacto
-        .iter()
-        .find(|id| !cx.requisitos.iter().any(|r| r.id == **id))
-    {
-        return Err(descartar_hallazgo(
-            &cruda.archivo,
-            cruda.linea,
-            &cruda.item,
-            format!("sin requisito afectado: {id} no existe"),
-            rechazados,
-        ));
+    // Sin requisitos en la tarea no hay impacto que pedir: el hallazgo entra con impacto vacío.
+    let sin_requisitos = cx.requisitos.is_empty();
+    if !sin_requisitos {
+        if cruda.impacto.is_empty() {
+            return Err(descartar_hallazgo(
+                &cruda.archivo,
+                cruda.linea,
+                &cruda.item,
+                "sin requisito afectado".into(),
+                rechazados,
+            ));
+        }
+        if let Some(id) = cruda
+            .impacto
+            .iter()
+            .find(|id| !cx.requisitos.iter().any(|r| r.id == **id))
+        {
+            return Err(descartar_hallazgo(
+                &cruda.archivo,
+                cruda.linea,
+                &cruda.item,
+                format!("sin requisito afectado: {id} no existe"),
+                rechazados,
+            ));
+        }
     }
     if !linea_leida(cx, &cruda.archivo, cruda.linea) {
         return Err(descartar_hallazgo(
@@ -1418,7 +1436,11 @@ fn procesar_hallazgo(
         cx.requisitos,
     );
     h.fuente = cx.fuente();
-    h.impacto = cruda.impacto;
+    h.impacto = if sin_requisitos {
+        Vec::new()
+    } else {
+        cruda.impacto
+    };
     match verificar_hallazgo(cx.repo, &h) {
         Verificacion::Valido => Ok(h),
         Verificacion::Descartado(motivo) => Err(descartar_hallazgo(
@@ -2220,6 +2242,62 @@ mod tests {
         let r = juzgar_con(&c, texto);
         assert!(r.hallazgos.is_empty());
         assert!(r.descartes.iter().any(|d| d.motivo.contains("severidad")));
+    }
+
+    // Tarea sin requisitos: el hallazgo entra con impacto vacío. Con requisitos, el impacto sigue siendo obligatorio.
+
+    /// Caso con la rúbrica válida y sin requisitos en la tarea.
+    fn caso_sin_requisitos() -> Caso {
+        let mut c = caso();
+        c.requisitos.clear();
+        c
+    }
+
+    #[test]
+    fn juez_sin_requisitos_hallazgo_con_impacto_vacio_llega() {
+        let c = caso_sin_requisitos();
+        let texto = respuesta(json!([]), json!([hallazgo_json(json!([]), 2, CITA_REAL)]));
+        let r = juzgar_con(&c, texto);
+        assert_eq!(r.hallazgos.len(), 1, "{:?}", r.descartes);
+        assert!(r.hallazgos[0].impacto.is_empty());
+        assert!(
+            r.hallazgos_descartados.is_empty(),
+            "{:?}",
+            r.hallazgos_descartados
+        );
+    }
+
+    #[test]
+    fn juez_sin_requisitos_id_inventado_se_borra_del_impacto() {
+        let c = caso_sin_requisitos();
+        let texto = respuesta(
+            json!([]),
+            json!([hallazgo_json(json!(["R1"]), 2, CITA_REAL)]),
+        );
+        let r = juzgar_con(&c, texto);
+        assert_eq!(r.hallazgos.len(), 1, "{:?}", r.descartes);
+        assert!(r.hallazgos[0].impacto.is_empty());
+        assert!(
+            r.hallazgos_descartados.is_empty(),
+            "{:?}",
+            r.hallazgos_descartados
+        );
+    }
+
+    #[test]
+    fn juez_con_requisitos_hallazgo_con_impacto_vacio_se_descarta() {
+        let c = caso();
+        let texto = respuesta(json!([]), json!([hallazgo_json(json!([]), 2, CITA_REAL)]));
+        let r = juzgar_con(&c, texto);
+        assert!(r.hallazgos.is_empty());
+        assert!(
+            r.descartes
+                .iter()
+                .any(|d| d.motivo.contains("sin requisito afectado")),
+            "{:?}",
+            r.descartes
+        );
+        assert_eq!(r.hallazgos_descartados.len(), 1);
     }
 
     // Hallazgos descartados: el juez conserva archivo, línea, ítem y motivo de los que rechaza por requisito o cita.
@@ -3298,6 +3376,26 @@ mod tests {
             !sistema.contains("Solo si ningún extracto trae código del tema"),
             "{sistema}"
         );
+    }
+
+    /// Con requisitos, el sistema es el de la constante, sin cambios.
+    #[test]
+    fn juez_prompt_con_requisitos_usa_el_sistema_base() {
+        let c = caso();
+        let p = construir_prompt(&c.entrada(), &LimitesPrompt::default());
+        assert_eq!(p.sistema.as_deref(), Some(PROMPT_SISTEMA));
+        assert!(PROMPT_SISTEMA.contains("Un hallazgo exige impacto con ids de requisitos reales"));
+    }
+
+    /// Sin requisitos, la línea de impacto se cambia por la de tarea sin requisitos.
+    #[test]
+    fn juez_prompt_sin_requisitos_dice_que_no_trae_requisitos() {
+        let c = caso_sin_requisitos();
+        let p = construir_prompt(&c.entrada(), &LimitesPrompt::default());
+        let sistema = p.sistema.expect("tiene sistema");
+        assert!(sistema.contains("no trae requisitos"), "{sistema}");
+        assert!(!sistema.contains("Un hallazgo exige impacto"), "{sistema}");
+        assert!(sistema.contains("\"impacto\":[]"), "{sistema}");
     }
 
     #[test]
