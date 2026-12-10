@@ -5927,6 +5927,15 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "valor": null
       }
     },
+    "fp_control_revisor": {
+      "description": "Controles de `orden.toml` con hallazgos del revisor. Sin `orden.toml`, ceros.",
+      "$ref": "#/$defs/FpControlRevisor",
+      "default": {
+        "con_severidad_2_o_mas": 0,
+        "con_severidad_3": 0,
+        "controles": 0
+      }
+    },
     "kappa_dimension": {
       "description": "Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. `cumple`: kappa >= 0,6.",
       "type": "array",
@@ -5941,6 +5950,15 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "$ref": "#/$defs/Kappa"
       }
     },
+    "orden_revisor": {
+      "description": "Pares que el revisor ordena bien, invierte o empata. Sin `orden.toml`, ceros.",
+      "$ref": "#/$defs/OrdenRevisor",
+      "default": {
+        "bien": 0,
+        "empates": 0,
+        "invertidos": 0
+      }
+    },
     "pares": {
       "description": "Un detalle por par de `orden.toml`, en su orden. Vacío sin `orden.toml` o sin pares.",
       "type": "array",
@@ -5950,7 +5968,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       }
     },
     "recall": {
-      "description": "Fracción de defectos reales que Root encuentra: hallazgo con `archivo` y `linea` a ±3, o test rojo.\nUmbral 0,8.",
+      "description": "Fracción de defectos reales que Root encuentra: hallazgo con `archivo` y `linea` a ±3, o test rojo.\nUn hallazgo del revisor cuenta solo con la compuerta de `calibracion-revisor.json` abierta para el\nveredicto (ver `compuerta_abierta`). Umbral 0,8.",
       "$ref": "#/$defs/Metrica"
     },
     "recall_linea": {
@@ -5963,6 +5981,56 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "motivo": "validez.json anterior: métrica no medida",
         "umbral": null,
         "valor": null
+      }
+    },
+    "recall_perdido_por_ruteo": {
+      "description": "De los bloques con hallazgo del revisor, la fracción cuyo hallazgo cae en un trozo que el ruteo habría\nsaltado. Solo con `revisar_todo`. Sin umbral.",
+      "$ref": "#/$defs/Metrica",
+      "default": {
+        "aciertos": null,
+        "casos": 0,
+        "cumple": null,
+        "motivo": "validez.json anterior: métrica no medida",
+        "umbral": null,
+        "valor": null
+      }
+    },
+    "recall_por_fuente": {
+      "description": "Recall de cada fuente: un bloque cuenta para una fuente si un hallazgo suyo cae en su rango. Sin umbral.",
+      "$ref": "#/$defs/RecallPorFuente",
+      "default": {
+        "juez": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        },
+        "mutacion": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        },
+        "revisor": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        },
+        "sonda": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        }
       }
     },
     "recall_test": {
@@ -6184,6 +6252,35 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "criterio"
       ]
     },
+    "FpControlRevisor": {
+      "description": "Controles de `orden.toml` con hallazgos del revisor (no previos). Un control es el lado `mejor` de un par.",
+      "type": "object",
+      "properties": {
+        "con_severidad_2_o_mas": {
+          "description": "Controles con al menos un hallazgo del revisor de severidad >= 2.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "con_severidad_3": {
+          "description": "Controles con al menos un hallazgo del revisor de severidad 3. Están también en `con_severidad_2_o_mas`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "controles": {
+          "description": "Controles distintos (tarea y `mejor`).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "controles",
+        "con_severidad_2_o_mas",
+        "con_severidad_3"
+      ]
+    },
     "Fuente": {
       "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
@@ -6372,6 +6469,63 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       },
       "required": [
         "casos"
+      ]
+    },
+    "OrdenRevisor": {
+      "description": "Pares de `orden.toml` según cuántos hallazgos del revisor (severidad >= 2, no previos) tiene cada lado.",
+      "type": "object",
+      "properties": {
+        "bien": {
+          "description": "El `peor` tiene más hallazgos que el `mejor`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "empates": {
+          "description": "Igual número de hallazgos en los dos lados.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "invertidos": {
+          "description": "El `mejor` tiene más hallazgos que el `peor`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "bien",
+        "invertidos",
+        "empates"
+      ]
+    },
+    "RecallPorFuente": {
+      "description": "Recall de cada fuente sobre los bloques de `defectos.toml`. Cada `Metrica` es una fracción sin umbral.",
+      "type": "object",
+      "properties": {
+        "juez": {
+          "description": "Juez con modelo.",
+          "$ref": "#/$defs/Metrica"
+        },
+        "mutacion": {
+          "description": "Fuente `cargo-mutants`.",
+          "$ref": "#/$defs/Metrica"
+        },
+        "revisor": {
+          "description": "Revisor de código con severidad >= 2 y no previo.",
+          "$ref": "#/$defs/Metrica"
+        },
+        "sonda": {
+          "description": "Cualquier otra sonda.",
+          "$ref": "#/$defs/Metrica"
+        }
+      },
+      "required": [
+        "mutacion",
+        "sonda",
+        "juez",
+        "revisor"
       ]
     }
   }

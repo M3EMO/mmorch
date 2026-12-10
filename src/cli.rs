@@ -382,12 +382,15 @@ pub enum OraculoAccion {
         /// Lee `veredictos/<nombre>.json` de los casos en vez de evaluar de nuevo. Sin el archivo, evalúa.
         #[arg(long)]
         reusar_veredictos: bool,
-        /// Revisor de código. Se parsea; `validar` todavía no lo pasa al evaluador.
+        /// Revisor de código: lo pasa al evaluador. Sus hallazgos cuentan en el recall solo con la compuerta de la calibración.
         #[arg(long)]
         revisor: bool,
-        /// Revisor de código sobre todos los trozos. Se parsea; `validar` todavía no lo pasa al evaluador.
+        /// Revisor de código sobre todos los trozos. Con `--revisor`, lo pasa al evaluador.
         #[arg(long)]
         revisor_todo: bool,
+        /// Mide el revisor y escribe `calibracion-revisor.json` en `ROOT_HOME`. Sin `--preparar-ciego`.
+        #[arg(long, conflicts_with = "preparar_ciego")]
+        calibrar_revisor: bool,
     },
     /// Audita un repo con el juez de Root y el reporte de gitleaks. Escribe la auditoría en `--salida`.
     Auditar {
@@ -1398,6 +1401,63 @@ mod tests {
             } => assert!(!revisor && revisor_todo),
             otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
         }
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_parsea() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "x",
+            "--calibrar-revisor",
+            "--revisor",
+        ])
+        .expect("oraculo validar --calibrar-revisor parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Validar {
+                        calibrar_revisor,
+                        revisor,
+                        ..
+                    },
+            } => assert!(calibrar_revisor && revisor),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_da_falso_por_defecto() {
+        let cli = Cli::try_parse_from(["r00t", "oraculo", "validar", "--casos", "x"])
+            .expect("oraculo validar parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Validar {
+                        calibrar_revisor, ..
+                    },
+            } => assert!(!calibrar_revisor),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_conflicta_con_preparar_ciego() {
+        let error = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "x",
+            "--calibrar-revisor",
+            "--preparar-ciego",
+            "--fuentes",
+            "fuentes.toml",
+        ])
+        .expect_err("--calibrar-revisor y --preparar-ciego no conviven");
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]
