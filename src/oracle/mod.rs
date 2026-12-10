@@ -23,6 +23,7 @@ pub mod pendientes;
 pub mod perfiles;
 pub mod previos;
 pub mod requisitos;
+mod revisor;
 pub mod rubrica;
 pub mod tarea;
 pub mod validez;
