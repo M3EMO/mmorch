@@ -923,7 +923,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -955,6 +955,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -1654,6 +1674,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "$ref": "#/$defs/RegistroConfig"
       }
     },
+    "revisor": {
+      "description": "Sección `[revisor]`: topes del revisor de código.",
+      "$ref": "#/$defs/Revisor",
+      "default": {
+        "alto_con_mutacion": false,
+        "max_hallazgos_llamada": 5,
+        "max_tokens_entrada": 60000,
+        "tope_usd_lado": 0.05
+      }
+    },
     "ruteo": {
       "$ref": "#/$defs/Ruteo",
       "default": {
@@ -1943,6 +1973,38 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         }
       }
     },
+    "Revisor": {
+      "description": "Sección `[revisor]`: topes y opciones del revisor de código.",
+      "type": "object",
+      "properties": {
+        "alto_con_mutacion": {
+          "description": "Si es `true`, un hallazgo alto también se revisa cuando hay mutación.",
+          "type": "boolean",
+          "default": false
+        },
+        "max_hallazgos_llamada": {
+          "description": "Máximo de hallazgos que el revisor puede devolver en una llamada.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "max_tokens_entrada": {
+          "description": "Máximo de tokens de entrada que el revisor manda en una llamada.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60000,
+          "minimum": 0
+        },
+        "tope_usd_lado": {
+          "description": "Tope de gasto en USD por cada lado (entrada y salida) de una revisión.",
+          "type": "number",
+          "format": "double",
+          "default": 0.05
+        }
+      },
+      "additionalProperties": false
+    },
     "Ruteo": {
       "description": "Sección `[ruteo]`: modelo por rol cuando la vía es API, y equivalente de API de cada alias de cupo.",
       "type": "object",
@@ -1985,6 +2047,17 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
               "proveedor": "anthropic"
             }
           }
+        },
+        "revisa": {
+          "description": "Modelo del revisor de código. `None` (por defecto) deja el revisor apagado.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModeloApi"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "verifica": {
           "$ref": "#/$defs/ModeloApi",
@@ -2887,7 +2960,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -2919,6 +2992,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -3772,7 +3865,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -3804,6 +3897,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -4363,7 +4476,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
   ],
   "$defs": {
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -4395,6 +4508,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -5075,7 +5208,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -5107,6 +5240,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -5927,7 +6080,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -5959,6 +6112,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -6713,7 +6886,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -6745,6 +6918,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]

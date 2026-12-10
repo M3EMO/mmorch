@@ -138,11 +138,13 @@ pub enum Decision {
     SinDecision,
 }
 
-/// Quién produjo un hallazgo: una sonda determinista o un juez con modelo.
+/// Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código
+/// con modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum Fuente {
     Sonda(String),
     Juez { modelo: String },
+    Revisor { modelo: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -914,6 +916,33 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Fuente::Sonda("bandit".into())).unwrap(),
             json!({"Sonda": "bandit"})
+        );
+    }
+
+    #[test]
+    fn tipos_fuente_revisor_ida_y_vuelta() {
+        let revisor = Fuente::Revisor {
+            modelo: "claude-sonnet-5-5".into(),
+        };
+        ida_y_vuelta(&revisor);
+        assert_eq!(
+            serde_json::to_value(&revisor).unwrap(),
+            json!({"Revisor": {"modelo": "claude-sonnet-5-5"}})
+        );
+    }
+
+    #[test]
+    fn tipos_fuente_json_viejo_sigue_leyendose() {
+        // Un veredicto escrito antes de `Revisor` tiene solo `Sonda` y `Juez`.
+        let sonda: Fuente = serde_json::from_value(json!({"Sonda": "bandit"})).unwrap();
+        assert_eq!(sonda, Fuente::Sonda("bandit".into()));
+        let juez: Fuente =
+            serde_json::from_value(json!({"Juez": {"modelo": "deepseek-reasoner"}})).unwrap();
+        assert_eq!(
+            juez,
+            Fuente::Juez {
+                modelo: "deepseek-reasoner".into()
+            }
         );
     }
 

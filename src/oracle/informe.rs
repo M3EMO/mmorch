@@ -244,6 +244,7 @@ fn nombre_fuente(fuente: &Fuente) -> String {
     match fuente {
         Fuente::Sonda(nombre) => nombre.clone(),
         Fuente::Juez { modelo } => format!("juez {modelo}"),
+        Fuente::Revisor { modelo } => format!("revisor {modelo}"),
     }
 }
 

@@ -69,6 +69,9 @@ pub struct Config {
     /// Sección `[decision]`: reglas deterministas del informe (Tarea 13b).
     #[serde(default)]
     pub decision: ReglasDecision,
+    /// Sección `[revisor]`: topes del revisor de código.
+    #[serde(default)]
+    pub revisor: Revisor,
     /// Avisos de la carga, como un nombre de modelo viejo. `Config::cargar` los imprime en stderr.
     #[serde(skip)]
     #[schemars(skip)]
@@ -230,8 +233,36 @@ pub struct Ruteo {
     pub delega: ModeloApi,
     pub verifica: ModeloApi,
     pub juzga: ModeloApi,
+    /// Modelo del revisor de código. `None` (por defecto) deja el revisor apagado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisa: Option<ModeloApi>,
     /// Clave: alias de cupo ("opus", "sonnet", "haiku"). Valor: su modelo en la API.
     pub api_equivalente: BTreeMap<String, ModeloApi>,
+}
+
+/// Sección `[revisor]`: topes y opciones del revisor de código.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Revisor {
+    /// Tope de gasto en USD por cada lado (entrada y salida) de una revisión.
+    pub tope_usd_lado: f64,
+    /// Máximo de tokens de entrada que el revisor manda en una llamada.
+    pub max_tokens_entrada: u32,
+    /// Máximo de hallazgos que el revisor puede devolver en una llamada.
+    pub max_hallazgos_llamada: u32,
+    /// Si es `true`, un hallazgo alto también se revisa cuando hay mutación.
+    pub alto_con_mutacion: bool,
+}
+
+impl Default for Revisor {
+    fn default() -> Self {
+        Revisor {
+            tope_usd_lado: 0.05,
+            max_tokens_entrada: 60000,
+            max_hallazgos_llamada: 5,
+            alto_con_mutacion: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -257,6 +288,7 @@ impl Default for Config {
             jueces: Jueces::default(),
             registros: Vec::new(),
             decision: ReglasDecision::default(),
+            revisor: Revisor::default(),
             avisos: Vec::new(),
         }
     }
@@ -369,6 +401,9 @@ pub fn traducir_modelos_viejos(ruteo: &mut Ruteo) -> Vec<String> {
             traducir_modelo(&format!("{rol}.respaldo"), respaldo, &mut avisos);
         }
     }
+    if let Some(revisa) = ruteo.revisa.as_mut() {
+        traducir_modelo("revisa", revisa, &mut avisos);
+    }
     avisos
 }
 
@@ -410,6 +445,7 @@ impl Default for Ruteo {
             delega: equivalente(Proveedor::Deepseek, "deepseek-flash"),
             verifica: con_respaldo(Proveedor::Deepseek, "deepseek-flash"),
             juzga: con_respaldo(Proveedor::Deepseek, "deepseek-flash"),
+            revisa: None,
             api_equivalente: BTreeMap::from([
                 (
                     "opus".to_string(),
@@ -1553,6 +1589,32 @@ tope_usd = 200.0
             .as_deref()
             .expect("completa con Haiku");
         assert_eq!(juzga.modelo, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn config_sin_ruteo_revisa_deja_revisor_apagado_y_defaults() {
+        let c = Config::desde_texto("umbral_wilson = 0.6\n").expect("carga");
+        assert!(c.ruteo.revisa.is_none(), "revisor apagado por defecto");
+        assert_eq!(c.revisor.tope_usd_lado, 0.05);
+        assert_eq!(c.revisor.max_tokens_entrada, 60000);
+        assert_eq!(c.revisor.max_hallazgos_llamada, 5);
+        assert!(!c.revisor.alto_con_mutacion);
+        assert_eq!(c.revisor, Revisor::default());
+    }
+
+    #[test]
+    fn config_ruteo_revisa_y_seccion_revisor_se_leen() {
+        let texto = "[ruteo.revisa]\nproveedor = \"anthropic\"\nmodelo = \"claude-sonnet-5-5\"\n\
+                     [revisor]\ntope_usd_lado = 0.2\nmax_tokens_entrada = 30000\n\
+                     max_hallazgos_llamada = 3\nalto_con_mutacion = true\n";
+        let c = Config::desde_texto(texto).expect("carga");
+        let revisa = c.ruteo.revisa.as_ref().expect("revisa escrito");
+        assert_eq!(revisa.proveedor, Proveedor::Anthropic);
+        assert_eq!(revisa.modelo, "claude-sonnet-5-5");
+        assert_eq!(c.revisor.tope_usd_lado, 0.2);
+        assert_eq!(c.revisor.max_tokens_entrada, 30000);
+        assert_eq!(c.revisor.max_hallazgos_llamada, 3);
+        assert!(c.revisor.alto_con_mutacion);
     }
 
     #[test]
