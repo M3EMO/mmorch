@@ -537,6 +537,13 @@ pub struct Veredicto {
     /// carga o si la medición no leyó la CPU propia. Un veredicto viejo lee None.
     #[serde(default)]
     pub carga_ajena: Option<f64>,
+    /// Cobertura del revisor de código sobre los trozos del cambio. `None` si el revisor no corrió: el
+    /// veredicto se serializa igual que antes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cobertura_revisor: Option<crate::oracle::revisor::CoberturaRevisor>,
+    /// Huella del revisor (prompt, modelo y versión) de la revisión. `None` si el revisor no corrió.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub huella_revisor: Option<String>,
 }
 
 impl Default for Veredicto {
@@ -572,6 +579,8 @@ impl Default for Veredicto {
             no_compila: false,
             eficiencia_auto: Vec::new(),
             carga_ajena: None,
+            cobertura_revisor: None,
+            huella_revisor: None,
         }
     }
 }
@@ -804,6 +813,8 @@ mod tests {
             no_compila: false,
             eficiencia_auto: Vec::new(),
             carga_ajena: None,
+            cobertura_revisor: None,
+            huella_revisor: None,
         }
     }
 

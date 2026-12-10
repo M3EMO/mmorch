@@ -47,8 +47,16 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
     config::validar_root_home_actual()?;
     match &cli.comando {
         Comando::Oraculo {
-            accion: OraculoAccion::Evaluar { tarea, repo },
-        } => limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo)),
+            accion:
+                OraculoAccion::Evaluar {
+                    tarea,
+                    repo,
+                    revisor,
+                    revisor_todo,
+                },
+        } => {
+            limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo, *revisor, *revisor_todo))
+        }
         Comando::Oraculo {
             accion: OraculoAccion::Informe { tarea, repo, md },
         } => oraculo_informe(tarea, repo, *md),
@@ -84,6 +92,9 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     fuentes,
                     semilla,
                     reusar_veredictos,
+                    // Parseados: `validar` aún no los pasa al evaluador (la parte 7 lo cablea).
+                    revisor: _,
+                    revisor_todo: _,
                 },
         } => oraculo_validar(
             cli.json,
@@ -151,8 +162,19 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
 }
 
 /// `oraculo evaluar`: imprime el veredicto. El código de salida sale de su estado.
-fn oraculo_evaluar(json: bool, nombre: &str, repo: &Path) -> Result<u8, Error> {
-    let veredicto = oracle::evaluar_por_nombre(nombre, repo)?;
+fn oraculo_evaluar(
+    json: bool,
+    nombre: &str,
+    repo: &Path,
+    revisor: bool,
+    revisor_todo: bool,
+) -> Result<u8, Error> {
+    let opciones = oracle::OpcionesOraculo {
+        revisor,
+        revisor_todo,
+        ..oracle::OpcionesOraculo::default()
+    };
+    let veredicto = oracle::evaluar_por_nombre_con(nombre, repo, &opciones)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&veredicto)?);
     } else {

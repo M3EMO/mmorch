@@ -634,7 +634,7 @@ fn no_listo(v: &Veredicto, tarea: &Tarea, reglas: &ReglasDecision) -> Vec<Dispar
             let hallazgos: Vec<&str> = v
                 .hallazgos
                 .iter()
-                .filter(|h| h.dimension == p.dimension && !h.id.is_empty())
+                .filter(|h| h.dimension == p.dimension && !h.id.is_empty() && !es_del_revisor(h))
                 .map(|h| h.id.as_str())
                 .collect();
             let cita = if hallazgos.is_empty() {
@@ -825,6 +825,12 @@ fn impacto_real(v: &Veredicto, impacto: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Hallazgo del revisor de código (Parte 5). Las reglas del informe no lo leen: no cambian la decisión, sus
+/// riesgos ni sus citas. Su presentación va en una parte posterior.
+fn es_del_revisor(h: &Hallazgo) -> bool {
+    matches!(h.fuente, Fuente::Revisor { .. })
+}
+
 /// Riesgos: hallazgos de severidad 2 o más, y tests inestables que ningún hallazgo nombra y que un
 /// requisito prueba. Un test del contrato se nombra con `contrato:`. Cada uno cita sus ids reales.
 fn riesgos(v: &Veredicto, tarea: &Tarea) -> Vec<Accion> {
@@ -832,7 +838,7 @@ fn riesgos(v: &Veredicto, tarea: &Tarea) -> Vec<Accion> {
     for h in v
         .hallazgos
         .iter()
-        .filter(|h| h.severidad >= SEVERIDAD_RIESGO && !h.id.is_empty())
+        .filter(|h| h.severidad >= SEVERIDAD_RIESGO && !h.id.is_empty() && !es_del_revisor(h))
     {
         let impacto = impacto_real(v, &h.impacto);
         let afecta = if impacto.is_empty() {
@@ -868,7 +874,10 @@ fn riesgos(v: &Veredicto, tarea: &Tarea) -> Vec<Accion> {
             None if clave.starts_with(PREFIJO_CONTRATO) => clave.as_str(),
             None => continue,
         };
-        if v.hallazgos.iter().any(|h| h.cita == test) {
+        if v.hallazgos
+            .iter()
+            .any(|h| h.cita == test && !es_del_revisor(h))
+        {
             continue;
         }
         let refs: Vec<String> = tarea
@@ -998,7 +1007,7 @@ fn ids_citables(v: &Veredicto) -> BTreeSet<String> {
         .chain(
             v.hallazgos
                 .iter()
-                .filter(|h| !h.id.is_empty())
+                .filter(|h| !h.id.is_empty() && !es_del_revisor(h))
                 .map(|h| h.id.clone()),
         )
         .collect()

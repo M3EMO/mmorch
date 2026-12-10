@@ -23,7 +23,7 @@ pub mod pendientes;
 pub mod perfiles;
 pub mod previos;
 pub mod requisitos;
-mod revisor;
+pub mod revisor;
 pub mod rubrica;
 pub mod tarea;
 pub mod validez;
@@ -41,12 +41,12 @@ use fs4::{FileExt, TryLockError};
 use thiserror::Error as ErrorDerive;
 
 use crate::borrado;
-use crate::config::{Config, ReglasDecision, root_home};
+use crate::config::{Config, Precio, ReglasDecision, root_home};
 use crate::ficha::{self, ErrorFicha};
-use crate::proveedores::{Prompt, RespuestaJuez};
+use crate::proveedores::{INTENTOS_MAX, Prompt, RespuestaJuez, costo_peor_caso};
 use crate::tipos::{
-    Conteo, Dimension, Estado, EstadoRequisito, Hallazgo, HallazgoDescartado, ItemFaltante,
-    MedidaEficiencia, Pendiente, Puntaje, Rol, TasaTest, VERSION, Veredicto,
+    Conteo, Dimension, Eleccion, Estado, EstadoRequisito, Hallazgo, HallazgoDescartado,
+    ItemFaltante, MedidaEficiencia, Pendiente, Puntaje, Rol, TasaTest, VERSION, Veredicto, Via,
 };
 use crate::track::stats::wilson_inferior;
 use calibra::Calibraciones;
@@ -59,7 +59,10 @@ use descarga::python::AVISO_NO_VERIFICADAS;
 use eficiencia::ResultadoMedida;
 use entrega::{FabricaEscenarios, FabricaReal, Podman, PodmanReal, ResultadoEntrega};
 use informe::{Redactor, RedactorMedido, RedactorProveedor, motivo_de_corte};
-use juez::{EntradaJuez, EstadoJuez, ExtractoGuardado, JuezProveedor, ModeloJuez, ResultadoJuez};
+use juez::{
+    EntradaJuez, EstadoJuez, ExtractoGuardado, JuezProveedor, ModeloJuez, ResultadoJuez,
+    bytes_de_prompt,
+};
 use junit::{Junit, ResultadoTest};
 use perfiles::herramientas::{EjecutorContenedor, EjecutorHerramienta};
 use perfiles::{ResultadoSonda, combinar, deduplicar_hallazgos};
@@ -194,6 +197,10 @@ pub struct OpcionesOraculo {
     /// `target` de las suites (Tarea 59). Solo la calibración lo usa: `Ninguno` en producción no guarda
     /// ni recibe ningún `target`.
     pub target: Target,
+    /// Revisor de código (`--revisor`): revisa los trozos del cambio con el modelo de `[ruteo.revisa]`.
+    pub revisor: bool,
+    /// `--revisor-todo`: revisa también los trozos que el ruteo normal saltaría. Implica `revisor`.
+    pub revisor_todo: bool,
 }
 
 impl Default for OpcionesOraculo {
@@ -206,6 +213,8 @@ impl Default for OpcionesOraculo {
             memo: None,
             reuso: None,
             target: Target::Ninguno,
+            revisor: false,
+            revisor_todo: false,
         }
     }
 }
@@ -261,6 +270,8 @@ pub struct Partes {
     pub configs: bool,
     /// Hadolint, de Entrega: corre en el contenedor de evaluación (Tarea 31).
     pub hadolint: bool,
+    /// Revisor de código (Parte 5). Lo pide `evaluar` con `--revisor`; las calibraciones no lo piden.
+    pub revisor: bool,
 }
 
 impl Partes {
@@ -283,6 +294,7 @@ impl Partes {
             redactor: true,
             configs: true,
             hadolint: true,
+            revisor: true,
         }
     }
 
@@ -453,6 +465,21 @@ pub fn evaluar(repo: &Path, tarea: &Tarea, o: &OpcionesOraculo) -> Result<Veredi
         .redactor
         .then(|| redactor_de_produccion(&home, &mut avisos))
         .flatten();
+    // El revisor solo se arma si lo piden las opciones y la parte. Sin `[ruteo.revisa]` o sin precio, no corre.
+    let revisor = (partes.revisor && (o.revisor || o.revisor_todo))
+        .then(|| revisor_de_produccion(&home, &cfg, &mut avisos))
+        .flatten();
+    let peor_revisor = |p: &Prompt| {
+        revisor.as_ref().map_or(0.0, |(_, precio, _)| {
+            f64::from(INTENTOS_MAX) * costo_peor_caso(precio, bytes_de_prompt(p), p.max_tokens)
+        })
+    };
+    let deps_revisor = revisor.as_ref().map(|(juez, _, nombre)| DepsRevisor {
+        modelo: juez,
+        nombre: nombre.as_str(),
+        config: cfg.revisor.clone(),
+        peor_caso: &peor_revisor,
+    });
     let deps = Dependencias {
         correr: &correr_en_podman,
         herramientas: &herramientas,
@@ -466,8 +493,61 @@ pub fn evaluar(repo: &Path, tarea: &Tarea, o: &OpcionesOraculo) -> Result<Veredi
         avisos,
         podman: &PodmanReal,
         escenarios: &FabricaReal,
+        revisor: deps_revisor,
     };
     evaluar_con(repo, tarea, o, deps)
+}
+
+/// Corrida con la que el revisor de código de producción aparece en el registro.
+const CORRIDA_REVISOR: &str = "oraculo-revisor";
+
+/// Elección del revisor de código y el precio de su modelo, de `root.toml`. Sin `[ruteo.revisa]` o sin precio
+/// para su modelo, da el aviso que lo dice.
+fn eleccion_del_revisor(cfg: &Config) -> Result<(Eleccion, Precio), String> {
+    let revisa = cfg
+        .ruteo
+        .revisa
+        .as_ref()
+        .ok_or("revisor apagado: falta [ruteo.revisa] en root.toml")?;
+    let precio = cfg.precios.get(&revisa.modelo).ok_or_else(|| {
+        format!(
+            "revisor sin armar: root.toml no tiene precio para {}",
+            revisa.modelo
+        )
+    })?;
+    let eleccion = Eleccion {
+        via: Via::Api,
+        proveedor: Some(revisa.proveedor),
+        modelo: Some(revisa.modelo.clone()),
+        razonamiento: true,
+        motivo: "revisor del cambio".into(),
+        rol: Some(Rol::Juzga),
+    };
+    Ok((eleccion, precio.clone()))
+}
+
+/// Revisor de código de producción: su juez, el precio de su modelo y el nombre del modelo. Sin elección
+/// válida o sin juez, no hay revisor y el aviso lo dice.
+fn revisor_de_produccion(
+    home: &Path,
+    cfg: &Config,
+    avisos: &mut Vec<String>,
+) -> Option<(JuezProveedor, Precio, String)> {
+    let (eleccion, precio) = match eleccion_del_revisor(cfg) {
+        Ok(par) => par,
+        Err(aviso) => {
+            avisos.push(aviso);
+            return None;
+        }
+    };
+    let nombre = eleccion.modelo.clone().unwrap_or_default();
+    match JuezProveedor::nuevo_en(home, eleccion, CORRIDA_REVISOR.into()) {
+        Ok(juez) => Some((juez, precio, nombre)),
+        Err(e) => {
+            avisos.push(format!("revisor sin armar: {e}"));
+            None
+        }
+    }
 }
 
 /// Corrida con la que el juez de diseño de producción aparece en el `Gate` y en el registro.
@@ -564,6 +644,17 @@ struct Dependencias<'a> {
     podman: &'a dyn Podman,
     /// Arranca los contenedores de escenario de la imagen construida. Producción pasa la real.
     escenarios: &'a dyn FabricaEscenarios,
+    /// Revisor de código. `None`: no se armó o no se pidió, y no se agrega nada al veredicto.
+    revisor: Option<DepsRevisor<'a>>,
+}
+
+/// Lo que `evaluar_con` necesita para correr el revisor de código: el modelo, su nombre, sus topes y el
+/// costo en el peor caso de un prompt.
+struct DepsRevisor<'a> {
+    modelo: &'a dyn ModeloJuez,
+    nombre: &'a str,
+    config: crate::config::Revisor,
+    peor_caso: &'a dyn Fn(&Prompt) -> f64,
 }
 
 /// Lo que la descarga deja listo para las sondas: la copia del repo y las cachés que monta cada contenedor.
@@ -1147,7 +1238,59 @@ fn evaluar_con(
         no_compila,
         eficiencia_auto: medicion.eficiencia_auto,
         carga_ajena: medicion.carga_ajena,
+        cobertura_revisor: None,
+        huella_revisor: None,
     };
+    // El revisor de código (Parte 5). Sus hallazgos van después del dedupe y no entran a los puntajes, que ya
+    // están calculados. Sin `--revisor` o sin la parte, no hay nada que hacer.
+    if partes.revisor
+        && (o.revisor || o.revisor_todo)
+        && let Some(revisor) = deps.revisor.as_ref()
+    {
+        let bootstrap = tarea.dir.join("bootstrap");
+        if bootstrap.is_dir() {
+            let trozos = revisor::trozos_de(&bootstrap, &repo_copia);
+            let decisiones = revisor::rutear(
+                &trozos,
+                medicion.mutantes.as_deref(),
+                revisor.config.alto_con_mutacion,
+                o.revisor_todo,
+            );
+            let requisitos: Vec<(String, String)> = tarea
+                .requisito
+                .iter()
+                .map(|r| (r.id.clone(), r.titulo.clone()))
+                .collect();
+            let entrada = revisor::EntradaRevision {
+                repo: &repo_copia,
+                enunciado: &texto_spec,
+                requisitos: &requisitos,
+                modelo_nombre: revisor.nombre,
+                config: &revisor.config,
+            };
+            let resultado = revisor::revisar(
+                &entrada,
+                &trozos,
+                &decisiones,
+                revisor.modelo,
+                revisor.peor_caso,
+                &revisor::marca_al_azar,
+                o.revisor_todo,
+            );
+            veredicto.hallazgos.extend(resultado.hallazgos);
+            veredicto
+                .hallazgos_descartados
+                .extend(resultado.descartados);
+            veredicto.cobertura_revisor = Some(resultado.cobertura);
+            veredicto.huella_revisor = Some(resultado.huella);
+            veredicto.costo_usd += resultado.costo_usd;
+            veredicto.avisos.extend(resultado.avisos);
+        } else {
+            veredicto
+                .avisos
+                .push("revisor sin trozos: la tarea no trae bootstrap".into());
+        }
+    }
     // La decisión sale de reglas deterministas; el estado sale de la decisión (Tarea 13b).
     let redactor_medido = deps
         .redactor
@@ -1239,6 +1382,9 @@ struct Medicion {
     eficiencia_auto: Vec<MedidaEficiencia>,
     /// Mayor carga ajena de las medidas de Eficiencia, en núcleos. Va al `Veredicto`.
     carga_ajena: Option<f64>,
+    /// Mutantes de la muestra de Pruebas, si la sonda de mutación dio veredicto. `None`: ningún trozo del cambio
+    /// cuenta como alcanzado por mutación (el revisor lo lee así).
+    mutantes: Option<Vec<mutacion::MutanteEstado>>,
 }
 
 /// El juez de diseño que `medir` usa: el modelo si se armó, su nombre y las rúbricas de la evaluación.
@@ -1299,6 +1445,7 @@ fn medir(
 ) -> Result<Medicion, ErrorOraculo> {
     let eficiencia_auto: Vec<MedidaEficiencia> = auto.iter().map(medida_de_eficiencia).collect();
     let carga_ajena = auto.iter().filter_map(|r| r.carga_ajena).reduce(f64::max);
+    let mut mutantes = None;
     let resultados = requisitos::desde_clasificaciones(contrato, oculto);
     let estados = requisitos::evaluar_requisitos(
         &tarea.requisito,
@@ -1325,6 +1472,10 @@ fn medir(
         // Los mutantes de más no cuentan en el puntaje. El veredicto avisa cuántos corrieron.
         avisos_de_mutacion.extend(mutacion::aviso_de_mas(&mutacion.fuera_de_la_muestra));
         avisos_de_mutacion.extend(avisos_evidencia);
+        // Sin veredicto (o `no_aplica`), no hay muestra que el revisor pueda usar.
+        if mutacion.sonda.valor.is_some() {
+            mutantes = Some(mutacion.mutantes.clone());
+        }
         sondas.push(mutacion.sonda);
     }
     if partes.nativas {
@@ -1546,6 +1697,7 @@ fn medir(
         extractos,
         eficiencia_auto,
         carga_ajena,
+        mutantes,
     })
 }
 
@@ -2479,8 +2631,17 @@ pub(crate) fn corte_del_veredicto(v: &Veredicto) -> Option<descarga::Corte> {
 /// Carga la tarea `nombre` de `ROOT_HOME` y la evalúa con las opciones por defecto.
 /// La usan `r00t oraculo evaluar` y la herramienta MCP `root_evaluar`.
 pub fn evaluar_por_nombre(nombre: &str, repo: &Path) -> Result<Veredicto, ErrorOraculo> {
+    evaluar_por_nombre_con(nombre, repo, &OpcionesOraculo::default())
+}
+
+/// Como `evaluar_por_nombre`, con las opciones que se le pasen (`oraculo evaluar --revisor`).
+pub fn evaluar_por_nombre_con(
+    nombre: &str,
+    repo: &Path,
+    o: &OpcionesOraculo,
+) -> Result<Veredicto, ErrorOraculo> {
     let tarea = Tarea::cargar(nombre)?;
-    evaluar(repo, &tarea, &OpcionesOraculo::default())
+    evaluar(repo, &tarea, o)
 }
 
 /// Resultados de Colab del commit del repo. Los de otro commit no entran al veredicto (B16). El aviso
@@ -7295,6 +7456,8 @@ mod tests {
             memo: None,
             reuso: None,
             target: Target::Ninguno,
+            revisor: false,
+            revisor_todo: false,
         }
     }
 
@@ -9807,6 +9970,7 @@ mod tests {
             avisos: Vec::new(),
             podman: &PodmanNoUsado,
             escenarios: &FabricaSinContenedores,
+            revisor: None,
         }
     }
 
@@ -13762,5 +13926,270 @@ mod tests {
         let hallazgos = vec![hallazgo_con_detalle("unwrap sin control")];
         assert!(avisos_de_dependencias(&hallazgos).is_empty());
         assert!(avisos_de_dependencias(&[]).is_empty());
+    }
+
+    // --- Parte 5: el revisor de código conectado a `evaluar` ---
+
+    /// Repo bueno de las pruebas del revisor: `bootstrap/` tiene la línea 2 de `FUENTE_REVISOR_INICIAL`.
+    const FUENTE_REVISOR_INICIAL: &str = "pub fn f() -> u8 {\n    let valor = 1;\n    valor\n}\n";
+    /// Repo que cambia la línea 2 frente a `bootstrap/`: es el trozo que revisa el revisor.
+    const FUENTE_REVISOR_NUEVA: &str = "pub fn f() -> u8 {\n    let valor = 2;\n    valor\n}\n";
+    /// Respuesta del revisor falso: un hallazgo válido de severidad 3 sobre la línea 2 de `src/lib.rs`.
+    const RESPUESTA_REVISOR: &str = r#"{"hallazgos":[{"archivo":"src/lib.rs","linea":2,"cita":"    let valor = 2;","severidad":3,"disparador":"f devuelve 2 en un camino normal","detalle":"devuelve otro valor","requisito":""}]}"#;
+    /// Nombre del revisor falso en la fuente de sus hallazgos.
+    const NOMBRE_REVISOR: &str = "revisor-falso";
+
+    /// Tarea de Rust con `bootstrap/` de `FUENTE_REVISOR_INICIAL`. `extra` se copia también a `bootstrap/`.
+    fn tarea_con_bootstrap_del_revisor(base: &Path, extra: Option<&str>) -> Tarea {
+        let tarea = tarea_rust(base);
+        let bootstrap = tarea.dir.join("bootstrap");
+        fs::create_dir_all(bootstrap.join("src")).expect("bootstrap/src");
+        fs::write(bootstrap.join("src/lib.rs"), FUENTE_REVISOR_INICIAL).expect("lib.rs inicial");
+        fs::write(bootstrap.join("Cargo.lock"), LOCK_SANO).expect("lock inicial");
+        // Igual que el repo de `repo_del_revisor`: solo cambia `src/lib.rs`.
+        fs::write(
+            bootstrap.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("Cargo.toml inicial");
+        if let Some(texto) = extra {
+            fs::write(bootstrap.join("defectos.toml"), texto).expect("defectos inicial");
+        }
+        tarea
+    }
+
+    /// Repo de Rust con `FUENTE_REVISOR_NUEVA`. `extra` va también a la raíz del repo.
+    fn repo_del_revisor(base: &Path, extra: Option<&str>) -> PathBuf {
+        let repo = repo_rust(base, LOCK_SANO);
+        fs::write(repo.join("src/lib.rs"), FUENTE_REVISOR_NUEVA).expect("lib.rs del repo");
+        if let Some(texto) = extra {
+            fs::write(repo.join("defectos.toml"), texto).expect("defectos del repo");
+        }
+        repo
+    }
+
+    /// Peor caso sin costo: el revisor falso no cobra estimación.
+    fn peor_sin_costo(_: &Prompt) -> f64 {
+        0.0
+    }
+
+    /// Evalúa la tarea con bootstrap y el repo que cambia la línea 2, en `base` (su propio `ROOT_HOME`).
+    /// Con `revisor`, las dependencias lo llevan. `revisar` y `revisor_todo` son las opciones del revisor.
+    /// `extra` es un `defectos.toml` que va en `bootstrap/` y en el repo.
+    fn evaluar_con_revisor(
+        base: &Path,
+        revisor: Option<&JuezFalso>,
+        revisar: bool,
+        revisor_todo: bool,
+        extra: Option<&str>,
+    ) -> Veredicto {
+        let tarea = tarea_con_bootstrap_del_revisor(base, extra);
+        let repo = repo_del_revisor(base, extra);
+        let home = home_con_cache(base, LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let fabrica = herramientas(&[]);
+        let o = OpcionesOraculo {
+            revisor: revisar,
+            revisor_todo,
+            ..opciones(&home)
+        };
+        let base_deps = deps_de(&correr, &fabrica);
+        let deps = match revisor {
+            Some(juez) => Dependencias {
+                revisor: Some(DepsRevisor {
+                    modelo: juez,
+                    nombre: NOMBRE_REVISOR,
+                    config: crate::config::Revisor::default(),
+                    peor_caso: &peor_sin_costo,
+                }),
+                ..base_deps
+            },
+            None => base_deps,
+        };
+        evaluar_con(&repo, &tarea, &o, deps).expect("evalúa")
+    }
+
+    #[test]
+    fn sin_revisor_el_veredicto_serializado_no_cambia_y_el_falso_no_se_llama() {
+        let sin_base = tempfile::tempdir().expect("base sin revisor");
+        let con_base = tempfile::tempdir().expect("base con revisor apagado");
+        let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let sin = evaluar_con_revisor(sin_base.path(), None, false, false, None);
+        let con = evaluar_con_revisor(con_base.path(), Some(&juez), false, false, None);
+        assert_eq!(juez.llamadas(), 0, "sin --revisor no hay llamadas");
+        let texto_sin = serde_json::to_string(&sin).expect("json");
+        let texto_con = serde_json::to_string(&con).expect("json");
+        assert_eq!(texto_sin, texto_con);
+        assert!(!texto_con.contains("cobertura_revisor"), "{texto_con}");
+        assert!(!texto_con.contains("huella_revisor"), "{texto_con}");
+    }
+
+    #[test]
+    fn con_revisor_el_hallazgo_llega_y_la_decision_no_cambia() {
+        let sin_base = tempfile::tempdir().expect("base sin revisor");
+        let con_base = tempfile::tempdir().expect("base con revisor");
+        let sin = evaluar_con_revisor(sin_base.path(), None, false, false, None);
+        let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let con = evaluar_con_revisor(con_base.path(), Some(&juez), true, false, None);
+        assert_eq!(
+            juez.llamadas(),
+            1,
+            "un trozo Medio que no alcanza la mutación: un foco"
+        );
+        let fuente = crate::tipos::Fuente::Revisor {
+            modelo: NOMBRE_REVISOR.into(),
+        };
+        let hallazgo = con
+            .hallazgos
+            .iter()
+            .find(|h| h.fuente == fuente)
+            .expect("el hallazgo del revisor llega al veredicto");
+        assert_eq!(hallazgo.severidad, 3);
+        assert_eq!(hallazgo.linea, 2);
+        let cobertura = con.cobertura_revisor.as_ref().expect("hay cobertura");
+        assert_eq!(cobertura.trozos.iter().map(|t| t.hallazgos).sum::<u32>(), 1);
+        assert_eq!(
+            con.huella_revisor.as_deref(),
+            Some(revisor::huella_del_revisor(NOMBRE_REVISOR).as_str())
+        );
+        // Los puntajes se calculan antes del revisor: su hallazgo no mueve ninguna nota.
+        assert_eq!(con.puntajes, sin.puntajes);
+        assert_eq!(con.global, sin.global);
+        assert_eq!(
+            con.informe.as_ref().map(|i| &i.decision),
+            sin.informe.as_ref().map(|i| &i.decision)
+        );
+        // Ninguna regla del informe (riesgos, citas, redactor) ve el hallazgo del revisor.
+        assert_eq!(
+            serde_json::to_value(&con.informe).expect("json"),
+            serde_json::to_value(&sin.informe).expect("json"),
+            "el informe no debe cambiar por un hallazgo del revisor"
+        );
+        assert!(sin.hallazgos.iter().all(|h| h.fuente != fuente));
+    }
+
+    #[test]
+    fn calibrar_una_dimension_no_llama_al_revisor() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_con_bootstrap_del_revisor(base.path(), None);
+        let repo = repo_del_revisor(base.path(), None);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let fabrica = herramientas(&[]);
+        let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let o = OpcionesOraculo {
+            partes: Some(partes_de(Dimension::Funciona, &[], &tarea)),
+            revisor: true,
+            ..opciones(&home)
+        };
+        let deps = Dependencias {
+            revisor: Some(DepsRevisor {
+                modelo: &juez,
+                nombre: NOMBRE_REVISOR,
+                config: crate::config::Revisor::default(),
+                peor_caso: &peor_sin_costo,
+            }),
+            ..deps_de(&correr, &fabrica)
+        };
+        let v = evaluar_con(&repo, &tarea, &o, deps).expect("evalúa");
+        assert_eq!(juez.llamadas(), 0, "la calibración no llama al revisor");
+        assert!(v.cobertura_revisor.is_none());
+        assert!(v.huella_revisor.is_none());
+    }
+
+    #[test]
+    fn revisor_sin_ruteo_o_sin_precio_da_su_aviso_y_con_ambos_arma_la_eleccion() {
+        let mut cfg = crate::config::Config::default();
+        let aviso = eleccion_del_revisor(&cfg).expect_err("sin [ruteo.revisa] no hay revisor");
+        assert!(
+            aviso.contains("falta [ruteo.revisa] en root.toml"),
+            "{aviso}"
+        );
+        cfg.ruteo.revisa = Some(crate::config::ModeloApi {
+            proveedor: crate::tipos::Proveedor::Anthropic,
+            modelo: "rev-x".into(),
+            respaldo: None,
+        });
+        let aviso = eleccion_del_revisor(&cfg).expect_err("sin precio no hay revisor");
+        assert_eq!(
+            aviso,
+            "revisor sin armar: root.toml no tiene precio para rev-x"
+        );
+        cfg.precios.insert(
+            "rev-x".into(),
+            crate::config::Precio {
+                usd_entrada: 1.0,
+                usd_salida: 2.0,
+                umbral_entrada: None,
+                usd_entrada_alto: None,
+                usd_salida_alto: None,
+            },
+        );
+        let (eleccion, precio) = eleccion_del_revisor(&cfg).expect("con precio arma la elección");
+        assert_eq!(eleccion.via, crate::tipos::Via::Api);
+        assert!(eleccion.razonamiento);
+        assert_eq!(eleccion.modelo.as_deref(), Some("rev-x"));
+        assert_eq!(eleccion.rol, Some(crate::tipos::Rol::Juzga));
+        assert_eq!(precio.usd_salida, 2.0);
+    }
+
+    #[test]
+    fn revisor_todo_llega_a_rutear_y_implica_el_revisor() {
+        let base = tempfile::tempdir().expect("base");
+        let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let v = evaluar_con_revisor(base.path(), Some(&juez), false, true, None);
+        let cobertura = v
+            .cobertura_revisor
+            .expect("revisor_todo implica el revisor");
+        assert!(cobertura.revisar_todo);
+        assert!(juez.llamadas() >= 1, "el revisor corrió");
+    }
+
+    #[test]
+    fn evaluar_no_lee_defectos_toml_en_el_codigo_de_produccion() {
+        for ruta in ["src/oracle/mod.rs", "src/oracle/revisor.rs"] {
+            let fuente = Path::new(env!("CARGO_MANIFEST_DIR")).join(ruta);
+            let texto = fs::read_to_string(&fuente).expect("lee el fuente");
+            let produccion = texto
+                .split("\n#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap_or_default();
+            assert!(
+                !produccion.contains("defectos.toml"),
+                "{ruta} nombra defectos.toml"
+            );
+        }
+    }
+
+    #[test]
+    fn defectos_toml_envenenado_no_cambia_el_veredicto_del_revisor() {
+        // TOML válido con la forma de un defecto: si `evaluar` lo leyera, saldría un hallazgo de severidad 3.
+        const VENENO: &str = "[[defecto]]\narchivo = \"src/lib.rs\"\nlinea = 2\ncita = \"    let valor = 2;\"\nseveridad = 3\ndetalle = \"envenenado\"\n";
+        let limpio_base = tempfile::tempdir().expect("base limpia");
+        let veneno_base = tempfile::tempdir().expect("base envenenada");
+        let juez_limpio = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let juez_veneno = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let limpio = evaluar_con_revisor(limpio_base.path(), Some(&juez_limpio), true, false, None);
+        let envenenado = evaluar_con_revisor(
+            veneno_base.path(),
+            Some(&juez_veneno),
+            true,
+            false,
+            Some(VENENO),
+        );
+        // `commit` es el hash del contenido del repo, que incluye el archivo envenenado: lo demás no cambia.
+        let sin_commit = |v: &Veredicto| {
+            let mut json = serde_json::to_value(v).expect("json");
+            json.as_object_mut().expect("objeto").remove("commit");
+            json
+        };
+        assert_eq!(sin_commit(&limpio), sin_commit(&envenenado));
+        assert!(
+            envenenado
+                .hallazgos
+                .iter()
+                .all(|h| h.archivo != "defectos.toml")
+        );
+        assert_eq!(juez_limpio.llamadas(), juez_veneno.llamadas());
     }
 }

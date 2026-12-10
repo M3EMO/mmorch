@@ -842,6 +842,8 @@ fn ficha_evaluar_sin_ficha_da_error_de_ficha_antes_de_contenedores() {
         memo: None,
         reuso: None,
         target: Target::Ninguno,
+        revisor: false,
+        revisor_todo: false,
     };
     let res = evaluar(repo.path(), &tarea, &opciones);
     assert!(

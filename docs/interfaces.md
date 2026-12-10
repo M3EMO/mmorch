@@ -2603,6 +2603,25 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "severidad"
       ]
     },
+    "CoberturaRevisor": {
+      "description": "Cobertura del revisor sobre todos los trozos del cambio.",
+      "type": "object",
+      "properties": {
+        "revisar_todo": {
+          "type": "boolean"
+        },
+        "trozos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntradaCobertura"
+          }
+        }
+      },
+      "required": [
+        "trozos",
+        "revisar_todo"
+      ]
+    },
     "Confianza": {
       "description": "Lo que el veredicto no mide del todo: cuánto pesa la decisión (decisión 16). Sus campos salen del\n`Veredicto`, salvo `evidencia_visible`, que también lee la tarea.",
       "type": "object",
@@ -2855,6 +2874,54 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "pruebas"
       ]
     },
+    "EntradaCobertura": {
+      "description": "Una fila de la cobertura: lo que el revisor hizo, o no hizo, con un trozo.",
+      "type": "object",
+      "properties": {
+        "alcanzado_por_mutacion": {
+          "type": "boolean"
+        },
+        "archivo": {
+          "type": "string"
+        },
+        "desde": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "estado": {
+          "$ref": "#/$defs/EstadoTrozo"
+        },
+        "hallazgos": {
+          "description": "Hallazgos del revisor que cayeron en este trozo. Arranca en 0 (lo llena la parte 4).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hasta": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "impacto": {
+          "$ref": "#/$defs/Impacto"
+        },
+        "ruteo_saltaria": {
+          "description": "Lo que el ruteo habría hecho sin el modo de medición: true si habría saltado el trozo\n(por impacto o por mutación).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "archivo",
+        "desde",
+        "hasta",
+        "impacto",
+        "alcanzado_por_mutacion",
+        "estado",
+        "ruteo_saltaria",
+        "hallazgos"
+      ]
+    },
     "Estado": {
       "type": "string",
       "enum": [
@@ -2906,6 +2973,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "peso",
         "cumplimiento",
         "evidencia"
+      ]
+    },
+    "EstadoTrozo": {
+      "description": "Qué pasó con un trozo en la revisión.",
+      "type": "string",
+      "enum": [
+        "revisado",
+        "saltado_por_impacto",
+        "saltado_por_mutacion",
+        "saltado_por_tope"
       ]
     },
     "ExtractoGuardado": {
@@ -3103,6 +3180,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "linea",
         "item",
         "motivo"
+      ]
+    },
+    "Impacto": {
+      "description": "Cuánto puede mover la nota un trozo. El orden va de menor a mayor.",
+      "type": "string",
+      "enum": [
+        "nulo",
+        "bajo",
+        "medio",
+        "alto"
       ]
     },
     "Informe": {
@@ -3533,6 +3620,17 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "format": "double",
           "default": null
         },
+        "cobertura_revisor": {
+          "description": "Cobertura del revisor de código sobre los trozos del cambio. `None` si el revisor no corrió: el\nveredicto se serializa igual que antes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoberturaRevisor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "commit": {
           "type": "string"
         },
@@ -3600,6 +3698,13 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "items": {
             "$ref": "#/$defs/HallazgoDescartado"
           }
+        },
+        "huella_revisor": {
+          "description": "Huella del revisor (prompt, modelo y versión) de la revisión. `None` si el revisor no corrió.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "inestables": {
           "description": "Ids ordenados de los tests inestables del oculto. Un veredicto viejo lee vacío.",
@@ -6306,6 +6411,17 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       "format": "double",
       "default": null
     },
+    "cobertura_revisor": {
+      "description": "Cobertura del revisor de código sobre los trozos del cambio. `None` si el revisor no corrió: el\nveredicto se serializa igual que antes.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CoberturaRevisor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "commit": {
       "type": "string"
     },
@@ -6373,6 +6489,13 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       "items": {
         "$ref": "#/$defs/HallazgoDescartado"
       }
+    },
+    "huella_revisor": {
+      "description": "Huella del revisor (prompt, modelo y versión) de la revisión. `None` si el revisor no corrió.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "inestables": {
       "description": "Ids ordenados de los tests inestables del oculto. Un veredicto viejo lee vacío.",
@@ -6550,6 +6673,25 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "aviso",
         "objeto",
         "severidad"
+      ]
+    },
+    "CoberturaRevisor": {
+      "description": "Cobertura del revisor sobre todos los trozos del cambio.",
+      "type": "object",
+      "properties": {
+        "revisar_todo": {
+          "type": "boolean"
+        },
+        "trozos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntradaCobertura"
+          }
+        }
+      },
+      "required": [
+        "trozos",
+        "revisar_todo"
       ]
     },
     "Confianza": {
@@ -6804,6 +6946,54 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "pruebas"
       ]
     },
+    "EntradaCobertura": {
+      "description": "Una fila de la cobertura: lo que el revisor hizo, o no hizo, con un trozo.",
+      "type": "object",
+      "properties": {
+        "alcanzado_por_mutacion": {
+          "type": "boolean"
+        },
+        "archivo": {
+          "type": "string"
+        },
+        "desde": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "estado": {
+          "$ref": "#/$defs/EstadoTrozo"
+        },
+        "hallazgos": {
+          "description": "Hallazgos del revisor que cayeron en este trozo. Arranca en 0 (lo llena la parte 4).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hasta": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "impacto": {
+          "$ref": "#/$defs/Impacto"
+        },
+        "ruteo_saltaria": {
+          "description": "Lo que el ruteo habría hecho sin el modo de medición: true si habría saltado el trozo\n(por impacto o por mutación).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "archivo",
+        "desde",
+        "hasta",
+        "impacto",
+        "alcanzado_por_mutacion",
+        "estado",
+        "ruteo_saltaria",
+        "hallazgos"
+      ]
+    },
     "Estado": {
       "type": "string",
       "enum": [
@@ -6855,6 +7045,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "peso",
         "cumplimiento",
         "evidencia"
+      ]
+    },
+    "EstadoTrozo": {
+      "description": "Qué pasó con un trozo en la revisión.",
+      "type": "string",
+      "enum": [
+        "revisado",
+        "saltado_por_impacto",
+        "saltado_por_mutacion",
+        "saltado_por_tope"
       ]
     },
     "ExtractoGuardado": {
@@ -7029,6 +7229,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "linea",
         "item",
         "motivo"
+      ]
+    },
+    "Impacto": {
+      "description": "Cuánto puede mover la nota un trozo. El orden va de menor a mayor.",
+      "type": "string",
+      "enum": [
+        "nulo",
+        "bajo",
+        "medio",
+        "alto"
       ]
     },
     "Informe": {

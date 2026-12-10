@@ -175,6 +175,8 @@ fn opciones(home: &Path) -> OpcionesOraculo {
         memo: None,
         reuso: None,
         target: Target::Ninguno,
+        revisor: false,
+        revisor_todo: false,
     }
 }
 

@@ -306,6 +306,12 @@ pub enum OraculoAccion {
         tarea: String,
         #[arg(long)]
         repo: PathBuf,
+        /// Revisa los trozos del cambio con el modelo de `[ruteo.revisa]` de `root.toml`.
+        #[arg(long)]
+        revisor: bool,
+        /// Revisa también los trozos que el ruteo normal saltaría. Implica `--revisor`.
+        #[arg(long)]
+        revisor_todo: bool,
     },
     /// Arma el informe del PM: la decisión, su regla, lo que falta y qué arreglar primero.
     Informe {
@@ -376,6 +382,12 @@ pub enum OraculoAccion {
         /// Lee `veredictos/<nombre>.json` de los casos en vez de evaluar de nuevo. Sin el archivo, evalúa.
         #[arg(long)]
         reusar_veredictos: bool,
+        /// Revisor de código. Se parsea; `validar` todavía no lo pasa al evaluador.
+        #[arg(long)]
+        revisor: bool,
+        /// Revisor de código sobre todos los trozos. Se parsea; `validar` todavía no lo pasa al evaluador.
+        #[arg(long)]
+        revisor_todo: bool,
     },
     /// Audita un repo con el juez de Root y el reporte de gitleaks. Escribe la auditoría en `--salida`.
     Auditar {
@@ -1315,6 +1327,75 @@ mod tests {
                         reusar_veredictos, ..
                     },
             } => assert!(reusar_veredictos),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_evaluar_revisor_parsea_en_falso_por_defecto() {
+        let cli =
+            Cli::try_parse_from(["r00t", "oraculo", "evaluar", "--tarea", "t", "--repo", "r"])
+                .expect("oraculo evaluar parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Evaluar {
+                        revisor,
+                        revisor_todo,
+                        ..
+                    },
+            } => assert!(!revisor && !revisor_todo),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_evaluar_con_revisor_y_revisor_todo_parsea_los_dos() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--revisor",
+            "--revisor-todo",
+        ])
+        .expect("oraculo evaluar con los dos revisores parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Evaluar {
+                        revisor,
+                        revisor_todo,
+                        ..
+                    },
+            } => assert!(revisor && revisor_todo),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_validar_revisor_parsea() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "x",
+            "--revisor-todo",
+        ])
+        .expect("oraculo validar con --revisor-todo parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Validar {
+                        revisor,
+                        revisor_todo,
+                        ..
+                    },
+            } => assert!(!revisor && revisor_todo),
             otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
         }
     }

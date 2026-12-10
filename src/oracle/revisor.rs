@@ -1,6 +1,3 @@
-// Se quita cuando el revisor se conecta a `evaluar` (parte 5)
-#![allow(dead_code)]
-
 //! Impacto de cada trozo del cambio: qué tanto puede mover la nota un cambio dado, sin LLM.
 //! Un trozo es un rango de líneas cambiadas del archivo nuevo, con su texto anterior y posterior.
 

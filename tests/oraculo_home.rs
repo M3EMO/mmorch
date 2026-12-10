@@ -111,6 +111,8 @@ fn oraculo_home_evaluar_y_llamadas_escriben_solo_en_su_home() {
         memo: None,
         reuso: None,
         target: Target::Ninguno,
+        revisor: false,
+        revisor_todo: false,
     };
     let _ = evaluar(repo.path(), &tarea, &opciones);
     let despues = gates(b.path());
