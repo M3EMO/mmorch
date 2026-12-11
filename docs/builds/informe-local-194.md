@@ -10,7 +10,7 @@ Base: 1c9c161 (Z10, con la Tarea 193). Rama `laptop/tarea-194`. Sin push. `ROOT_
 | 2a06b81 | Parte 2: `r00t oraculo inyectar` (`src/cli.rs`, `src/lib.rs`, `src/oracle/mod.rs`, `tests/oraculo_inyectar.rs`) |
 | (este) | Informe |
 
-El hook de pre-commit pasó en los dos commits al primer intento: no hubo fallo de tiempo.
+El hook pasó al primer intento en las partes 1 y 2. En el commit del informe falló un test de `tests/red_builder.rs` (1 de 25, sin nombre capturado, solo ese): se reintentó el commit una vez y pasó. No se tocó código.
 
 ## 2. Rojo y verde
 
