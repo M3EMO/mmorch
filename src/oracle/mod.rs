@@ -11,6 +11,7 @@ pub mod descarga;
 pub mod eficiencia;
 pub mod entrega;
 pub mod evidencia;
+pub mod guarda_config;
 pub mod historial;
 pub mod informe;
 mod inicial;
@@ -832,6 +833,17 @@ fn evaluar_con(
         .filter(|_| partes.juez_config)
         .map(Medido::nuevo);
     let juez_config_ref = juez_config.as_ref().map(|m| m as &dyn ModeloJuez);
+    // La guarda de configuración (Tarea 190) va antes de la descarga: un `.cargo/config` que el builder cambió
+    // podría redirigir la red. Con cambios, la evaluación corta sin llamar a ningún juez ni correr suites.
+    let cambios = guarda_config::revisar(&tarea.dir.join("bootstrap"), &repo_copia);
+    if !cambios.is_empty() {
+        let motivo = guarda_config::motivo(&cambios);
+        let mut v = sin_veredicto(&repo, tarea, &colab, cambios, avisos, rubricas, &motivo);
+        v.ambiguedades = ambiguedades.clone();
+        v.commit = identidad.clone();
+        let v = veredicto_de_corte(v, descarga::Corte::Otro, tarea, &deps.reglas, deps.rubricas)?;
+        return Ok(con_costo(v, &juez_config));
+    }
     // La descarga va antes de cualquier suite: es la única fase con red (decisión 17). Sin parte que la
     // necesite, no corre: no hay cachés, base de RustSec ni imágenes base (Tarea 12).
     let (preparacion, imagenes) = if partes.descarga {
@@ -10902,6 +10914,91 @@ mod tests {
                 && h.detalle.contains("innecesaria")),
             "{:?}",
             v.hallazgos
+        );
+    }
+
+    /// Tarea de Rust con `bootstrap/` y un repo que agrega `.cargo/config.toml`: el builder cambió la configuración.
+    fn tarea_y_repo_con_config_agregada(base: &Path) -> (Tarea, PathBuf) {
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base, false);
+        let repo = repo_rust(base, LOCK_SANO);
+        fs::create_dir_all(repo.join(".cargo")).expect(".cargo");
+        fs::write(repo.join(".cargo/config.toml"), "[net]\nretry = 9\n").expect("config");
+        (tarea, repo)
+    }
+
+    #[test]
+    fn guarda_config_con_cambio_corta_antes_de_correr_y_de_juzgar() {
+        let base = tempfile::tempdir().expect("base");
+        let (tarea, repo) = tarea_y_repo_con_config_agregada(base.path());
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let juez_config = JuezFalso::con("no se usa", 0.5);
+        let correr = |_: &contenedor::Ejecucion| -> Result<contenedor::Resultado, ErrorOraculo> {
+            panic!("la guarda corta antes de correr suites")
+        };
+        let fabrica = |_: &Preparada| -> Box<dyn EjecutorHerramienta> {
+            panic!("la guarda corta antes de armar herramientas")
+        };
+        let deps = Dependencias {
+            juez_config: Some(&juez_config),
+            ..deps_de(&correr, &fabrica)
+        };
+        let v = evaluar_con(&repo, &tarea, &opciones(&home), deps).expect("evalúa");
+        assert_eq!(
+            juez_config.llamadas(),
+            0,
+            "el juez de configuración no se llama"
+        );
+        let guarda: Vec<&Hallazgo> = v
+            .hallazgos
+            .iter()
+            .filter(|h| h.fuente == Fuente::Sonda("guarda_config".into()))
+            .collect();
+        assert_eq!(guarda.len(), 1, "{:?}", v.hallazgos);
+        assert_eq!(guarda[0].dimension, Dimension::Entrega);
+        assert_eq!(guarda[0].severidad, 3);
+        assert_eq!(guarda[0].cita, ".cargo/config.toml");
+        let motivo = "el builder cambió la configuración que corre los tests: .cargo/config.toml";
+        assert_eq!(v.puntajes.len(), 9, "{:?}", v.puntajes);
+        for p in &v.puntajes {
+            assert_eq!(
+                p.sin_veredicto.as_deref(),
+                Some(motivo),
+                "{:?}",
+                p.dimension
+            );
+        }
+    }
+
+    #[test]
+    fn guarda_config_sin_cambios_deja_el_flujo_normal() {
+        let base = tempfile::tempdir().expect("base");
+        let tarea = tarea_rust_con_bootstrap_manifiesto(base.path(), false);
+        let repo = repo_rust(base.path(), LOCK_SANO);
+        let home = home_con_cache(base.path(), LOCK_SANO);
+        let correr = correr_suites(JUNIT_CONTRATO);
+        let fabrica = herramientas(&[]);
+        let v = evaluar_con(&repo, &tarea, &opciones(&home), deps_de(&correr, &fabrica))
+            .expect("evalúa");
+        assert!(
+            v.hallazgos
+                .iter()
+                .all(|h| h.fuente != Fuente::Sonda("guarda_config".into())),
+            "{:?}",
+            v.hallazgos
+        );
+        assert!(
+            v.puntajes.iter().all(|p| !p
+                .sin_veredicto
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("el builder cambió")),
+            "{:?}",
+            v.puntajes
+        );
+        // El flujo llegó a las suites: Funciona tiene valor.
+        assert_eq!(
+            puntaje_de_prueba(&v, Dimension::Funciona).sin_veredicto,
+            None
         );
     }
 
