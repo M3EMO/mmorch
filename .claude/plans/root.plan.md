@@ -21868,3 +21868,182 @@ Con a, el riesgo es medir el ruteo en solo 13 pares. La cota de Wilson de esa p�
 7. Correr `ataque_d5.py`, `casos_d5.py` y `sellar_d5.py`. Escribir el sha256 del final en el registro.
 8. Con la respuesta de P153, pedir al planner el brief de la Tarea 195.
 9. Seguir con los pasos 5 a 7 de la vuelta 144.
+
+## Vuelta 146 (2026-12-11): la Tarea 195, la Tarea 192 y las entradas pendientes
+
+Fuentes: las vueltas 143 a 145, las últimas 40 líneas de `registro.md`, los informes de las Tareas 190, 191, 193 y 194, la copia filtrada `informe-d5.filtrado.md` y el código de Z12 (`752794bc`). Ese código incluye `revisor.rs`, `validez.rs`, `mod.rs`, `juez.rs`, `mutacion.rs`, `eficiencia.rs` y `corre/args.rs`. No corrí podman, r00t, Colab ni una API. No leí `oculto/`, `junit/`, `mineria-d5/informe-d5.md` ni nada de `d5/` con nombres del final.
+
+**Decisión del usuario sobre P153, textual:** "a) Solo revisor en D5 (Recommended)".
+
+### 1. Los briefs
+
+**`docs/builds/brief-local-195.md` arranca desde Z12 = `752794bc`.** Suma siete partes:
+1. `--solo-revisor` en `evaluar` y `validar`: solo el revisor, sin podman, sin tests ni mutación.
+2. `--revisor-focos ruteo|general|cuatro`: los brazos H1 y H4 del ajuste, más el ruteo de producción. Con `ruteo`, la huella no cambia. El final corre con `ruteo`, porque solo esa huella abre la compuerta en producción.
+3. `--revisor-cupo <dir>`: un `ModeloJuez` que escribe pedidos y lee respuestas. El modelo se llama `cupo:<alias>`.
+4. `tools/revisor-cupo.sh`: el orquestador corre `claude -p` sobre cada pedido, sin herramientas, de a uno.
+5. `SaltadoPorFallo` en la cobertura. `--calibrar-revisor` da `pasa = false` con un fallo o con una huella del cupo.
+6. El gate de citas cortas, solo en `revisor.rs`.
+7. `--calibrar-revisor` exige un revisor.
+
+**Por qué el modelo del cupo lleva el prefijo `cupo:`.** La huella del revisor incluye el modelo. Con el prefijo, una calibración por cupo nunca abre la compuerta de la Tarea 193. P152 a pide que la cifra que decide salga por API. El prefijo lo garantiza por construcción, y la parte 5 lo repite con un motivo explícito.
+
+**Por qué la marca es determinista solo en el cupo.** La clave de cada pedido es el hash del prompt. Con una marca al azar, la segunda pasada no encontraría su respuesta. La marca sale del hash del propio usuario, así que el código revisado no puede predecirla. La vía API sigue con la marca al azar.
+
+**`docs/builds/brief-local-192.md` arranca desde `laptop/base-192`:** Z12 más un commit de fixtures del orquestador. Suma tres partes:
+1. **R4:** el diagnóstico del mutante pedido de chrono, con el reporte real como fixture. El arreglo depende de la causa.
+2. **R5:** mutantes de cuerpo de función, solo en el caso "el cambio no tiene código que mutar". Entra solo si la lista da 2 pares o más.
+3. **D:** cada corrida de Eficiencia compara `Instant` con `/proc/uptime`. Un salto de más de 1 s descarta la corrida. `/proc/uptime` equivale a `CLOCK_BOOTTIME` y evita sumar `libc`.
+
+**La 192 espera datos.** Su Sección 0 la completa el orquestador con dos corridas a 0 USD: la lista de mutantes de R5 y un `validar` de chrono con Z12. Z12 ya guarda los reportes de cargo-mutants (V2 de la 191).
+
+**Las dos tareas pueden construirse a la vez en Colab.** La 195 no toca `mutacion.rs` ni `eficiencia.rs`. La 192 no toca `mod.rs`, `validez.rs`, `revisor.rs` ni la CLI. La 195 se mezcla primero, porque destraba el ajuste de D5.
+
+### 2. Las entradas pendientes
+
+#### 2.1. Las 14 preguntas del informe de la 193
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | Campos `cobertura_revisor` y `huella_revisor` en `Veredicto` | Se aceptan. El brief los pedía, y salen con `skip_serializing_if`. |
+| 2 | Literales de test en `calibra.rs` | Se aceptan. La cláusula de tests de otros archivos los cubre. |
+| 3 | `es_del_revisor` en `informe.rs` | Se acepta. Sin el filtro, un revisor sin compuerta cambiaba el informe. |
+| 4 | Un trozo con solo `///` da Nulo | Se acepta. Ninguno de los dos se revisa. |
+| 5 | Mutante por línea y líneas vacías | Se acepta. La lectura literal dejaría casi ningún trozo alcanzado. |
+| 6 | Cuatro focos en cuatro llamadas | Se acepta. Es la forma que midió V3. La 195 suma `--revisor-focos` para medir H1 contra H4. |
+| 7 | Un error del modelo marca `SaltadoPorTope` | Se corrige en la 195, parte 5: `SaltadoPorFallo`. |
+| 8 | Citas de menos de 8 caracteres | Se corrige en la 195, parte 6. Los inyectados de D5 cambian literales en líneas cortas. |
+| 9 | Las métricas excluyen hallazgos previos | Se acepta. Un hallazgo previo no decide, así que tampoco cuenta. |
+| 10 | Un `validez.json` viejo lee ceros | Sin cambio. `controles = 0` ya dice "sin medir". El lector usa esa regla. |
+| 11 | Constante duplicada entre `informe.rs` y `validez.rs` | Sin cambio ahora. Entra la próxima vez que una tarea toque `informe.rs`. Prioridad 3. |
+| 12 | `--calibrar-revisor` sin revisor | Se corrige en la 195, parte 7. |
+| 13 | Falsos aciertos de la sonda por `ignore` | Se acepta. Severidad 2, no bloquea. Los controles de D4 dirán la tasa. |
+| 14 | Proceso de subagentes | Sin cambio. Las reglas de temporales ya están en cada brief. |
+
+Dos puntos de "sin probar" de la 193 quedan así:
+- **`--revisor` en producción, con podman y API,** se prueba en el paso 9 de la sección 6, sobre D4.
+- **La compuerta lee `root_home()`, no el `home` de las opciones.** Con `ROOT_HOME` exportado, las dos rutas coinciden. El orquestador siempre exporta `ROOT_HOME`. Prioridad 3.
+
+#### 2.2. Las preguntas del informe de la 194
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | `defecto` lleva el nombre de la variante | Se acepta. `inyectar_d5.py` ya lo usa así. |
+| 2 | `pub(crate) mod cambios` | Se acepta. Es el cambio mínimo. |
+| 3 | `tests/oraculo_inyectar.rs` nuevo | Se acepta. Un test de integración corre el binario. |
+| 4 | `oraculo inyectar` no valida `ROOT_HOME` | Se acepta. El comando no lee `ROOT_HOME`. |
+| 5 | E/S sale como `Error::Uso` | Se acepta. |
+| 6 | El primer entero válido | Se acepta. Un `255u8` que no compila cae en el filtro F2P. |
+
+#### 2.3. Las preguntas del informe de la 190
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | La guarda corta toda la evaluación | Se acepta. Una configuración manipulada invalida toda medición, no solo Funciona. |
+| 2 | El informe no reconoce el corte de la guarda | Entra en la Tarea 196. |
+| 3 | El gitlink del repo anidado | Se acepta. El test con el gitlink es la prueba correcta. |
+| 4 | El commit inicial sale de la raíz de `HEAD` | Se corrige en la Tarea 196: la corrida guarda su commit inicial. Una rama huérfana anula hoy la reposición. |
+| 5 | Casos de git hostil sin test | Entran en la Tarea 196: `.claude` como symlink y el error de reposición. |
+| 6 | `Cargo.toml` ilegible o symlink | Se acepta. |
+| 7 | El invariante usa el fixture `repo-rust` | Se acepta. |
+| 8 | Restos `probe-*` en `/tmp` | Sin cambio. Quedaron en la VM de Colab, que ya no existe. |
+
+#### 2.4. Las 7 preguntas del informe de la 191
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | `listado.json` se guarda aunque no parsee | Se acepta. Sirve para diagnosticar. |
+| 2 | Reevaluar sobrescribe la evidencia | Se acepta. |
+| 3 | `outcomes.json` trae rutas y líneas | Se acepta. No trae nombres de test. |
+| 4 | Sin evidencia de mutación en la calibración | Se acepta. Así la calibración no cambia. |
+| 5 | El test fija `seguridad: 0.8` | Se acepta. |
+| 6 | `penal` da peso 1 con `impacto` vacío | **Sin cambio.** `penal` es de las sondas nativas, no del juez. Un hallazgo nativo de severidad 2 o más sin requisito debe restar algo. Cambiarlo movería huellas de calibración. Los hallazgos del juez con `impacto` vacío ya pesan 0 en `informe.rs`. |
+| 7 | Un subagente escribió en `/tmp` | Sin cambio. La regla ya está en cada brief. |
+
+#### 2.5. Las 14 preguntas del armado de D5
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | Sumar la reserva antes de podman | Sí. El orquestador ya la sumó el 2026-12-11 a las 18:38. |
+| 2 | `--base-de C^` para el oculto inyectado | Se acepta. Sobre C, el diff de tests no entra. |
+| 3 | Ruta de `r00t-inyector.txt` | Se acepta `~/.cache/root-wt/d5/`. |
+| 4 | `verificar_d5.py` imprime nombres del final | Sin cambio. Su salida va a un archivo `.sellado.out` que nadie abre. |
+| 5 | `entra_d5.py` y el enlace `d4e-` temporal | Se aceptan. |
+| 6 | Cuándo presta una fuente su cupo | Se acepta. |
+| 7 | Mitad y mitad no es una cuota | Se acepta. Hoy hay 40 de comportamiento y 26 literales. El informe de la calibración da el recall por tipo de defecto. |
+| 8 | Una falla de infraestructura cuenta como par fallido | **Cambio, sin código.** El orquestador vuelve a encolar a mano, una vez, un par con falla de infraestructura, y lo anota. Los minados escasean. La suite de la 193 ya falló por red. |
+| 9 | `d5/descartados.jsonl` | Se acepta. |
+| 10 | Features de un test dentro de `src/` | Se acepta. F2P descarta lo que no compila. |
+| 11 | `defectos.toml` conserva `linea` | Se acepta. La 191 lo exige. |
+| 12 | `spec_d5.py` puede quitar de más | Se acepta. Quitar de más baja información, no la filtra. |
+| 13 | Archivos abiertos después del sellado | Alcanza, con una regla: el planner y los builders nunca leen `mineria-d5/` ni `d5/`. Solo reciben conteos o copias filtradas. |
+| 14 | Orden de las reservas por la semilla | Se acepta. |
+
+**Un defecto de la copia filtrada.** El filtro reemplaza también dentro de palabras comunes. El orquestador cambia el filtro a palabra entera antes de la próxima copia.
+
+#### 2.6. Las entradas 5 a 9
+
+| # | Entrada | Decisión |
+|---|---|---|
+| 5 | `root-builder:1` no trae rustfmt ni clippy | Entra en la Tarea 196: `imagenes/builder/Containerfile` suma `rustup component add rustfmt clippy`, y la imagen pasa a `root-builder:2`. El oráculo no usa rustfmt, así que D4 no cambia. Un builder con hooks de formato sí lo necesita. |
+| 6 | La vía API de `claude` con SCRUB pide `--allowedTools` | **Sin cambio en Root ahora.** `r00t corre` usa hoy solo el login de cupo. `env_del_builder` nunca pasa una clave de API, y Root no fija SCRUB. La regla queda escrita para la tarea que sume la vía API al builder: `args_claude` pasa una lista `--allowedTools` explícita, y la imagen trae socat y bubblewrap. |
+| 7 | `[alcance]` en los 6 pares de D4 que faltan | El orquestador lo escribe a 0 USD antes del `validar` de chrono de la 192. Son chrono, clap-de89, clap-e962, json-236, tracing-37 y tracing-5cd4. Así los reportes de R4 salen con la configuración final. |
+| 8 | Graft pasa de `### T1` a `### Tarea 1` | Sin cambio en Root. El oráculo de la Tarea 16b ya exige `Tarea` y un id que empieza con dígito. El plan de Graft ahora cumple esa regla. El orquestador puede leer el plan real de Graft con la referencia del oráculo como prueba extra, fuera del oculto. |
+| 9 | Colab termina la sesión si la laptop se suspende | El orquestador lanza cada builder de Colab y cada noche de podman bajo `systemd-inhibit --what=sleep:idle:handle-lid-switch --mode=block`. Si polkit lo niega, vuelve la regla de la tapa abierta. Los 3 reintentos de subida quedan. Un bundle parcial cada 30 minutos queda anotado, con prioridad 3. |
+
+### 3. La Tarea 196, sin brief todavía
+
+La Tarea 196 junta cuatro arreglos chicos. Ninguno frena la calibración.
+1. `root-builder:2` con rustfmt y clippy.
+2. La corrida guarda su commit inicial. `reponer_configuracion` lo lee de ahí, no de la raíz de `HEAD`.
+3. `linea_suites_no_corrieron` reconoce el corte de la guarda de configuración.
+4. Tests de reposición con `.claude` como symlink y con un error de escritura.
+
+**Prioridad 2.** Va antes de la primera corrida de `r00t corre` con un builder que no sea de Graft. La Tarea 16 puede correr antes: su builder no busca romper la reposición.
+
+### 4. El orden de podman
+
+Podman es el cuello de botella. Este es el orden:
+1. La lista de mutantes de R5. Tarda minutos.
+2. El `validar` de chrono con Z12, sin juez. Tarda de 2 a 3 horas. Destraba la 192.
+3. La verificación F2P de D5, de noche, de a uno. Tarda de 27 a 35 horas. Destraba el ajuste.
+4. La suite de cada cadena mezclada: 195 y después 192.
+5. La Tarea 16, en el hueco que acuerde Graft. Graft también usa podman para G28.
+
+Antes de cada noche, el orquestador mira `df` y frena con menos de 20 GB libres.
+
+### 5. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Qué falta |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Z9 da orden 0,462 sin juez y 0,538 con juez, contra 1,0. Recall por par 5/13 = 0,38, contra 0,8. El revisor no calibró. Kappa por dimensión sin medir: falta `casos/ciego/clave.toml`. La 192 puede sumar hasta 3 pares; el revisor calibrado, hasta 5 más. |
+| 2. Graft | **Sin medir** | La 190 ya está mezclada. La Tarea 16 espera el hueco de podman que acuerde Graft. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con código 0 el 2026-12-07. El orquestador lo repite después de mezclar la 195. |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | P153 a mueve la pérdida del ruteo de D5 a D4. Esa medición sigue escrita: `recall_perdido_por_ruteo` con `--revisor-todo` sobre los 13 pares. |
+
+### 6. Pregunta para el usuario
+
+**Esta vuelta no necesita P154.** Ningún paso gasta más que lo aprobado:
+- el ajuste corre por cupo, a 0 USD de API;
+- el final de D5 cuesta cerca de 1 USD, dentro del tope de 5 de P152 a;
+- `validar` en D4 sigue con el tope de 1 USD de P147 a;
+- los dos builders cuestan cerca de 0,1 unidades de Colab, dentro del tope de 50.
+
+**Un riesgo para una pregunta futura.** Los minados del final pueden quedar cortos: el tope de 6 por repo deja 17, antes de podman. Si el final queda con menos de 30 pares válidos, la vuelta siguiente trae P154 con opciones.
+
+### 7. Pasos del orquestador
+
+1. Lanzar la Tarea 195 con `docs/builds/brief-local-195.md`, desde Z12 = `752794bc`, bajo `systemd-inhibit`.
+2. Escribir `[alcance]` en los 6 pares de D4 que faltan. Cuesta 0 USD.
+3. Correr la lista de mutantes de R5 y el `validar` de chrono con Z12, sin juez. Copiar los reportes a `tests/fixtures/mutacion/` en `laptop/base-192`. Completar la Sección 0 de `docs/builds/brief-local-192.md`.
+4. Lanzar la Tarea 192 desde `laptop/base-192`, bajo `systemd-inhibit`.
+5. Correr la verificación F2P de D5 de noche, de a uno. Volver a encolar una vez cada par con falla de infraestructura.
+6. Mezclar la 195 como Z13 y correr su suite con podman. Repetir `sin_mmorch.py`. Mezclar la 192 sobre Z13 como Z14 y correr su suite.
+7. En `home-d5`, sumar `[ruteo.revisa]` con `claude-haiku-5-5` y `[precios.claude-haiku-5-5]` a 0,10 y 0,50 USD por millón. El final lo necesita.
+8. Correr el ajuste por cupo sobre tres copias de los casos de ajuste, una por valor de `--revisor-focos`: `ruteo`, `general` y `cuatro`. Cada copia sigue este ciclo: `validar --solo-revisor --revisor-cupo`, después `tools/revisor-cupo.sh`, y repetir hasta que no queden pendientes.
+9. Elegir el brazo de mejor orden. Ante un empate, gana el más barato. Si gana `ruteo`, escribir en el registro su huella con `claude-haiku-5-5`. Desde ahí, el prompt y el ruteo quedan congelados.
+   - **Si gana `general` o `cuatro`,** la huella de ese brazo no coincide con la de `evaluar --revisor`. La compuerta nunca se abriría en producción. El orquestador pide al planner una tarea chica que haga de ese brazo el ruteo de producción. El final espera esa tarea.
+10. Correr `ataque_d5.py`, `casos_d5.py` y `sellar_d5.py`. Escribir el sha256 del final en el registro.
+11. Abrir el final una vez y correr `validar --solo-revisor --calibrar-revisor` por API, con `--revisor-focos ruteo`.
+12. Correr `validar` en D4 sin juez, con juez y con `--revisor-todo`. El tope sigue en 1 USD. Así se miden la 192 y la pérdida del ruteo.
+13. Pedir al planner el brief de la Tarea 196.
