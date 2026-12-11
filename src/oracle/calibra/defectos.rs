@@ -124,6 +124,7 @@ pub(super) fn evaluar_copia_con(
         avisos: Vec::new(),
         podman: &PodmanReal,
         escenarios: &FabricaReal,
+        revisor: None,
     };
     let opciones = OpcionesOraculo {
         timeout: TIMEOUT,
@@ -133,6 +134,8 @@ pub(super) fn evaluar_copia_con(
         memo,
         reuso: None,
         target,
+        revisor: false,
+        revisor_todo: false,
     };
     evaluar_con(repo, tarea, &opciones, deps).expect("la evaluación da veredicto")
 }

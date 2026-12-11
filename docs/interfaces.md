@@ -923,7 +923,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -955,6 +955,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -1654,6 +1674,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "$ref": "#/$defs/RegistroConfig"
       }
     },
+    "revisor": {
+      "description": "Sección `[revisor]`: topes del revisor de código.",
+      "$ref": "#/$defs/Revisor",
+      "default": {
+        "alto_con_mutacion": false,
+        "max_hallazgos_llamada": 5,
+        "max_tokens_entrada": 60000,
+        "tope_usd_lado": 0.05
+      }
+    },
     "ruteo": {
       "$ref": "#/$defs/Ruteo",
       "default": {
@@ -1943,6 +1973,38 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         }
       }
     },
+    "Revisor": {
+      "description": "Sección `[revisor]`: topes y opciones del revisor de código.",
+      "type": "object",
+      "properties": {
+        "alto_con_mutacion": {
+          "description": "Si es `true`, un hallazgo alto también se revisa cuando hay mutación.",
+          "type": "boolean",
+          "default": false
+        },
+        "max_hallazgos_llamada": {
+          "description": "Máximo de hallazgos que el revisor puede devolver en una llamada.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 5,
+          "minimum": 0
+        },
+        "max_tokens_entrada": {
+          "description": "Máximo de tokens de entrada que el revisor manda en una llamada.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60000,
+          "minimum": 0
+        },
+        "tope_usd_lado": {
+          "description": "Tope de gasto en USD por cada lado (entrada y salida) de una revisión.",
+          "type": "number",
+          "format": "double",
+          "default": 0.05
+        }
+      },
+      "additionalProperties": false
+    },
     "Ruteo": {
       "description": "Sección `[ruteo]`: modelo por rol cuando la vía es API, y equivalente de API de cada alias de cupo.",
       "type": "object",
@@ -1985,6 +2047,17 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
               "proveedor": "anthropic"
             }
           }
+        },
+        "revisa": {
+          "description": "Modelo del revisor de código. `None` (por defecto) deja el revisor apagado.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModeloApi"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "verifica": {
           "$ref": "#/$defs/ModeloApi",
@@ -2530,6 +2603,25 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "severidad"
       ]
     },
+    "CoberturaRevisor": {
+      "description": "Cobertura del revisor sobre todos los trozos del cambio.",
+      "type": "object",
+      "properties": {
+        "revisar_todo": {
+          "type": "boolean"
+        },
+        "trozos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntradaCobertura"
+          }
+        }
+      },
+      "required": [
+        "trozos",
+        "revisar_todo"
+      ]
+    },
     "Confianza": {
       "description": "Lo que el veredicto no mide del todo: cuánto pesa la decisión (decisión 16). Sus campos salen del\n`Veredicto`, salvo `evidencia_visible`, que también lee la tarea.",
       "type": "object",
@@ -2782,6 +2874,54 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "pruebas"
       ]
     },
+    "EntradaCobertura": {
+      "description": "Una fila de la cobertura: lo que el revisor hizo, o no hizo, con un trozo.",
+      "type": "object",
+      "properties": {
+        "alcanzado_por_mutacion": {
+          "type": "boolean"
+        },
+        "archivo": {
+          "type": "string"
+        },
+        "desde": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "estado": {
+          "$ref": "#/$defs/EstadoTrozo"
+        },
+        "hallazgos": {
+          "description": "Hallazgos del revisor que cayeron en este trozo. Arranca en 0 (lo llena la parte 4).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hasta": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "impacto": {
+          "$ref": "#/$defs/Impacto"
+        },
+        "ruteo_saltaria": {
+          "description": "Lo que el ruteo habría hecho sin el modo de medición: true si habría saltado el trozo\n(por impacto o por mutación).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "archivo",
+        "desde",
+        "hasta",
+        "impacto",
+        "alcanzado_por_mutacion",
+        "estado",
+        "ruteo_saltaria",
+        "hallazgos"
+      ]
+    },
     "Estado": {
       "type": "string",
       "enum": [
@@ -2833,6 +2973,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "peso",
         "cumplimiento",
         "evidencia"
+      ]
+    },
+    "EstadoTrozo": {
+      "description": "Qué pasó con un trozo en la revisión.",
+      "type": "string",
+      "enum": [
+        "revisado",
+        "saltado_por_impacto",
+        "saltado_por_mutacion",
+        "saltado_por_tope"
       ]
     },
     "ExtractoGuardado": {
@@ -2887,7 +3037,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -2919,6 +3069,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -3010,6 +3180,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "linea",
         "item",
         "motivo"
+      ]
+    },
+    "Impacto": {
+      "description": "Cuánto puede mover la nota un trozo. El orden va de menor a mayor.",
+      "type": "string",
+      "enum": [
+        "nulo",
+        "bajo",
+        "medio",
+        "alto"
       ]
     },
     "Informe": {
@@ -3440,6 +3620,17 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "format": "double",
           "default": null
         },
+        "cobertura_revisor": {
+          "description": "Cobertura del revisor de código sobre los trozos del cambio. `None` si el revisor no corrió: el\nveredicto se serializa igual que antes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoberturaRevisor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "commit": {
           "type": "string"
         },
@@ -3507,6 +3698,13 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "items": {
             "$ref": "#/$defs/HallazgoDescartado"
           }
+        },
+        "huella_revisor": {
+          "description": "Huella del revisor (prompt, modelo y versión) de la revisión. `None` si el revisor no corrió.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "inestables": {
           "description": "Ids ordenados de los tests inestables del oculto. Un veredicto viejo lee vacío.",
@@ -3772,7 +3970,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -3804,6 +4002,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -4363,7 +4581,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
   ],
   "$defs": {
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -4395,6 +4613,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -5075,7 +5313,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -5107,6 +5345,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -5669,6 +5927,15 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "valor": null
       }
     },
+    "fp_control_revisor": {
+      "description": "Controles de `orden.toml` con hallazgos del revisor. Sin `orden.toml`, ceros.",
+      "$ref": "#/$defs/FpControlRevisor",
+      "default": {
+        "con_severidad_2_o_mas": 0,
+        "con_severidad_3": 0,
+        "controles": 0
+      }
+    },
     "kappa_dimension": {
       "description": "Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. `cumple`: kappa >= 0,6.",
       "type": "array",
@@ -5683,6 +5950,15 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "$ref": "#/$defs/Kappa"
       }
     },
+    "orden_revisor": {
+      "description": "Pares que el revisor ordena bien, invierte o empata. Sin `orden.toml`, ceros.",
+      "$ref": "#/$defs/OrdenRevisor",
+      "default": {
+        "bien": 0,
+        "empates": 0,
+        "invertidos": 0
+      }
+    },
     "pares": {
       "description": "Un detalle por par de `orden.toml`, en su orden. Vacío sin `orden.toml` o sin pares.",
       "type": "array",
@@ -5692,7 +5968,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       }
     },
     "recall": {
-      "description": "Fracción de defectos reales que Root encuentra: hallazgo con `archivo` y `linea` a ±3, o test rojo.\nUmbral 0,8.",
+      "description": "Fracción de defectos reales que Root encuentra: hallazgo con `archivo` y `linea` a ±3, o test rojo.\nUn hallazgo del revisor cuenta solo con la compuerta de `calibracion-revisor.json` abierta para el\nveredicto (ver `compuerta_abierta`). Umbral 0,8.",
       "$ref": "#/$defs/Metrica"
     },
     "recall_linea": {
@@ -5705,6 +5981,56 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "motivo": "validez.json anterior: métrica no medida",
         "umbral": null,
         "valor": null
+      }
+    },
+    "recall_perdido_por_ruteo": {
+      "description": "De los bloques con hallazgo del revisor, la fracción cuyo hallazgo cae en un trozo que el ruteo habría\nsaltado. Solo con `revisar_todo`. Sin umbral.",
+      "$ref": "#/$defs/Metrica",
+      "default": {
+        "aciertos": null,
+        "casos": 0,
+        "cumple": null,
+        "motivo": "validez.json anterior: métrica no medida",
+        "umbral": null,
+        "valor": null
+      }
+    },
+    "recall_por_fuente": {
+      "description": "Recall de cada fuente: un bloque cuenta para una fuente si un hallazgo suyo cae en su rango. Sin umbral.",
+      "$ref": "#/$defs/RecallPorFuente",
+      "default": {
+        "juez": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        },
+        "mutacion": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        },
+        "revisor": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        },
+        "sonda": {
+          "aciertos": null,
+          "casos": 0,
+          "cumple": null,
+          "motivo": "validez.json anterior: métrica no medida",
+          "umbral": null,
+          "valor": null
+        }
       }
     },
     "recall_test": {
@@ -5926,8 +6252,37 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "criterio"
       ]
     },
+    "FpControlRevisor": {
+      "description": "Controles de `orden.toml` con hallazgos del revisor (no previos). Un control es el lado `mejor` de un par.",
+      "type": "object",
+      "properties": {
+        "con_severidad_2_o_mas": {
+          "description": "Controles con al menos un hallazgo del revisor de severidad >= 2.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "con_severidad_3": {
+          "description": "Controles con al menos un hallazgo del revisor de severidad 3. Están también en `con_severidad_2_o_mas`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "controles": {
+          "description": "Controles distintos (tarea y `mejor`).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "controles",
+        "con_severidad_2_o_mas",
+        "con_severidad_3"
+      ]
+    },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -5959,6 +6314,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -6095,6 +6470,63 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       "required": [
         "casos"
       ]
+    },
+    "OrdenRevisor": {
+      "description": "Pares de `orden.toml` según cuántos hallazgos del revisor (severidad >= 2, no previos) tiene cada lado.",
+      "type": "object",
+      "properties": {
+        "bien": {
+          "description": "El `peor` tiene más hallazgos que el `mejor`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "empates": {
+          "description": "Igual número de hallazgos en los dos lados.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "invertidos": {
+          "description": "El `mejor` tiene más hallazgos que el `peor`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "bien",
+        "invertidos",
+        "empates"
+      ]
+    },
+    "RecallPorFuente": {
+      "description": "Recall de cada fuente sobre los bloques de `defectos.toml`. Cada `Metrica` es una fracción sin umbral.",
+      "type": "object",
+      "properties": {
+        "juez": {
+          "description": "Juez con modelo.",
+          "$ref": "#/$defs/Metrica"
+        },
+        "mutacion": {
+          "description": "Fuente `cargo-mutants`.",
+          "$ref": "#/$defs/Metrica"
+        },
+        "revisor": {
+          "description": "Revisor de código con severidad >= 2 y no previo.",
+          "$ref": "#/$defs/Metrica"
+        },
+        "sonda": {
+          "description": "Cualquier otra sonda.",
+          "$ref": "#/$defs/Metrica"
+        }
+      },
+      "required": [
+        "mutacion",
+        "sonda",
+        "juez",
+        "revisor"
+      ]
     }
   }
 }
@@ -6132,6 +6564,17 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ],
       "format": "double",
       "default": null
+    },
+    "cobertura_revisor": {
+      "description": "Cobertura del revisor de código sobre los trozos del cambio. `None` si el revisor no corrió: el\nveredicto se serializa igual que antes.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CoberturaRevisor"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "commit": {
       "type": "string"
@@ -6200,6 +6643,13 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       "items": {
         "$ref": "#/$defs/HallazgoDescartado"
       }
+    },
+    "huella_revisor": {
+      "description": "Huella del revisor (prompt, modelo y versión) de la revisión. `None` si el revisor no corrió.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "inestables": {
       "description": "Ids ordenados de los tests inestables del oculto. Un veredicto viejo lee vacío.",
@@ -6377,6 +6827,25 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "aviso",
         "objeto",
         "severidad"
+      ]
+    },
+    "CoberturaRevisor": {
+      "description": "Cobertura del revisor sobre todos los trozos del cambio.",
+      "type": "object",
+      "properties": {
+        "revisar_todo": {
+          "type": "boolean"
+        },
+        "trozos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntradaCobertura"
+          }
+        }
+      },
+      "required": [
+        "trozos",
+        "revisar_todo"
       ]
     },
     "Confianza": {
@@ -6631,6 +7100,54 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "pruebas"
       ]
     },
+    "EntradaCobertura": {
+      "description": "Una fila de la cobertura: lo que el revisor hizo, o no hizo, con un trozo.",
+      "type": "object",
+      "properties": {
+        "alcanzado_por_mutacion": {
+          "type": "boolean"
+        },
+        "archivo": {
+          "type": "string"
+        },
+        "desde": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "estado": {
+          "$ref": "#/$defs/EstadoTrozo"
+        },
+        "hallazgos": {
+          "description": "Hallazgos del revisor que cayeron en este trozo. Arranca en 0 (lo llena la parte 4).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hasta": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "impacto": {
+          "$ref": "#/$defs/Impacto"
+        },
+        "ruteo_saltaria": {
+          "description": "Lo que el ruteo habría hecho sin el modo de medición: true si habría saltado el trozo\n(por impacto o por mutación).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "archivo",
+        "desde",
+        "hasta",
+        "impacto",
+        "alcanzado_por_mutacion",
+        "estado",
+        "ruteo_saltaria",
+        "hallazgos"
+      ]
+    },
     "Estado": {
       "type": "string",
       "enum": [
@@ -6684,6 +7201,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "evidencia"
       ]
     },
+    "EstadoTrozo": {
+      "description": "Qué pasó con un trozo en la revisión.",
+      "type": "string",
+      "enum": [
+        "revisado",
+        "saltado_por_impacto",
+        "saltado_por_mutacion",
+        "saltado_por_tope"
+      ]
+    },
     "ExtractoGuardado": {
       "description": "Una ventana del prompt del juez, sin su texto. `motivo` es `cambio`, `grande` o `sonda`.",
       "type": "object",
@@ -6713,7 +7240,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Fuente": {
-      "description": "Quién produjo un hallazgo: una sonda determinista o un juez con modelo.",
+      "description": "Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código\ncon modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.",
       "oneOf": [
         {
           "type": "object",
@@ -6745,6 +7272,26 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "additionalProperties": false,
           "required": [
             "Juez"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Revisor": {
+              "type": "object",
+              "properties": {
+                "modelo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "modelo"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "Revisor"
           ]
         }
       ]
@@ -6836,6 +7383,16 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "linea",
         "item",
         "motivo"
+      ]
+    },
+    "Impacto": {
+      "description": "Cuánto puede mover la nota un trozo. El orden va de menor a mayor.",
+      "type": "string",
+      "enum": [
+        "nulo",
+        "bajo",
+        "medio",
+        "alto"
       ]
     },
     "Informe": {

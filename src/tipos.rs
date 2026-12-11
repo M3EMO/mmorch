@@ -138,11 +138,13 @@ pub enum Decision {
     SinDecision,
 }
 
-/// Quién produjo un hallazgo: una sonda determinista o un juez con modelo.
+/// Quién produjo un hallazgo: una sonda determinista, un juez con modelo, o el revisor de código
+/// con modelo. Un veredicto escrito antes de `Revisor` (solo `Sonda` y `Juez`) sigue leyéndose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum Fuente {
     Sonda(String),
     Juez { modelo: String },
+    Revisor { modelo: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -535,6 +537,13 @@ pub struct Veredicto {
     /// carga o si la medición no leyó la CPU propia. Un veredicto viejo lee None.
     #[serde(default)]
     pub carga_ajena: Option<f64>,
+    /// Cobertura del revisor de código sobre los trozos del cambio. `None` si el revisor no corrió: el
+    /// veredicto se serializa igual que antes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cobertura_revisor: Option<crate::oracle::revisor::CoberturaRevisor>,
+    /// Huella del revisor (prompt, modelo y versión) de la revisión. `None` si el revisor no corrió.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub huella_revisor: Option<String>,
 }
 
 impl Default for Veredicto {
@@ -570,6 +579,8 @@ impl Default for Veredicto {
             no_compila: false,
             eficiencia_auto: Vec::new(),
             carga_ajena: None,
+            cobertura_revisor: None,
+            huella_revisor: None,
         }
     }
 }
@@ -802,6 +813,8 @@ mod tests {
             no_compila: false,
             eficiencia_auto: Vec::new(),
             carga_ajena: None,
+            cobertura_revisor: None,
+            huella_revisor: None,
         }
     }
 
@@ -914,6 +927,33 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Fuente::Sonda("bandit".into())).unwrap(),
             json!({"Sonda": "bandit"})
+        );
+    }
+
+    #[test]
+    fn tipos_fuente_revisor_ida_y_vuelta() {
+        let revisor = Fuente::Revisor {
+            modelo: "claude-sonnet-5-5".into(),
+        };
+        ida_y_vuelta(&revisor);
+        assert_eq!(
+            serde_json::to_value(&revisor).unwrap(),
+            json!({"Revisor": {"modelo": "claude-sonnet-5-5"}})
+        );
+    }
+
+    #[test]
+    fn tipos_fuente_json_viejo_sigue_leyendose() {
+        // Un veredicto escrito antes de `Revisor` tiene solo `Sonda` y `Juez`.
+        let sonda: Fuente = serde_json::from_value(json!({"Sonda": "bandit"})).unwrap();
+        assert_eq!(sonda, Fuente::Sonda("bandit".into()));
+        let juez: Fuente =
+            serde_json::from_value(json!({"Juez": {"modelo": "deepseek-reasoner"}})).unwrap();
+        assert_eq!(
+            juez,
+            Fuente::Juez {
+                modelo: "deepseek-reasoner".into()
+            }
         );
     }
 

@@ -13,8 +13,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::rubrica::{self, Rubrica};
-use super::{ErrorOraculo, evaluar_por_nombre};
-use crate::tipos::{Decision, Dimension, Estado, Fuente, TODAS_LAS_DIMENSIONES, Veredicto};
+use super::{ErrorOraculo, OpcionesOraculo, evaluar_por_nombre, evaluar_por_nombre_con};
+use crate::config;
+use crate::tipos::{
+    Decision, Dimension, Estado, Fuente, Hallazgo, TODAS_LAS_DIMENSIONES, Veredicto,
+};
+use crate::track::stats::wilson_inferior;
 
 /// Versión del formato de `validez.json`.
 pub const VERSION: u32 = 1;
@@ -93,7 +97,8 @@ pub struct Validez {
     #[serde(default)]
     pub pares: Vec<DetallePar>,
     /// Fracción de defectos reales que Root encuentra: hallazgo con `archivo` y `linea` a ±3, o test rojo.
-    /// Umbral 0,8.
+    /// Un hallazgo del revisor cuenta solo con la compuerta de `calibracion-revisor.json` abierta para el
+    /// veredicto (ver `compuerta_abierta`). Umbral 0,8.
     pub recall: Metrica,
     /// Fracción de defectos reales con hallazgo a `TOLERANCIA_LINEAS` líneas o menos. Sin umbral.
     #[serde(default = "metrica_sin_medir_vieja")]
@@ -112,8 +117,118 @@ pub struct Validez {
     pub kappa_item: Vec<Kappa>,
     /// Spearman entre el `orden` de los formularios y el orden de Root. Sin umbral.
     pub spearman: Metrica,
+    /// Recall de cada fuente: un bloque cuenta para una fuente si un hallazgo suyo cae en su rango. Sin umbral.
+    #[serde(default = "recall_por_fuente_vieja")]
+    pub recall_por_fuente: RecallPorFuente,
+    /// Controles de `orden.toml` con hallazgos del revisor. Sin `orden.toml`, ceros.
+    #[serde(default = "fp_control_revisor_vacio")]
+    pub fp_control_revisor: FpControlRevisor,
+    /// Pares que el revisor ordena bien, invierte o empata. Sin `orden.toml`, ceros.
+    #[serde(default = "orden_revisor_vacio")]
+    pub orden_revisor: OrdenRevisor,
+    /// De los bloques con hallazgo del revisor, la fracción cuyo hallazgo cae en un trozo que el ruteo habría
+    /// saltado. Solo con `revisar_todo`. Sin umbral.
+    #[serde(default = "metrica_sin_medir_vieja")]
+    pub recall_perdido_por_ruteo: Metrica,
     /// Casos que quedaron fuera o datos que faltan, con su motivo.
     pub avisos: Vec<String>,
+}
+
+/// Recall de cada fuente sobre los bloques de `defectos.toml`. Cada `Metrica` es una fracción sin umbral.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RecallPorFuente {
+    /// Fuente `cargo-mutants`.
+    pub mutacion: Metrica,
+    /// Cualquier otra sonda.
+    pub sonda: Metrica,
+    /// Juez con modelo.
+    pub juez: Metrica,
+    /// Revisor de código con severidad >= 2 y no previo.
+    pub revisor: Metrica,
+}
+
+/// Controles de `orden.toml` con hallazgos del revisor (no previos). Un control es el lado `mejor` de un par.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FpControlRevisor {
+    /// Controles distintos (tarea y `mejor`).
+    pub controles: u32,
+    /// Controles con al menos un hallazgo del revisor de severidad >= 2.
+    pub con_severidad_2_o_mas: u32,
+    /// Controles con al menos un hallazgo del revisor de severidad 3. Están también en `con_severidad_2_o_mas`.
+    pub con_severidad_3: u32,
+}
+
+/// Pares de `orden.toml` según cuántos hallazgos del revisor (severidad >= 2, no previos) tiene cada lado.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OrdenRevisor {
+    /// El `peor` tiene más hallazgos que el `mejor`.
+    pub bien: u32,
+    /// El `mejor` tiene más hallazgos que el `peor`.
+    pub invertidos: u32,
+    /// Igual número de hallazgos en los dos lados.
+    pub empates: u32,
+}
+
+/// Una cota de Wilson al 90% con su corte y si cumple.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CotaMedida {
+    pub k: u32,
+    pub n: u32,
+    /// Cota de Wilson: la superior en `fp_control_severidad_3`, la inferior en las demás.
+    pub cota: f64,
+    pub corte: f64,
+    pub cumple: bool,
+}
+
+/// Resultado de `validar --calibrar-revisor`. Se escribe en `<home>/calibracion-revisor.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CalibracionRevisor {
+    /// Huella del revisor común a los veredictos. Vacía si no hay una sola.
+    pub huella: String,
+    /// Pares de `orden.toml`.
+    pub n: u32,
+    /// Controles con severidad 3: la cota superior debe ser <= `CORTE_FP_CONTROL_SUPERIOR`.
+    pub fp_control_severidad_3: CotaMedida,
+    /// Pares con bloque: la cota inferior debe ser >= `CORTE_RECALL_PAR_INFERIOR`.
+    pub recall_par_severidad_2: CotaMedida,
+    /// Pares bien o invertidos: la cota inferior debe ser > `CORTE_ORDEN_INFERIOR`.
+    pub orden: CotaMedida,
+    /// `true` si los tres cortes cumplen y hay una sola huella.
+    pub pasa: bool,
+    /// Por qué no pasa. `None` si pasa.
+    pub motivo: Option<String>,
+}
+
+/// Corte de la cota superior de la tasa de controles con severidad 3.
+pub const CORTE_FP_CONTROL_SUPERIOR: f64 = 0.165;
+/// Corte de la cota inferior del recall por par con severidad >= 2.
+pub const CORTE_RECALL_PAR_INFERIOR: f64 = 0.35;
+/// Corte (estricto) de la cota inferior del orden bien sobre bien más invertidos.
+pub const CORTE_ORDEN_INFERIOR: f64 = 0.5;
+
+fn recall_por_fuente_vieja() -> RecallPorFuente {
+    RecallPorFuente {
+        mutacion: metrica_sin_medir_vieja(),
+        sonda: metrica_sin_medir_vieja(),
+        juez: metrica_sin_medir_vieja(),
+        revisor: metrica_sin_medir_vieja(),
+    }
+}
+
+fn fp_control_revisor_vacio() -> FpControlRevisor {
+    FpControlRevisor {
+        controles: 0,
+        con_severidad_2_o_mas: 0,
+        con_severidad_3: 0,
+    }
+}
+
+fn orden_revisor_vacio() -> OrdenRevisor {
+    OrdenRevisor {
+        bien: 0,
+        invertidos: 0,
+        empates: 0,
+    }
 }
 
 /// Detalle de un par de `orden.toml`: qué decidió Root y con qué criterio.
@@ -254,26 +369,56 @@ pub fn validar_con_opciones(
     evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
     reusar_veredictos: bool,
 ) -> Result<Validez, ErrorOraculo> {
+    validar_con_opciones_en(casos, evaluador, reusar_veredictos, &config::root_home())
+}
+
+/// Como `validar_con_opciones`, con `home` como `ROOT_HOME`: ahí se lee `calibracion-revisor.json`, que
+/// abre la compuerta del revisor. Los tests pasan una carpeta temporal.
+pub fn validar_con_opciones_en(
+    casos: &Path,
+    evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+    reusar_veredictos: bool,
+    home: &Path,
+) -> Result<Validez, ErrorOraculo> {
+    let mut ev = nueva_evaluacion(casos, evaluador, reusar_veredictos)?;
+    validar_nucleo(casos, &mut ev, huella_de_la_compuerta(home).as_deref())
+}
+
+/// Evaluaciones de `casos`, con la caché vacía. Sin la carpeta de casos, da error de uso.
+fn nueva_evaluacion<'a>(
+    casos: &Path,
+    evaluador: &'a dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+    reusar_veredictos: bool,
+) -> Result<Evaluaciones<'a>, ErrorOraculo> {
     if !casos.is_dir() {
         return Err(ErrorOraculo::Uso(format!(
             "no existe la carpeta de casos: {}",
             casos.display()
         )));
     }
-    let mut ev = Evaluaciones {
+    Ok(Evaluaciones {
         evaluador,
         cache: BTreeMap::new(),
         veredictos: casos.join("veredictos"),
         reusar: reusar_veredictos,
-    };
+    })
+}
+
+/// Mide todo con las evaluaciones dadas. `huella_aprobada` es la huella de la compuerta del revisor (`None`:
+/// cerrada).
+fn validar_nucleo(
+    casos: &Path,
+    ev: &mut Evaluaciones,
+    huella_aprobada: Option<&str>,
+) -> Result<Validez, ErrorOraculo> {
     let mut avisos = Vec::new();
     let pares = leer_orden(casos)?;
     let defectos = leer_defectos(casos)?;
     let (exactitud_orden, exactitud_orden_comun, detalle_pares) =
-        medir_orden(casos, pares.as_deref(), &mut ev)?;
-    let (recall, recall_linea, recall_test, detalle_defectos) =
-        medir_recall(casos, defectos.as_deref(), &mut ev)?;
-    let ciego = leer_paquetes(casos, &mut ev, &mut avisos)?;
+        medir_orden(casos, pares.as_deref(), ev)?;
+    let (fp_control_revisor, orden_revisor) = medir_revisor_en_pares(casos, pares.as_deref(), ev)?;
+    let medida = medir_recall(casos, defectos.as_deref(), ev, huella_aprobada)?;
+    let ciego = leer_paquetes(casos, ev, &mut avisos)?;
     let (acuerdo_decision, kappa_dimension, kappa_item, spearman) = match ciego {
         None => {
             let motivo = "falta casos/ciego/clave.toml: sin paquetes a ciegas";
@@ -299,16 +444,40 @@ pub fn validar_con_opciones(
         exactitud_orden,
         exactitud_orden_comun,
         pares: detalle_pares,
-        recall,
-        recall_linea,
-        recall_test,
-        defectos: detalle_defectos,
+        recall: medida.recall,
+        recall_linea: medida.recall_linea,
+        recall_test: medida.recall_test,
+        defectos: medida.detalle,
         acuerdo_decision,
         kappa_dimension,
         kappa_item,
         spearman,
+        recall_por_fuente: medida.por_fuente,
+        fp_control_revisor,
+        orden_revisor,
+        recall_perdido_por_ruteo: medida.perdido_por_ruteo,
         avisos,
     })
+}
+
+/// Mide `validar` con el revisor: `revisor` y `revisor_todo` van al evaluador de producción. Sin ellos, es
+/// `validar` sin revisor.
+pub fn validar_con_revisor(
+    casos: &Path,
+    reusar_veredictos: bool,
+    revisor: bool,
+    revisor_todo: bool,
+) -> Result<Validez, ErrorOraculo> {
+    let opciones = OpcionesOraculo {
+        revisor,
+        revisor_todo,
+        ..OpcionesOraculo::default()
+    };
+    validar_con_opciones(
+        casos,
+        &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, &opciones),
+        reusar_veredictos,
+    )
 }
 
 /// Arma los paquetes a ciegas de `fuentes` en `casos/ciego/`, con la semilla `semilla`. Las listas
@@ -650,12 +819,137 @@ fn distancia(defecto: &DefectoReal, linea: u32) -> u32 {
     }
 }
 
-/// `true` si el hallazgo cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango del defecto.
-fn encuentra(v: &Veredicto, defecto: &DefectoReal) -> bool {
+/// Sonda de mutación: la que `recall_por_fuente.mutacion` separa de las demás.
+const SONDA_MUTACION: &str = "cargo-mutants";
+/// Nombre del archivo que `validar --calibrar-revisor` escribe en `ROOT_HOME`. `informe.rs` lo lee.
+pub const ARCHIVO_CALIBRACION_REVISOR: &str = "calibracion-revisor.json";
+/// Motivo de `recall_perdido_por_ruteo` cuando ningún bloque tiene hallazgo del revisor.
+const MOTIVO_SIN_BLOQUE_REVISOR: &str = "el revisor no encontró ningún bloque";
+/// Motivo de `recall_perdido_por_ruteo` sin `--revisor-todo`.
+const MOTIVO_SIN_REVISAR_TODO: &str = "sin --revisor-todo: el ruteo no dejó pasar trozos saltados";
+
+/// Forma mínima de `calibracion-revisor.json` para la compuerta: solo `huella` y `pasa`.
+#[derive(Deserialize)]
+struct CompuertaLeida {
+    huella: String,
+    pasa: bool,
+}
+
+/// Huella que la calibración aprobó: la de `<home>/calibracion-revisor.json` si `pasa` es true. Sin archivo,
+/// ilegible o con `pasa` falso, `None`: la compuerta queda cerrada.
+fn huella_de_la_compuerta(home: &Path) -> Option<String> {
+    let texto = fs::read_to_string(home.join(ARCHIVO_CALIBRACION_REVISOR)).ok()?;
+    let leida: CompuertaLeida = serde_json::from_str(&texto).ok()?;
+    leida.pasa.then_some(leida.huella)
+}
+
+/// `true` si la compuerta está abierta para `v`: su huella del revisor es la que la calibración aprobó.
+fn compuerta_abierta(v: &Veredicto, huella_aprobada: Option<&str>) -> bool {
+    matches!(
+        (v.huella_revisor.as_deref(), huella_aprobada),
+        (Some(huella), Some(aprobada)) if huella == aprobada
+    )
+}
+
+/// Hallazgo del revisor que cuenta como defecto: severidad >= 2 y no previo.
+fn es_revisor_valido(h: &Hallazgo) -> bool {
+    matches!(h.fuente, Fuente::Revisor { .. }) && h.severidad >= 2 && !h.previo
+}
+
+/// `true` si el hallazgo cuenta para `recall` y `recall_linea`. Un hallazgo del revisor cuenta solo con la
+/// compuerta abierta y si es válido (`es_revisor_valido`). Los de las demás fuentes cuentan siempre.
+fn cuenta_para_recall(h: &Hallazgo, abierta: bool) -> bool {
+    match h.fuente {
+        Fuente::Revisor { .. } => abierta && es_revisor_valido(h),
+        _ => true,
+    }
+}
+
+/// `true` si el hallazgo cae en el mismo archivo que el defecto, dentro de su rango (distancia 0).
+fn dentro_del_bloque(h: &Hallazgo, defecto: &DefectoReal) -> bool {
+    normaliza(&h.archivo) == normaliza(&defecto.archivo) && distancia(defecto, h.linea) == 0
+}
+
+/// `true` si el hallazgo cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango del defecto, y
+/// cuenta para el recall (`cuenta_para_recall`).
+fn encuentra(v: &Veredicto, defecto: &DefectoReal, abierta: bool) -> bool {
     let archivo = normaliza(&defecto.archivo);
     v.hallazgos.iter().any(|h| {
-        normaliza(&h.archivo) == archivo && distancia(defecto, h.linea) <= TOLERANCIA_LINEAS
+        cuenta_para_recall(h, abierta)
+            && normaliza(&h.archivo) == archivo
+            && distancia(defecto, h.linea) <= TOLERANCIA_LINEAS
     })
+}
+
+/// Por fuente de `recall_por_fuente`: `true` si algún hallazgo suyo cae dentro del bloque.
+#[derive(Default)]
+struct FuentesEnBloque {
+    mutacion: bool,
+    sonda: bool,
+    juez: bool,
+    revisor: bool,
+}
+
+fn fuentes_en_bloque(v: &Veredicto, defecto: &DefectoReal) -> FuentesEnBloque {
+    let mut en = FuentesEnBloque::default();
+    for h in v.hallazgos.iter().filter(|h| dentro_del_bloque(h, defecto)) {
+        match &h.fuente {
+            Fuente::Sonda(nombre) if nombre.as_str() == SONDA_MUTACION => en.mutacion = true,
+            Fuente::Sonda(_) => en.sonda = true,
+            Fuente::Juez { .. } => en.juez = true,
+            Fuente::Revisor { .. } if es_revisor_valido(h) => en.revisor = true,
+            Fuente::Revisor { .. } => {}
+        }
+    }
+    en
+}
+
+/// Cuenta, sobre los bloques con hallazgo del revisor, los que tienen uno en un trozo que el ruteo saltaría.
+#[derive(Default)]
+struct RuteoRevisor {
+    bloques_con_revisor: u32,
+    en_saltado: u32,
+    /// Hay un bloque con hallazgo del revisor cuyo veredicto no trae `revisar_todo`.
+    sin_revisar_todo: bool,
+}
+
+impl RuteoRevisor {
+    fn cuenta(&mut self, v: &Veredicto, defecto: &DefectoReal) {
+        let hallazgos: Vec<&Hallazgo> = v
+            .hallazgos
+            .iter()
+            .filter(|h| es_revisor_valido(h) && dentro_del_bloque(h, defecto))
+            .collect();
+        if hallazgos.is_empty() {
+            return;
+        }
+        self.bloques_con_revisor += 1;
+        let Some(cobertura) = v.cobertura_revisor.as_ref().filter(|c| c.revisar_todo) else {
+            self.sin_revisar_todo = true;
+            return;
+        };
+        let saltado = hallazgos.iter().any(|h| {
+            cobertura.trozos.iter().any(|t| {
+                t.ruteo_saltaria
+                    && normaliza(&t.archivo) == normaliza(&h.archivo)
+                    && t.desde <= h.linea
+                    && h.linea <= t.hasta
+            })
+        });
+        if saltado {
+            self.en_saltado += 1;
+        }
+    }
+
+    fn metrica(&self) -> Metrica {
+        if self.bloques_con_revisor == 0 {
+            Metrica::sin_medir(MOTIVO_SIN_BLOQUE_REVISOR)
+        } else if self.sin_revisar_todo {
+            Metrica::sin_medir(MOTIVO_SIN_REVISAR_TODO)
+        } else {
+            Metrica::fraccion(self.en_saltado, self.bloques_con_revisor, None)
+        }
+    }
 }
 
 /// `true` si algún hallazgo descartado cae en el mismo archivo y a no más de `TOLERANCIA_LINEAS` del rango.
@@ -943,7 +1237,8 @@ fn medir_recall(
     casos: &Path,
     defectos: Option<&[DefectoReal]>,
     ev: &mut Evaluaciones,
-) -> Result<(Metrica, Metrica, Metrica, Vec<DetalleDefecto>), ErrorOraculo> {
+    huella_aprobada: Option<&str>,
+) -> Result<MedidaRecall, ErrorOraculo> {
     let Some(defectos) = defectos else {
         return Ok(recall_sin_medir("falta defectos.toml: sin defectos reales"));
     };
@@ -953,10 +1248,13 @@ fn medir_recall(
     let mut encontrados = 0;
     let mut en_linea = 0;
     let mut en_test = 0;
+    let mut por_fuente = [0u32; 4];
+    let mut ruteo = RuteoRevisor::default();
     let mut detalle = Vec::with_capacity(defectos.len());
     for defecto in defectos {
         let v = ev.veredicto(&defecto.tarea, &casos.join(&defecto.repo))?;
-        let encontrado = encuentra(&v, defecto);
+        let abierta = compuerta_abierta(&v, huella_aprobada);
+        let encontrado = encuentra(&v, defecto, abierta);
         let rojo = test_rojo(&v, defecto);
         let en_rojo = rojo == Some(true);
         if encontrado || en_rojo {
@@ -964,6 +1262,16 @@ fn medir_recall(
         }
         en_linea += u32::from(encontrado);
         en_test += u32::from(en_rojo);
+        let en_bloque = fuentes_en_bloque(&v, defecto);
+        for (cuenta, marca) in por_fuente.iter_mut().zip([
+            en_bloque.mutacion,
+            en_bloque.sonda,
+            en_bloque.juez,
+            en_bloque.revisor,
+        ]) {
+            *cuenta += u32::from(marca);
+        }
+        ruteo.cuenta(&v, defecto);
         detalle.push(DetalleDefecto {
             tarea: defecto.tarea.clone(),
             repo: defecto.repo.clone(),
@@ -980,25 +1288,305 @@ fn medir_recall(
         });
     }
     let total = defectos.len() as u32;
-    Ok((
-        Metrica::fraccion(encontrados, total, Some(UMBRAL_RECALL)),
-        Metrica::fraccion(en_linea, total, None),
-        Metrica::fraccion(en_test, total, None),
+    let [mutacion, sonda, juez, revisor] = por_fuente;
+    Ok(MedidaRecall {
+        recall: Metrica::fraccion(encontrados, total, Some(UMBRAL_RECALL)),
+        recall_linea: Metrica::fraccion(en_linea, total, None),
+        recall_test: Metrica::fraccion(en_test, total, None),
         detalle,
-    ))
+        por_fuente: RecallPorFuente {
+            mutacion: Metrica::fraccion(mutacion, total, None),
+            sonda: Metrica::fraccion(sonda, total, None),
+            juez: Metrica::fraccion(juez, total, None),
+            revisor: Metrica::fraccion(revisor, total, None),
+        },
+        perdido_por_ruteo: ruteo.metrica(),
+    })
 }
 
-/// Las tres medidas de recall sin medir, con el mismo motivo. Solo `recall` lleva umbral.
-fn recall_sin_medir(motivo: &str) -> (Metrica, Metrica, Metrica, Vec<DetalleDefecto>) {
-    (
-        Metrica {
+/// Las medidas de recall sin medir, con el mismo motivo. Solo `recall` lleva umbral.
+fn recall_sin_medir(motivo: &str) -> MedidaRecall {
+    MedidaRecall {
+        recall: Metrica {
             umbral: Some(UMBRAL_RECALL),
             ..Metrica::sin_medir(motivo)
         },
-        Metrica::sin_medir(motivo),
-        Metrica::sin_medir(motivo),
-        Vec::new(),
+        recall_linea: Metrica::sin_medir(motivo),
+        recall_test: Metrica::sin_medir(motivo),
+        detalle: Vec::new(),
+        por_fuente: RecallPorFuente {
+            mutacion: Metrica::sin_medir(motivo),
+            sonda: Metrica::sin_medir(motivo),
+            juez: Metrica::sin_medir(motivo),
+            revisor: Metrica::sin_medir(motivo),
+        },
+        perdido_por_ruteo: Metrica::sin_medir(motivo),
+    }
+}
+
+/// Medidas de `defectos.toml` que salen de un solo recorrido: el recall y sus variantes.
+struct MedidaRecall {
+    recall: Metrica,
+    recall_linea: Metrica,
+    recall_test: Metrica,
+    detalle: Vec<DetalleDefecto>,
+    por_fuente: RecallPorFuente,
+    perdido_por_ruteo: Metrica,
+}
+
+/// Mide los controles y los pares de `orden.toml` con los hallazgos del revisor (no previos, severidad >= 2).
+/// Un control es el lado `mejor` de un par; se cuenta una vez por (tarea, `mejor`).
+fn medir_revisor_en_pares(
+    casos: &Path,
+    pares: Option<&[ParOrden]>,
+    ev: &mut Evaluaciones,
+) -> Result<(FpControlRevisor, OrdenRevisor), ErrorOraculo> {
+    let Some(pares) = pares else {
+        return Ok((fp_control_revisor_vacio(), orden_revisor_vacio()));
+    };
+    let mut fp = fp_control_revisor_vacio();
+    let mut vistos: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for par in pares {
+        if !vistos.insert((par.tarea.as_str(), par.mejor.as_str())) {
+            continue;
+        }
+        let mejor = ev.veredicto(&par.tarea, &casos.join(&par.mejor))?;
+        let severidad_maxima = mejor
+            .hallazgos
+            .iter()
+            .filter(|h| es_revisor_valido(h))
+            .map(|h| h.severidad)
+            .max();
+        fp.controles += 1;
+        if severidad_maxima >= Some(2) {
+            fp.con_severidad_2_o_mas += 1;
+        }
+        if severidad_maxima >= Some(3) {
+            fp.con_severidad_3 += 1;
+        }
+    }
+    let mut orden = orden_revisor_vacio();
+    for par in pares {
+        let mejor = ev.veredicto(&par.tarea, &casos.join(&par.mejor))?;
+        let peor = ev.veredicto(&par.tarea, &casos.join(&par.peor))?;
+        match cuenta_revisor(&peor).cmp(&cuenta_revisor(&mejor)) {
+            Ordering::Greater => orden.bien += 1,
+            Ordering::Less => orden.invertidos += 1,
+            Ordering::Equal => orden.empates += 1,
+        }
+    }
+    Ok((fp, orden))
+}
+
+/// Hallazgos del revisor válidos de `v`: los que cuentan en `orden_revisor` y en los controles.
+fn cuenta_revisor(v: &Veredicto) -> u32 {
+    v.hallazgos.iter().filter(|h| es_revisor_valido(h)).count() as u32
+}
+
+/// Pares de `orden.toml` cuyo `peor` tiene bloques: `(k, n)`, con `k` los que tienen un hallazgo del revisor
+/// dentro de alguno de sus bloques, y `n` los que tienen bloques.
+fn pares_con_bloque_revisor(
+    casos: &Path,
+    pares: Option<&[ParOrden]>,
+    defectos: Option<&[DefectoReal]>,
+    ev: &mut Evaluaciones,
+) -> Result<(u32, u32), ErrorOraculo> {
+    let (Some(pares), Some(defectos)) = (pares, defectos) else {
+        return Ok((0, 0));
+    };
+    let mut k = 0;
+    let mut n = 0;
+    for par in pares {
+        let bloques: Vec<&DefectoReal> = defectos
+            .iter()
+            .filter(|d| d.tarea == par.tarea && d.repo == par.peor)
+            .collect();
+        if bloques.is_empty() {
+            continue;
+        }
+        n += 1;
+        let mut con_hallazgo = false;
+        for bloque in bloques {
+            let v = ev.veredicto(&bloque.tarea, &casos.join(&bloque.repo))?;
+            con_hallazgo |= v
+                .hallazgos
+                .iter()
+                .any(|h| es_revisor_valido(h) && dentro_del_bloque(h, bloque));
+        }
+        k += u32::from(con_hallazgo);
+    }
+    Ok((k, n))
+}
+
+/// Cota superior de Wilson de la tasa de `k` de `n`: `1 - cota inferior de los que no son `k``. Con `n` = 0, es 1.
+fn cota_superior(k: u32, n: u32) -> f64 {
+    1.0 - wilson_inferior(n.saturating_sub(k), n)
+}
+
+/// Huella del revisor común a los veredictos que la traen. Error con el motivo si no hay ninguna o hay dos
+/// distintas.
+fn huella_comun(ev: &Evaluaciones) -> Result<String, String> {
+    let distintas: BTreeSet<&str> = ev
+        .cache
+        .values()
+        .filter_map(|v| v.huella_revisor.as_deref())
+        .collect();
+    let unicas: Vec<&str> = distintas.into_iter().collect();
+    match unicas.as_slice() {
+        [unica] => Ok((*unica).to_string()),
+        [] => Err("ningún veredicto trae huella_revisor: el revisor no corrió".into()),
+        _ => Err("los veredictos traen huellas de revisor distintas".into()),
+    }
+}
+
+/// Mide la calibración del revisor con el evaluador dado y aplica los tres cortes. No escribe nada.
+fn calibrar_con(
+    casos: &Path,
+    evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+    reusar_veredictos: bool,
+) -> Result<CalibracionRevisor, ErrorOraculo> {
+    let mut ev = nueva_evaluacion(casos, evaluador, reusar_veredictos)?;
+    // La calibración no depende de la compuerta: se mide sin ella.
+    let validez = validar_nucleo(casos, &mut ev, None)?;
+    let pares = leer_orden(casos)?;
+    let defectos = leer_defectos(casos)?;
+    let (k_par, n_par) =
+        pares_con_bloque_revisor(casos, pares.as_deref(), defectos.as_deref(), &mut ev)?;
+
+    let fp = fp_control_medida(
+        validez.fp_control_revisor.con_severidad_3,
+        validez.fp_control_revisor.controles,
+    );
+    let recall_par = {
+        let cota = wilson_inferior(k_par, n_par);
+        CotaMedida {
+            k: k_par,
+            n: n_par,
+            cota,
+            corte: CORTE_RECALL_PAR_INFERIOR,
+            cumple: cota >= CORTE_RECALL_PAR_INFERIOR,
+        }
+    };
+    let orden = {
+        let bien = validez.orden_revisor.bien;
+        let n = bien + validez.orden_revisor.invertidos;
+        let cota = wilson_inferior(bien, n);
+        CotaMedida {
+            k: bien,
+            n,
+            cota,
+            corte: CORTE_ORDEN_INFERIOR,
+            cumple: cota > CORTE_ORDEN_INFERIOR,
+        }
+    };
+
+    let mut motivos = Vec::new();
+    let huella = match huella_comun(&ev) {
+        Ok(huella) => huella,
+        Err(motivo) => {
+            motivos.push(motivo);
+            String::new()
+        }
+    };
+    if !fp.cumple {
+        motivos.push(format!(
+            "fp_control_severidad_3: cota superior {:.3} supera {CORTE_FP_CONTROL_SUPERIOR}",
+            fp.cota
+        ));
+    }
+    if !recall_par.cumple {
+        motivos.push(format!(
+            "recall_par_severidad_2: cota inferior {:.3} no llega a {CORTE_RECALL_PAR_INFERIOR}",
+            recall_par.cota
+        ));
+    }
+    if !orden.cumple {
+        motivos.push(format!(
+            "orden: cota inferior {:.3} no supera {CORTE_ORDEN_INFERIOR}",
+            orden.cota
+        ));
+    }
+    let pasa = motivos.is_empty();
+    Ok(CalibracionRevisor {
+        huella,
+        n: pares.as_ref().map_or(0, |p| p.len() as u32),
+        fp_control_severidad_3: fp,
+        recall_par_severidad_2: recall_par,
+        orden,
+        pasa,
+        motivo: (!pasa).then(|| motivos.join("; ")),
+    })
+}
+
+/// Cota del control de severidad 3: la superior debe ser <= `CORTE_FP_CONTROL_SUPERIOR`.
+fn fp_control_medida(k: u32, n: u32) -> CotaMedida {
+    let cota = cota_superior(k, n);
+    CotaMedida {
+        k,
+        n,
+        cota,
+        corte: CORTE_FP_CONTROL_SUPERIOR,
+        cumple: cota <= CORTE_FP_CONTROL_SUPERIOR,
+    }
+}
+
+/// Escribe la calibración en `<home>/calibracion-revisor.json`, de forma atómica (como `guardar_veredicto`).
+fn escribir_calibracion_en(home: &Path, cal: &CalibracionRevisor) -> Result<(), ErrorOraculo> {
+    fs::create_dir_all(home).map_err(|e| io_infra("crear ROOT_HOME", &e))?;
+    let texto = serde_json::to_string_pretty(cal)
+        .map_err(|e| ErrorOraculo::Infra(format!("serializar la calibración: {e}")))?;
+    let mut temporal = tempfile::NamedTempFile::new_in(home)
+        .map_err(|e| io_infra("crear el temporal de la calibración", &e))?;
+    temporal
+        .write_all(format!("{texto}\n").as_bytes())
+        .map_err(|e| io_infra("escribir la calibración", &e))?;
+    temporal
+        .as_file()
+        .sync_all()
+        .map_err(|e| io_infra("escribir la calibración", &e))?;
+    temporal
+        .persist(home.join(ARCHIVO_CALIBRACION_REVISOR))
+        .map_err(|e| io_infra("guardar la calibración", &e.error))?;
+    Ok(())
+}
+
+/// `validar --calibrar-revisor`: mide el revisor con `--revisor`/`--revisor-todo` y escribe la calibración en
+/// `ROOT_HOME`. Con `reusar_veredictos`, lee los veredictos guardados y no llama al evaluador.
+pub fn calibrar_revisor(
+    casos: &Path,
+    reusar_veredictos: bool,
+    revisor: bool,
+    revisor_todo: bool,
+) -> Result<CalibracionRevisor, ErrorOraculo> {
+    calibrar_revisor_en(
+        casos,
+        reusar_veredictos,
+        revisor,
+        revisor_todo,
+        &config::root_home(),
     )
+}
+
+/// Como `calibrar_revisor`, con `home` como `ROOT_HOME`.
+pub fn calibrar_revisor_en(
+    casos: &Path,
+    reusar_veredictos: bool,
+    revisor: bool,
+    revisor_todo: bool,
+    home: &Path,
+) -> Result<CalibracionRevisor, ErrorOraculo> {
+    let opciones = OpcionesOraculo {
+        revisor,
+        revisor_todo,
+        ..OpcionesOraculo::default()
+    };
+    let cal = calibrar_con(
+        casos,
+        &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, &opciones),
+        reusar_veredictos,
+    )?;
+    escribir_calibracion_en(home, &cal)?;
+    Ok(cal)
 }
 
 /// Un paquete a ciegas ya evaluado por Root, con el formulario del usuario si lo hay.
@@ -3961,5 +4549,675 @@ fuente = "fixture"
             error.to_string().contains(&ruta.display().to_string()),
             "el error nombra la ruta: {error}"
         );
+    }
+
+    // ---- Métricas del revisor (parte 7) ----
+
+    use crate::oracle::revisor::{CoberturaRevisor, EntradaCobertura, EstadoTrozo, Impacto};
+
+    /// Hallazgo con fuente, severidad y `previo` dados.
+    fn hallazgo_de(
+        archivo: &str,
+        linea: u32,
+        fuente: Fuente,
+        severidad: u8,
+        previo: bool,
+    ) -> Hallazgo {
+        Hallazgo {
+            severidad,
+            fuente,
+            previo,
+            ..hallazgo(archivo, linea)
+        }
+    }
+
+    /// Hallazgo del revisor de severidad `severidad`, no previo.
+    fn del_revisor(archivo: &str, linea: u32, severidad: u8) -> Hallazgo {
+        hallazgo_de(
+            archivo,
+            linea,
+            Fuente::Revisor {
+                modelo: "modelo-fixture".into(),
+            },
+            severidad,
+            false,
+        )
+    }
+
+    /// Veredicto con hallazgos y la huella del revisor que traiga.
+    fn con_hallazgos(hallazgos: Vec<Hallazgo>, huella: Option<&str>) -> Veredicto {
+        Veredicto {
+            hallazgos,
+            huella_revisor: huella.map(str::to_string),
+            ..Veredicto::default()
+        }
+    }
+
+    /// `defectos.toml` con un bloque por entrada: (repo, archivo, desde, hasta). Tarea `memora`.
+    fn escribir_bloques(casos: &Path, bloques: &[(&str, &str, u32, u32)]) {
+        let mut texto = String::new();
+        for (repo, archivo, desde, hasta) in bloques {
+            texto += &format!(
+                "[[defecto]]\ntarea = \"memora\"\nrepo = \"{repo}\"\narchivo = \"{archivo}\"\nlinea = {desde}\n\
+                 desde = {desde}\nhasta = {hasta}\nfuente = \"revisión fixture\"\ndetalle = \"bloque fixture\"\n\n"
+            );
+        }
+        escribir(&casos.join("defectos.toml"), &texto);
+    }
+
+    /// `orden.toml` con un par por entrada: (mejor, peor). Tarea `memora`.
+    fn escribir_pares(casos: &Path, pares: &[(&str, &str)]) {
+        let mut texto = String::new();
+        for (mejor, peor) in pares {
+            texto += &format!(
+                "[[par]]\ntarea = \"memora\"\nmejor = \"{mejor}\"\npeor = \"{peor}\"\nfuente = \"fixture: orden\"\n\n"
+            );
+        }
+        escribir(&casos.join("orden.toml"), &texto);
+    }
+
+    /// Escribe `<home>/calibracion-revisor.json` con la huella y el `pasa` dados.
+    fn escribir_calibracion(home: &Path, huella: &str, pasa: bool) {
+        escribir(
+            &home.join("calibracion-revisor.json"),
+            &format!("{{\"huella\":\"{huella}\",\"pasa\":{pasa}}}\n"),
+        );
+    }
+
+    /// Evaluador que entra en pánico: sirve para probar que NO evalúa.
+    fn evaluador_que_entra_en_panico() -> impl Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo> {
+        |ruta: &Path, _tarea: &str| -> Result<Veredicto, ErrorOraculo> {
+            panic!("el evaluador no debía correr para {}", ruta.display())
+        }
+    }
+
+    /// Trozos del revisor en `src/a.rs`: (desde, hasta, ruteo_saltaria).
+    fn cobertura(revisar_todo: bool, trozos: &[(u32, u32, bool)]) -> CoberturaRevisor {
+        CoberturaRevisor {
+            trozos: trozos
+                .iter()
+                .map(|&(desde, hasta, ruteo_saltaria)| EntradaCobertura {
+                    archivo: "src/a.rs".into(),
+                    desde,
+                    hasta,
+                    impacto: Impacto::Alto,
+                    alcanzado_por_mutacion: false,
+                    estado: EstadoTrozo::Revisado,
+                    ruteo_saltaria,
+                    hallazgos: 0,
+                })
+                .collect(),
+            revisar_todo,
+        }
+    }
+
+    #[test]
+    fn validez_recall_por_fuente_cuenta_cada_fuente_en_su_bloque() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(
+            casos,
+            &[
+                ("r", "src/a.rs", 10, 12),
+                ("r", "src/a.rs", 20, 22),
+                ("r", "src/a.rs", 30, 32),
+                ("r", "src/a.rs", 40, 42),
+            ],
+        );
+        let v_r = con_hallazgos(
+            vec![
+                hallazgo_de(
+                    "src/a.rs",
+                    11,
+                    Fuente::Sonda("cargo-mutants".into()),
+                    2,
+                    false,
+                ),
+                hallazgo_de("src/a.rs", 21, Fuente::Sonda("semgrep".into()), 2, false),
+                hallazgo_de(
+                    "src/a.rs",
+                    31,
+                    Fuente::Juez {
+                        modelo: "juez-fixture".into(),
+                    },
+                    2,
+                    false,
+                ),
+                del_revisor("src/a.rs", 41, 2),
+            ],
+            None,
+        );
+        let v = validar_con_opciones_en(casos, &falso(vec![clave("r", v_r)]), false, home.path())
+            .expect("mide");
+        let f = &v.recall_por_fuente;
+        for (nombre, m) in [
+            ("mutacion", &f.mutacion),
+            ("sonda", &f.sonda),
+            ("juez", &f.juez),
+            ("revisor", &f.revisor),
+        ] {
+            assert_eq!(m.aciertos, Some(1), "{nombre}: 1 bloque de 4");
+            assert_eq!(m.casos, 4, "{nombre}: el total son los bloques");
+            assert!(cerca(m.valor.expect("medida"), 0.25), "{nombre}");
+            assert_eq!(m.umbral, None, "{nombre}: sin umbral");
+            assert_eq!(m.cumple, None, "{nombre}: sin umbral");
+        }
+    }
+
+    #[test]
+    fn validez_recall_por_fuente_revisor_exige_severidad_2_y_no_previo() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(
+            casos,
+            &[
+                ("r", "src/a.rs", 10, 12),
+                ("r", "src/a.rs", 20, 22),
+                ("r", "src/a.rs", 30, 32),
+            ],
+        );
+        let revisor = Fuente::Revisor {
+            modelo: "modelo-fixture".into(),
+        };
+        let v_r = con_hallazgos(
+            vec![
+                del_revisor("src/a.rs", 11, 1),
+                hallazgo_de("src/a.rs", 21, revisor.clone(), 2, true),
+                del_revisor("src/a.rs", 31, 3),
+            ],
+            None,
+        );
+        let v = validar_con_opciones_en(casos, &falso(vec![clave("r", v_r)]), false, home.path())
+            .expect("mide");
+        assert_eq!(
+            v.recall_por_fuente.revisor.aciertos,
+            Some(1),
+            "solo el de severidad 3"
+        );
+        assert_eq!(v.recall_por_fuente.revisor.casos, 3);
+    }
+
+    #[test]
+    fn validez_recall_por_fuente_sin_defectos_no_mide() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let v = validar_con_opciones_en(dir.path(), &falso(Vec::new()), false, home.path())
+            .expect("mide");
+        for m in [
+            &v.recall_por_fuente.mutacion,
+            &v.recall_por_fuente.sonda,
+            &v.recall_por_fuente.juez,
+            &v.recall_por_fuente.revisor,
+        ] {
+            assert_eq!(m.valor, None);
+            assert!(m.motivo.is_some());
+        }
+    }
+
+    #[test]
+    fn validez_fp_control_cuenta_severidades_en_los_controles() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        // c1 aparece en dos pares: cuenta como un control.
+        escribir_pares(
+            casos,
+            &[("c1", "p1"), ("c2", "p2"), ("c3", "p3"), ("c1", "p4")],
+        );
+        let previo_sev3 = hallazgo_de(
+            "src/a.rs",
+            2,
+            Fuente::Revisor {
+                modelo: "modelo-fixture".into(),
+            },
+            3,
+            true,
+        );
+        let mapa = vec![
+            clave(
+                "c1",
+                con_hallazgos(vec![del_revisor("src/a.rs", 1, 1), previo_sev3], None),
+            ),
+            clave(
+                "c2",
+                con_hallazgos(vec![del_revisor("src/a.rs", 1, 2)], None),
+            ),
+            clave(
+                "c3",
+                con_hallazgos(vec![del_revisor("src/a.rs", 1, 3)], None),
+            ),
+            clave("p1", Veredicto::default()),
+            clave("p2", Veredicto::default()),
+            clave("p3", Veredicto::default()),
+            clave("p4", Veredicto::default()),
+        ];
+        let v = validar_con_opciones_en(casos, &falso(mapa), false, home.path()).expect("mide");
+        // c1 solo tiene severidad 1 y un previo de severidad 3: no cuenta. c2 es de 2. c3 es de 3, y cuenta en los dos.
+        assert_eq!(v.fp_control_revisor.controles, 3);
+        assert_eq!(v.fp_control_revisor.con_severidad_2_o_mas, 2);
+        assert_eq!(v.fp_control_revisor.con_severidad_3, 1);
+    }
+
+    #[test]
+    fn validez_orden_revisor_cuenta_bien_invertido_y_empate() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_pares(casos, &[("m1", "p1"), ("m2", "p2"), ("m3", "p3")]);
+        let previo = hallazgo_de(
+            "src/a.rs",
+            2,
+            Fuente::Revisor {
+                modelo: "modelo-fixture".into(),
+            },
+            3,
+            true,
+        );
+        let mapa = vec![
+            // Bien: el peor tiene un hallazgo y el mejor ninguno.
+            clave("m1", Veredicto::default()),
+            clave(
+                "p1",
+                con_hallazgos(vec![del_revisor("src/a.rs", 1, 2)], None),
+            ),
+            // Invertido: el mejor tiene dos y el peor ninguno.
+            clave(
+                "m2",
+                con_hallazgos(
+                    vec![del_revisor("src/a.rs", 1, 2), del_revisor("src/a.rs", 2, 2)],
+                    None,
+                ),
+            ),
+            clave("p2", Veredicto::default()),
+            // Empate: uno a uno. El previo no cuenta.
+            clave(
+                "m3",
+                con_hallazgos(vec![del_revisor("src/a.rs", 1, 2), previo], None),
+            ),
+            clave(
+                "p3",
+                con_hallazgos(vec![del_revisor("src/a.rs", 5, 3)], None),
+            ),
+        ];
+        let v = validar_con_opciones_en(casos, &falso(mapa), false, home.path()).expect("mide");
+        assert_eq!(v.orden_revisor.bien, 1);
+        assert_eq!(v.orden_revisor.invertidos, 1);
+        assert_eq!(v.orden_revisor.empates, 1);
+    }
+
+    #[test]
+    fn validez_sin_orden_toml_las_medidas_del_revisor_dan_ceros() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let v = validar_con_opciones_en(dir.path(), &falso(Vec::new()), false, home.path())
+            .expect("mide");
+        assert_eq!(v.fp_control_revisor.controles, 0);
+        assert_eq!(v.fp_control_revisor.con_severidad_2_o_mas, 0);
+        assert_eq!(v.fp_control_revisor.con_severidad_3, 0);
+        assert_eq!(v.orden_revisor.bien, 0);
+        assert_eq!(v.orden_revisor.invertidos, 0);
+        assert_eq!(v.orden_revisor.empates, 0);
+    }
+
+    #[test]
+    fn validez_recall_perdido_por_ruteo_mide_la_fraccion_saltada() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(
+            casos,
+            &[("r1", "src/a.rs", 10, 12), ("r2", "src/a.rs", 20, 22)],
+        );
+        let mut v_r1 = con_hallazgos(vec![del_revisor("src/a.rs", 11, 2)], None);
+        // El trozo 10..=12 lo habría saltado el ruteo: el hallazgo cae ahí.
+        v_r1.cobertura_revisor = Some(cobertura(true, &[(10, 12, true)]));
+        let mut v_r2 = con_hallazgos(vec![del_revisor("src/a.rs", 21, 2)], None);
+        // El trozo 20..=22 sí lo revisa el ruteo normal: el hallazgo no cuenta como perdido.
+        v_r2.cobertura_revisor = Some(cobertura(true, &[(20, 22, false)]));
+        let mapa = vec![clave("r1", v_r1), clave("r2", v_r2)];
+        let v = validar_con_opciones_en(casos, &falso(mapa), false, home.path()).expect("mide");
+        assert_eq!(v.recall_perdido_por_ruteo.aciertos, Some(1));
+        assert_eq!(v.recall_perdido_por_ruteo.casos, 2);
+        assert_eq!(v.recall_perdido_por_ruteo.umbral, None);
+    }
+
+    #[test]
+    fn validez_recall_perdido_por_ruteo_sin_revisar_todo_no_mide() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(casos, &[("r1", "src/a.rs", 10, 12)]);
+        let mut v_r1 = con_hallazgos(vec![del_revisor("src/a.rs", 11, 2)], None);
+        v_r1.cobertura_revisor = Some(cobertura(false, &[(10, 12, true)]));
+        let v = validar_con_opciones_en(casos, &falso(vec![clave("r1", v_r1)]), false, home.path())
+            .expect("mide");
+        assert_eq!(v.recall_perdido_por_ruteo.valor, None);
+        assert_eq!(
+            v.recall_perdido_por_ruteo.motivo.as_deref(),
+            Some("sin --revisor-todo: el ruteo no dejó pasar trozos saltados")
+        );
+    }
+
+    #[test]
+    fn validez_recall_perdido_por_ruteo_sin_bloques_del_revisor_no_mide() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(casos, &[("r1", "src/a.rs", 10, 12)]);
+        let v = validar_con_opciones_en(
+            casos,
+            &falso(vec![clave("r1", con_hallazgos(Vec::new(), None))]),
+            false,
+            home.path(),
+        )
+        .expect("mide");
+        assert_eq!(
+            v.recall_perdido_por_ruteo.motivo.as_deref(),
+            Some("el revisor no encontró ningún bloque")
+        );
+    }
+
+    #[test]
+    fn validez_recall_sin_compuerta_no_cuenta_al_revisor() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(casos, &[("r", "src/a.rs", 10, 12)]);
+        let v_r = con_hallazgos(vec![del_revisor("src/a.rs", 11, 2)], Some("h1"));
+        let v = validar_con_opciones_en(casos, &falso(vec![clave("r", v_r)]), false, home.path())
+            .expect("mide");
+        assert_eq!(
+            v.recall.aciertos,
+            Some(0),
+            "sin compuerta, el revisor no suma a recall"
+        );
+        assert_eq!(v.recall_linea.aciertos, Some(0));
+        assert_eq!(v.recall_por_fuente.revisor.aciertos, Some(1), "aparte, sí");
+    }
+
+    #[test]
+    fn validez_recall_con_compuerta_abierta_cuenta_al_revisor() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_bloques(casos, &[("r", "src/a.rs", 10, 12)]);
+        escribir_calibracion(home.path(), "h1", true);
+        let v_r = con_hallazgos(vec![del_revisor("src/a.rs", 11, 2)], Some("h1"));
+        let v = validar_con_opciones_en(casos, &falso(vec![clave("r", v_r)]), false, home.path())
+            .expect("mide");
+        assert_eq!(v.recall.aciertos, Some(1));
+        assert_eq!(v.recall_linea.aciertos, Some(1));
+    }
+
+    #[test]
+    fn validez_compuerta_cerrada_no_cuenta_al_revisor() {
+        // Pasa falso, huella distinta, veredicto sin huella: en los tres la compuerta queda cerrada.
+        let casos_de_prueba = [
+            ("h1", false, Some("h1")),
+            ("otra", true, Some("h1")),
+            ("h1", true, None),
+        ];
+        for (huella_calibracion, pasa, huella_veredicto) in casos_de_prueba {
+            let dir = TempDir::new().expect("temporal");
+            let home = TempDir::new().expect("temporal");
+            let casos = dir.path();
+            escribir_bloques(casos, &[("r", "src/a.rs", 10, 12)]);
+            escribir_calibracion(home.path(), huella_calibracion, pasa);
+            let v_r = con_hallazgos(vec![del_revisor("src/a.rs", 11, 2)], huella_veredicto);
+            let v =
+                validar_con_opciones_en(casos, &falso(vec![clave("r", v_r)]), false, home.path())
+                    .expect("mide");
+            assert_eq!(
+                v.recall.aciertos,
+                Some(0),
+                "compuerta cerrada: calibración {huella_calibracion}/{pasa}, veredicto {huella_veredicto:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validez_compuerta_abierta_exige_severidad_2_y_no_previo() {
+        let previo = hallazgo_de(
+            "src/a.rs",
+            11,
+            Fuente::Revisor {
+                modelo: "modelo-fixture".into(),
+            },
+            2,
+            true,
+        );
+        for hallazgo in [del_revisor("src/a.rs", 11, 1), previo] {
+            let dir = TempDir::new().expect("temporal");
+            let home = TempDir::new().expect("temporal");
+            let casos = dir.path();
+            escribir_bloques(casos, &[("r", "src/a.rs", 10, 12)]);
+            escribir_calibracion(home.path(), "h1", true);
+            let v_r = con_hallazgos(vec![hallazgo], Some("h1"));
+            let v =
+                validar_con_opciones_en(casos, &falso(vec![clave("r", v_r)]), false, home.path())
+                    .expect("mide");
+            assert_eq!(v.recall.aciertos, Some(0));
+        }
+    }
+
+    #[test]
+    fn validez_viejo_sin_medidas_del_revisor_se_lee() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let v = validar_con_opciones_en(dir.path(), &falso(Vec::new()), false, home.path())
+            .expect("mide");
+        let mut json = serde_json::to_value(&v).expect("serializa");
+        let objeto = json.as_object_mut().expect("objeto");
+        for clave in [
+            "recall_por_fuente",
+            "fp_control_revisor",
+            "orden_revisor",
+            "recall_perdido_por_ruteo",
+        ] {
+            objeto.remove(clave);
+        }
+        let viejo: Validez = serde_json::from_value(json).expect("lee un validez.json viejo");
+        assert_eq!(
+            viejo.recall_por_fuente.revisor.motivo.as_deref(),
+            Some("validez.json anterior: métrica no medida")
+        );
+        assert_eq!(viejo.fp_control_revisor.controles, 0);
+        assert_eq!(viejo.orden_revisor.bien, 0);
+        assert_eq!(viejo.recall_perdido_por_ruteo.valor, None);
+    }
+
+    #[test]
+    fn validez_reusar_con_revisor_calcula_todo_sin_evaluador() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_pares(casos, &[("c1", "p1")]);
+        escribir_bloques(casos, &[("p1", "src/a.rs", 10, 12)]);
+        guardar_veredicto(
+            &casos.join("veredictos"),
+            &casos.join("c1"),
+            &con_hallazgos(Vec::new(), Some("h1")),
+        )
+        .expect("guarda c1");
+        guardar_veredicto(
+            &casos.join("veredictos"),
+            &casos.join("p1"),
+            &con_hallazgos(vec![del_revisor("src/a.rs", 11, 2)], Some("h1")),
+        )
+        .expect("guarda p1");
+        let v = validar_con_opciones_en(casos, &evaluador_que_entra_en_panico(), true, home.path())
+            .expect("mide sin evaluar");
+        assert_eq!(v.recall_por_fuente.revisor.aciertos, Some(1));
+        assert_eq!(v.fp_control_revisor.controles, 1);
+        assert_eq!(v.orden_revisor.bien, 1);
+    }
+
+    /// Caso de calibración de 24 pares. `A` (12 pares): el peor tiene un bloque, y el hallazgo del revisor cae
+    /// dentro (`en_bloque`) o fuera. `B` (12 pares): sin bloque; el peor tiene un hallazgo y el mejor ninguno,
+    /// salvo los `invertidos` primeros, que tienen dos. Los `sev3` primeros de `A` llevan un hallazgo de
+    /// severidad 3 en el mejor, y su peor, dos más. Todos los veredictos llevan `huella`.
+    fn caso_calibrado(
+        casos: &Path,
+        huella: Option<&str>,
+        en_bloque: bool,
+        invertidos: usize,
+        sev3: usize,
+    ) {
+        let a: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
+        let pa: Vec<String> = (0..12).map(|i| format!("pa{i}")).collect();
+        let b: Vec<String> = (0..12).map(|i| format!("b{i}")).collect();
+        let pb: Vec<String> = (0..12).map(|i| format!("pb{i}")).collect();
+        let mut pares: Vec<(&str, &str)> = Vec::new();
+        for i in 0..12 {
+            pares.push((&a[i], &pa[i]));
+        }
+        for i in 0..12 {
+            pares.push((&b[i], &pb[i]));
+        }
+        escribir_pares(casos, &pares);
+        let bloques: Vec<(&str, &str, u32, u32)> = pa
+            .iter()
+            .map(|p| (p.as_str(), "src/a.rs", 10, 12))
+            .collect();
+        escribir_bloques(casos, &bloques);
+        let guarda = |nombre: &str, v: Veredicto| {
+            guardar_veredicto(&casos.join("veredictos"), &casos.join(nombre), &v)
+                .expect("guarda el veredicto del caso")
+        };
+        for i in 0..12 {
+            let mejor = if i < sev3 {
+                vec![del_revisor("src/x.rs", 99, 3)]
+            } else {
+                Vec::new()
+            };
+            let linea = if en_bloque { 11 } else { 50 };
+            let mut peor = vec![del_revisor("src/a.rs", linea, 2)];
+            if i < sev3 {
+                peor.push(del_revisor("src/y.rs", 60, 2));
+                peor.push(del_revisor("src/y.rs", 61, 2));
+            }
+            guarda(&a[i], con_hallazgos(mejor, huella));
+            guarda(&pa[i], con_hallazgos(peor, huella));
+        }
+        for i in 0..12 {
+            let mejor = if i < invertidos {
+                vec![del_revisor("src/x.rs", 1, 2), del_revisor("src/x.rs", 2, 2)]
+            } else {
+                Vec::new()
+            };
+            guarda(&b[i], con_hallazgos(mejor, huella));
+            guarda(
+                &pb[i],
+                con_hallazgos(vec![del_revisor("src/b.rs", 5, 2)], huella),
+            );
+        }
+    }
+
+    #[test]
+    fn calibrar_pasa_los_tres_cortes_y_escribe_la_calibracion_legible() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        caso_calibrado(casos, Some("h1"), true, 0, 0);
+        // Con los veredictos guardados, no llama al evaluador: el de producción nunca corre.
+        let cal = calibrar_con(casos, &evaluador_que_entra_en_panico(), true)
+            .expect("calibra sin evaluar");
+        assert!(cal.pasa, "los tres cortes cumplen: {cal:?}");
+        assert_eq!(cal.huella, "h1");
+        assert_eq!(cal.n, 24);
+        assert!(cal.fp_control_severidad_3.cumple);
+        assert!(cal.recall_par_severidad_2.cumple);
+        assert!(cal.orden.cumple);
+        assert_eq!(cal.motivo, None);
+        let escrita = calibrar_revisor_en(casos, true, true, false, home.path()).expect("escribe");
+        assert_eq!(escrita, cal);
+        let texto = fs::read_to_string(home.path().join("calibracion-revisor.json")).expect("lee");
+        let valor: serde_json::Value = serde_json::from_str(&texto).expect("JSON");
+        assert_eq!(valor["huella"], "h1");
+        assert_eq!(valor["pasa"], true);
+    }
+
+    #[test]
+    fn calibrar_falla_el_corte_de_fp_control_severidad_3() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 5);
+        let cal =
+            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        assert!(
+            !cal.fp_control_severidad_3.cumple,
+            "cota superior {}",
+            cal.fp_control_severidad_3.cota
+        );
+        assert!(cal.fp_control_severidad_3.cota > CORTE_FP_CONTROL_SUPERIOR);
+        assert!(cal.recall_par_severidad_2.cumple);
+        assert!(cal.orden.cumple);
+        assert!(!cal.pasa);
+        assert!(cal.motivo.is_some());
+    }
+
+    #[test]
+    fn calibrar_falla_el_corte_de_recall_por_par() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), false, 0, 0);
+        let cal =
+            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        assert_eq!(cal.recall_par_severidad_2.k, 0);
+        assert_eq!(cal.recall_par_severidad_2.n, 12);
+        assert!(!cal.recall_par_severidad_2.cumple);
+        assert!(cal.fp_control_severidad_3.cumple);
+        assert!(cal.orden.cumple);
+        assert!(!cal.pasa);
+    }
+
+    #[test]
+    fn calibrar_falla_el_corte_de_orden() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 12, 0);
+        let cal =
+            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        assert_eq!((cal.orden.k, cal.orden.n), (12, 24));
+        assert!(!cal.orden.cumple, "cota {}", cal.orden.cota);
+        assert!(cal.fp_control_severidad_3.cumple);
+        assert!(cal.recall_par_severidad_2.cumple);
+        assert!(!cal.pasa);
+    }
+
+    #[test]
+    fn calibrar_huellas_distintas_no_pasa() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0);
+        guardar_veredicto(
+            &dir.path().join("veredictos"),
+            &dir.path().join("a0"),
+            &con_hallazgos(Vec::new(), Some("h2")),
+        )
+        .expect("guarda");
+        let cal =
+            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        assert!(!cal.pasa);
+        assert_eq!(cal.huella, "");
+        assert!(cal.motivo.is_some());
+    }
+
+    #[test]
+    fn calibrar_sin_huella_no_pasa() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), None, true, 0, 0);
+        let cal =
+            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        assert!(!cal.pasa);
+        assert_eq!(cal.huella, "");
+        assert!(cal.motivo.is_some());
+    }
+
+    #[test]
+    fn calibrar_sin_orden_toml_no_pasa_ni_incumple_con_error() {
+        let dir = TempDir::new().expect("temporal");
+        let cal = calibrar_con(dir.path(), &falso(Vec::new()), false).expect("calibra");
+        assert_eq!(cal.n, 0);
+        assert!(!cal.orden.cumple, "sin pares, el orden no cumple");
+        assert!(!cal.pasa);
     }
 }

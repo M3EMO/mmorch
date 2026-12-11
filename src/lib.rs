@@ -47,8 +47,16 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
     config::validar_root_home_actual()?;
     match &cli.comando {
         Comando::Oraculo {
-            accion: OraculoAccion::Evaluar { tarea, repo },
-        } => limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo)),
+            accion:
+                OraculoAccion::Evaluar {
+                    tarea,
+                    repo,
+                    revisor,
+                    revisor_todo,
+                },
+        } => {
+            limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo, *revisor, *revisor_todo))
+        }
         Comando::Oraculo {
             accion: OraculoAccion::Informe { tarea, repo, md },
         } => oraculo_informe(tarea, repo, *md),
@@ -84,15 +92,29 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     fuentes,
                     semilla,
                     reusar_veredictos,
+                    revisor,
+                    revisor_todo,
+                    calibrar_revisor,
                 },
-        } => oraculo_validar(
-            cli.json,
-            casos,
-            *preparar_ciego,
-            fuentes.as_deref(),
-            *semilla,
-            *reusar_veredictos,
-        ),
+        } => {
+            let flags = FlagsRevisor {
+                revisor: *revisor,
+                revisor_todo: *revisor_todo,
+            };
+            if *calibrar_revisor {
+                oraculo_calibrar_revisor(cli.json, casos, *reusar_veredictos, flags)
+            } else {
+                oraculo_validar(
+                    cli.json,
+                    casos,
+                    *preparar_ciego,
+                    fuentes.as_deref(),
+                    *semilla,
+                    *reusar_veredictos,
+                    flags,
+                )
+            }
+        }
         Comando::Oraculo {
             accion:
                 OraculoAccion::Auditar {
@@ -151,8 +173,19 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
 }
 
 /// `oraculo evaluar`: imprime el veredicto. El código de salida sale de su estado.
-fn oraculo_evaluar(json: bool, nombre: &str, repo: &Path) -> Result<u8, Error> {
-    let veredicto = oracle::evaluar_por_nombre(nombre, repo)?;
+fn oraculo_evaluar(
+    json: bool,
+    nombre: &str,
+    repo: &Path,
+    revisor: bool,
+    revisor_todo: bool,
+) -> Result<u8, Error> {
+    let opciones = oracle::OpcionesOraculo {
+        revisor,
+        revisor_todo,
+        ..oracle::OpcionesOraculo::default()
+    };
+    let veredicto = oracle::evaluar_por_nombre_con(nombre, repo, &opciones)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&veredicto)?);
     } else {
@@ -323,6 +356,68 @@ fn texto_version(version: &oracle::calibra::Version, juez: bool) -> String {
     format!("versión: {defectos}, {limpios}")
 }
 
+/// Flags del revisor de `oraculo validar`: `--revisor` y `--revisor-todo`.
+#[derive(Clone, Copy)]
+struct FlagsRevisor {
+    revisor: bool,
+    revisor_todo: bool,
+}
+
+/// `oraculo validar --calibrar-revisor`: mide la calibración del revisor y escribe
+/// `calibracion-revisor.json` en `ROOT_HOME`. Sale con 0 aunque no pase: es una medida.
+fn oraculo_calibrar_revisor(
+    json: bool,
+    casos: &Path,
+    reusar_veredictos: bool,
+    flags: FlagsRevisor,
+) -> Result<u8, Error> {
+    let cal = oracle::validez::calibrar_revisor(
+        casos,
+        reusar_veredictos,
+        flags.revisor,
+        flags.revisor_todo,
+    )?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&cal)?);
+    } else {
+        imprimir_calibracion(&cal);
+    }
+    Ok(0)
+}
+
+/// Resumen legible de la calibración del revisor: una línea por corte.
+fn imprimir_calibracion(cal: &oracle::validez::CalibracionRevisor) {
+    let estado = if cal.pasa { "pasa" } else { "no pasa" };
+    println!(
+        "calibración del revisor: {estado} ({} pares de orden.toml)",
+        cal.n
+    );
+    let lineas = [
+        (
+            "fp de control, severidad 3 (cota superior)",
+            &cal.fp_control_severidad_3,
+        ),
+        (
+            "recall por par, severidad >= 2 (cota inferior)",
+            &cal.recall_par_severidad_2,
+        ),
+        (
+            "orden bien sobre bien + invertidos (cota inferior)",
+            &cal.orden,
+        ),
+    ];
+    for (nombre, m) in lineas {
+        let cumple = if m.cumple { "cumple" } else { "no cumple" };
+        println!(
+            "  {nombre}: {}/{}, cota {:.3}, corte {:.3}: {cumple}",
+            m.k, m.n, m.cota, m.corte
+        );
+    }
+    if let Some(motivo) = &cal.motivo {
+        println!("motivo: {motivo}");
+    }
+}
+
 /// `oraculo validar`: mide la validez del juicio de Root y escribe `casos/validez.json` (Tarea 12b). Con
 /// `--preparar-ciego`, arma los paquetes a ciegas (`reusar_veredictos` no aplica ahí). Sale con 0 aunque
 /// una métrica no cumpla: es una medida.
@@ -333,6 +428,7 @@ fn oraculo_validar(
     fuentes: Option<&Path>,
     semilla: Option<u64>,
     reusar_veredictos: bool,
+    flags: FlagsRevisor,
 ) -> Result<u8, Error> {
     if preparar_ciego {
         let fuentes =
@@ -362,7 +458,12 @@ fn oraculo_validar(
         }
         return Ok(0);
     }
-    let validez = oracle::validez::validar(casos, reusar_veredictos)?;
+    let validez = oracle::validez::validar_con_revisor(
+        casos,
+        reusar_veredictos,
+        flags.revisor,
+        flags.revisor_todo,
+    )?;
     let texto = serde_json::to_string_pretty(&validez)?;
     let ruta = casos.join(oracle::validez::ARCHIVO);
     fs::write(&ruta, format!("{texto}\n"))

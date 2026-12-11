@@ -12443,6 +12443,7 @@ mod tests {
                 avisos: Vec::new(),
                 podman: &PodmanSinUso,
                 escenarios: &FabricaSinContenedoresCal,
+                revisor: None,
             };
             let con_home = OpcionesOraculo {
                 home: Some(home.to_path_buf()),
@@ -12646,6 +12647,7 @@ mod tests {
             avisos: Vec::new(),
             podman: &PodmanSinUso,
             escenarios: &FabricaSinContenedoresCal,
+            revisor: None,
         };
         let o = OpcionesOraculo {
             partes: Some(partes),
@@ -12848,6 +12850,7 @@ mod tests {
                 avisos: Vec::new(),
                 podman: &PodmanSinUso,
                 escenarios: &FabricaSinContenedoresCal,
+                revisor: None,
             };
             let con_home = OpcionesOraculo {
                 home: Some(home.path().to_path_buf()),

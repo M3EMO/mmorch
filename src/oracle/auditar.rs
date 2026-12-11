@@ -984,7 +984,7 @@ fn parsear_respuesta(texto: &str) -> Result<Vec<Result<Candidato, Descartado>>, 
 }
 
 /// Quita una cerca de Markdown alrededor del JSON, con o sin etiqueta de lenguaje.
-fn quitar_cerca(texto: &str) -> &str {
+pub(crate) fn quitar_cerca(texto: &str) -> &str {
     let limpio = texto.trim();
     let Some(resto) = limpio.strip_prefix("```") else {
         return limpio;
