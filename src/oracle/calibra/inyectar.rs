@@ -30,9 +30,10 @@ pub enum Defecto {
     EstadoGlobal,
     EfectoEnNucleo,
     LastreDeMemoria,
+    LiteralCambiado,
 }
 
-/// Todos los defectos, en el orden de `Defecto`.
+/// Todos los defectos, en el orden de `Defecto`. `LiteralCambiado` queda fuera: `calibrar` aún no lo rota.
 pub const TODOS: [Defecto; 14] = [
     Defecto::SecretoEnCodigo,
     Defecto::PanicoEnEntrada,
@@ -67,6 +68,7 @@ impl Defecto {
             Defecto::EstadoGlobal => Dimension::Diseno,
             Defecto::EfectoEnNucleo => Dimension::Arquitectura,
             Defecto::LastreDeMemoria => Dimension::Eficiencia,
+            Defecto::LiteralCambiado => Dimension::Funciona,
         }
     }
 
@@ -87,6 +89,7 @@ impl Defecto {
             Defecto::EstadoGlobal => "diseno.estado",
             Defecto::EfectoEnNucleo => "arquitectura.adecuacion",
             Defecto::LastreDeMemoria => "eficiencia.capacidad",
+            Defecto::LiteralCambiado => "funciona.correccion",
         }
     }
 }
@@ -120,7 +123,8 @@ pub struct Inyeccion {
     /// Sin estado inicial, la función se elige entre todas, así que puede caer fuera del cambio: `false`.
     /// Un archivo tocado tiene al menos una línea del cambio.
     pub en_cambio: bool,
-    /// Operador que `ComportamientoRoto` cambió, con modo de estado inicial (p. ej. `"> -> >="`). `None` en los demás.
+    /// Operador que `ComportamientoRoto` cambió, o el literal que cambió `LiteralCambiado`, con modo de estado inicial
+    /// (p. ej. `"> -> >="`, `"3 -> 4"`, `"borra ':'"`). `None` en los demás.
     pub operador: Option<String>,
 }
 
@@ -178,7 +182,7 @@ impl Inyeccion {
     /// el archivo y el nombre de su mutante muerto, no el archivo de los tests que apagó.
     pub fn identidad(&self) -> Identidad {
         match self.defecto {
-            Defecto::ComportamientoRoto => identidad_de_lugar(
+            Defecto::ComportamientoRoto | Defecto::LiteralCambiado => identidad_de_lugar(
                 self.defecto,
                 &self.archivo,
                 self.linea,
@@ -296,6 +300,14 @@ pub fn inyectar_con(
                 },
             )
         }
+        Defecto::LiteralCambiado => {
+            literal_cambiado(dir, &mut rng, contexto.cambios, contexto.inicial, ex)?.map(
+                |(archivo, linea, op)| {
+                    operador = op;
+                    (archivo, linea)
+                },
+            )
+        }
         Defecto::EstadoGlobal => estado_global(dir, &mut rng, contexto.cambios, ex)?,
         Defecto::EfectoEnNucleo => efecto_en_nucleo(dir, &mut rng, contexto.cambios, ex)?,
         Defecto::LastreDeMemoria => {
@@ -306,7 +318,9 @@ pub fn inyectar_con(
     // Un cuerpo vaciado sin estado inicial puede caer fuera: su marca sale de `cuerpo_vaciado`.
     let en_cambio = lugar.is_some()
         && match defecto {
-            Defecto::ComportamientoRoto | Defecto::ModuloBorrado => contexto.cambios.is_some(),
+            Defecto::ComportamientoRoto | Defecto::LiteralCambiado | Defecto::ModuloBorrado => {
+                contexto.cambios.is_some()
+            }
             Defecto::CuerpoVaciado => cuerpo_en_cambio,
             _ => false,
         };
@@ -1714,6 +1728,179 @@ fn comportamiento_con_inicial(
     lineas[i] = edicion.aplicar(&lineas[i]);
     escribir(dir, &archivo, &unir(&lineas))?;
     Ok(Some((archivo, i as u32 + 1, Some(edicion.operador))))
+}
+
+/// Modo estado inicial de `LiteralCambiado`: cambia un entero o una cadena de formato dentro del cambio de `bootstrap/`.
+/// Sin `cambios` o sin `inicial` no elige nada. Descarta lo que el estado inicial ya tenía, para no revertir el cambio.
+fn literal_cambiado(
+    dir: &Path,
+    rng: &mut Prng,
+    cambios: Option<&Rangos>,
+    inicial: Option<&Path>,
+    excluidos: &Excluidos,
+) -> io::Result<Option<(String, u32, Option<String>)>> {
+    let (Some(cambios), Some(inicial)) = (cambios, inicial) else {
+        return Ok(None);
+    };
+    let mut candidatos: Vec<(String, usize, Edicion)> = Vec::new();
+    for archivo in rust_en(dir, "src")? {
+        let lineas = partir(&leer(dir, &archivo)?);
+        let limpias = limpias_de(&lineas);
+        let previas = lineas_del_inicial(inicial, &archivo)?;
+        let limite = limite_de_produccion(&lineas);
+        for (i, edicion) in ediciones_de_literales(&lineas[..limite], &limpias[..limite]) {
+            if en_el_cambio(Some(cambios), &archivo, i as u32 + 1)
+                && !previas.contains(edicion.aplicar(&lineas[i]).trim())
+            {
+                candidatos.push((archivo.clone(), i, edicion));
+            }
+        }
+    }
+    let libre = rng.elegir_libre(&candidatos, excluidos, |(a, i, e)| {
+        identidad_de_lugar(Defecto::LiteralCambiado, a, *i as u32 + 1, &e.operador)
+    });
+    let Some((archivo, i, edicion)) = libre else {
+        return Ok(None);
+    };
+    let mut lineas = partir(&leer(dir, &archivo)?);
+    lineas[i] = edicion.aplicar(&lineas[i]);
+    escribir(dir, &archivo, &unir(&lineas))?;
+    Ok(Some((archivo, i as u32 + 1, Some(edicion.operador))))
+}
+
+/// Sufijos de entero que `LiteralCambiado` acepta. Cualquier otro sufijo (`f64`, `e3`, `x10`) descarta el literal.
+const SUFIJOS_DE_ENTERO: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+
+/// Una edición de literal por línea de producción, con su índice. Salta las líneas con `#` al inicio (atributos), las
+/// que están en blanco en su texto limpio y las que empiezan o terminan dentro de una cadena que cruza líneas.
+fn ediciones_de_literales(lineas: &[String], limpias: &[String]) -> Vec<(usize, Edicion)> {
+    let mut salida = Vec::new();
+    // Paridad de las comillas `"` de las líneas anteriores: `true` si una cadena cruza hacia esta línea.
+    let mut dentro = false;
+    for (i, (linea, limpia)) in lineas.iter().zip(limpias).enumerate() {
+        let antes = dentro;
+        dentro ^= limpia.matches('"').count() % 2 == 1;
+        if antes || dentro || linea.trim().starts_with('#') || limpia.trim().is_empty() {
+            continue;
+        }
+        if let Some(edicion) = edicion_de_literal(linea, limpia) {
+            salida.push((i, edicion));
+        }
+    }
+    salida
+}
+
+/// Edición de un literal de la línea: el primer entero válido y, si no hay, la primera cadena con separador.
+fn edicion_de_literal(linea: &str, limpia: &str) -> Option<Edicion> {
+    edicion_de_entero(limpia).or_else(|| edicion_de_cadena(linea, limpia))
+}
+
+/// Primer entero decimal válido de la línea limpia, con la edición que lo pasa de `n` a `n + 1`. Solo cambian los
+/// dígitos: el sufijo queda.
+fn edicion_de_entero(limpia: &str) -> Option<Edicion> {
+    let bytes = limpia.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let ini = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if let Some(edicion) = entero_valido(limpia, ini, i) {
+            return Some(edicion);
+        }
+    }
+    None
+}
+
+/// Edición de la corrida de dígitos `ini..fin` de `limpia`, si es un entero decimal válido. `None` si es parte de un
+/// identificador, un float (`1.5`, `1.`, `1e3`), hexadecimal o binario, o tiene un sufijo que no es de entero.
+fn entero_valido(limpia: &str, ini: usize, fin: usize) -> Option<Edicion> {
+    let antes = limpia[..ini].chars().next_back();
+    if antes.is_some_and(|c| es_parte_de_palabra(c) || c == '.') {
+        return None;
+    }
+    let desde = &limpia[ini..];
+    if desde.starts_with("0x") || desde.starts_with("0b") || desde.starts_with("0o") {
+        return None;
+    }
+    let despues = &limpia[fin..];
+    if despues.starts_with('_') {
+        return None;
+    }
+    // `1..5` es un rango y el `1` sirve; `1.5` y `1.` son floats.
+    if despues.starts_with('.') && !despues.starts_with("..") {
+        return None;
+    }
+    let sufijo: String = despues
+        .chars()
+        .take_while(|&c| c.is_ascii_alphanumeric() || c == '_')
+        .collect();
+    if !sufijo.is_empty() && !SUFIJOS_DE_ENTERO.contains(&sufijo.as_str()) {
+        return None;
+    }
+    let n: u64 = limpia[ini..fin].parse().ok()?;
+    let m = n.checked_add(1)?;
+    Some(cambio(ini, fin, &m.to_string(), format!("{n} -> {m}")))
+}
+
+/// Edición de la primera cadena de la línea que no es cruda y tiene un separador fuera de llaves: borra ese separador.
+/// Las comillas salen de la línea limpia (los interiores están en blanco); el texto sale de la original.
+fn edicion_de_cadena(linea: &str, limpia: &str) -> Option<Edicion> {
+    let mut comillas = limpia.match_indices('"').map(|(p, _)| p);
+    std::iter::from_fn(|| Some((comillas.next()?, comillas.next()?)))
+        .find_map(|(apertura, cierre)| edicion_de_cadena_en(linea, limpia, apertura, cierre))
+}
+
+/// Edición de la cadena que abre en `apertura` y cierra en `cierre` (posiciones en bytes). `None` si es cruda o no
+/// tiene separador fuera de llaves.
+fn edicion_de_cadena_en(
+    linea: &str,
+    limpia: &str,
+    apertura: usize,
+    cierre: usize,
+) -> Option<Edicion> {
+    if es_cruda(limpia, apertura) {
+        return None;
+    }
+    let interior = &linea[apertura + 1..cierre];
+    let k = separador_fuera_de_llaves(interior)?;
+    let pos = apertura + 1 + k;
+    let borrado = interior.as_bytes()[k] as char;
+    Some(cambio(pos, pos + 1, "", format!("borra '{borrado}'")))
+}
+
+/// `true` si la cadena que abre en `apertura` es cruda (`r"..."`, `r#"..."#`): antes de la `"` hay una `r` y solo `#`.
+fn es_cruda(limpia: &str, apertura: usize) -> bool {
+    limpia[..apertura].trim_end_matches('#').ends_with('r')
+}
+
+/// Posición en bytes del primer separador (`: , - / . =` o espacio) de `interior` que está fuera de llaves de formato.
+/// `{{` y `}}` son llaves literales: no cambian la profundidad.
+fn separador_fuera_de_llaves(interior: &str) -> Option<usize> {
+    let bytes = interior.as_bytes();
+    let mut profundidad = 0usize;
+    let mut k = 0;
+    while k < bytes.len() {
+        let b = bytes[k];
+        if matches!(b, b'{' | b'}') && bytes.get(k + 1) == Some(&b) {
+            k += 2;
+            continue;
+        }
+        match b {
+            b'{' => profundidad += 1,
+            b'}' => profundidad = profundidad.saturating_sub(1),
+            b':' | b',' | b'-' | b'/' | b'.' | b'=' | b' ' if profundidad == 0 => return Some(k),
+            _ => {}
+        }
+        k += 1;
+    }
+    None
 }
 
 /// Cambia un defecto de comportamiento en `dir`. Sin `inicial`, cambia el primer ` == ` por ` != ` (la regla de
@@ -3846,6 +4033,273 @@ pub fn dos(x: u32) -> bool {
                 .map(|i| i.linea);
             assert_eq!(linea, esperada, "semilla {semilla}");
         }
+    }
+
+    /// `inyectar_con` de `LiteralCambiado` en `dir`, con `cambios` y `inicial` opcionales.
+    fn con_literal(
+        dir: &Path,
+        cambios: Option<&BTreeMap<String, Vec<(u32, u32)>>>,
+        inicial: Option<&Path>,
+        semilla: u64,
+    ) -> io::Result<Option<Inyeccion>> {
+        let capas = capas_fixture();
+        let limites = LimitesEstructura::default();
+        let contexto = Contexto {
+            capas: &capas,
+            camino_caliente: &[],
+            limites: &limites,
+            muertos: &[],
+            cambios,
+            inicial,
+            excluidos: &BTreeSet::new(),
+            corridas: &[],
+        };
+        inyectar_con(Defecto::LiteralCambiado, dir, &contexto, semilla)
+    }
+
+    /// Texto de `src/lib.rs` de `dir`.
+    fn lib_rs(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("src/lib.rs")).expect("lib.rs")
+    }
+
+    /// Aplica `LiteralCambiado` a un `src/lib.rs` con `codigo`, con `rangos` del cambio y estado inicial vacío.
+    /// Devuelve la inyección y el texto del archivo después.
+    fn literal_en(
+        codigo: &str,
+        rangos: &[(u32, u32)],
+        semilla: u64,
+    ) -> (Option<Inyeccion>, String) {
+        let cambios = rangos_de("src/lib.rs", rangos);
+        let inicial = repo_de(&[]);
+        let dir = repo_de(&[("src/lib.rs", codigo)]);
+        let inyeccion =
+            con_literal(dir.path(), Some(&cambios), Some(inicial.path()), semilla).expect("E/S");
+        (inyeccion, lib_rs(dir.path()))
+    }
+
+    /// Ninguna semilla encuentra un literal que cambiar en `codigo`, con todo el archivo dentro del cambio.
+    fn sin_literal_que_cambiar(codigo: &str) {
+        let total = codigo.lines().count() as u32;
+        for semilla in 1..=5u64 {
+            let (inyeccion, _) = literal_en(codigo, &[(1, total)], semilla);
+            assert_eq!(inyeccion, None, "semilla {semilla} en:\n{codigo}");
+        }
+    }
+
+    #[test]
+    fn literal_entero_de_una_linea_agregada_cambia() {
+        let codigo = "pub fn uno() -> u32 {\n    let n = 3;\n    n\n}\n";
+        let (inyeccion, nuevo) = literal_en(codigo, &[(1, 4)], 42);
+        let inyeccion = inyeccion.expect("aplica");
+        assert_eq!(inyeccion.defecto, Defecto::LiteralCambiado);
+        assert_eq!(inyeccion.archivo, "src/lib.rs");
+        assert_eq!(inyeccion.linea, 2);
+        assert_eq!(inyeccion.operador.as_deref(), Some("3 -> 4"));
+        assert!(inyeccion.en_cambio);
+        assert_eq!(nuevo.lines().nth(1), Some("    let n = 4;"));
+    }
+
+    #[test]
+    fn literal_entero_fuera_del_cambio_o_ya_en_el_inicial_no_cambia() {
+        let codigo = "pub fn uno() -> u32 {\n    let n = 3;\n    n\n}\n";
+        // Línea 2 fuera del cambio: es lo que el inicial ya tenía.
+        for semilla in 1..=5u64 {
+            let (inyeccion, _) = literal_en(codigo, &[(1, 1)], semilla);
+            assert_eq!(
+                inyeccion, None,
+                "semilla {semilla}: la línea 2 está fuera del cambio"
+            );
+        }
+        // Línea 2 dentro del cambio, pero el inicial ya tiene `let n = 4;`: esa edición se descarta.
+        let cambios = rangos_de("src/lib.rs", &[(1, 4)]);
+        let inicial = repo_de(&[(
+            "src/lib.rs",
+            "pub fn uno() -> u32 {\n    let n = 4;\n    n\n}\n",
+        )]);
+        for semilla in 1..=5u64 {
+            let dir = repo_de(&[("src/lib.rs", codigo)]);
+            let inyeccion = con_literal(dir.path(), Some(&cambios), Some(inicial.path()), semilla)
+                .expect("E/S");
+            assert_eq!(
+                inyeccion, None,
+                "semilla {semilla}: `let n = 4;` ya estaba en el inicial"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_cero_pasa_a_uno() {
+        let codigo = "pub fn uno() -> u32 {\n    let n = 0;\n    n\n}\n";
+        let (inyeccion, nuevo) = literal_en(codigo, &[(1, 4)], 42);
+        assert_eq!(
+            inyeccion.expect("aplica").operador.as_deref(),
+            Some("0 -> 1")
+        );
+        assert_eq!(nuevo.lines().nth(1), Some("    let n = 1;"));
+    }
+
+    #[test]
+    fn literal_con_sufijo_conserva_el_sufijo() {
+        let codigo = "pub fn uno() -> u8 {\n    let n = 7u8;\n    n\n}\n";
+        let (inyeccion, nuevo) = literal_en(codigo, &[(1, 4)], 42);
+        assert_eq!(
+            inyeccion.expect("aplica").operador.as_deref(),
+            Some("7 -> 8")
+        );
+        assert_eq!(nuevo.lines().nth(1), Some("    let n = 8u8;"));
+    }
+
+    #[test]
+    fn literal_cadena_de_formato_pierde_su_separador() {
+        let codigo = r#"pub fn uno(a: u32, b: u32) -> String {
+    format!("{}:{}", a, b)
+}
+"#;
+        let (inyeccion, nuevo) = literal_en(codigo, &[(1, 4)], 42);
+        let inyeccion = inyeccion.expect("aplica");
+        assert_eq!(inyeccion.linea, 2);
+        assert_eq!(inyeccion.operador.as_deref(), Some("borra ':'"));
+        assert_eq!(nuevo.lines().nth(1), Some(r#"    format!("{}{}", a, b)"#));
+    }
+
+    #[test]
+    fn literal_cadena_de_formato_sin_separador_fuera_de_llaves_no_cambia() {
+        sin_literal_que_cambiar("pub fn uno(a: u32) -> String {\n    format!(\"{:>8}\", a)\n}\n");
+    }
+
+    #[test]
+    fn literal_llaves_dobles_son_literales_fuera_de_placeholder() {
+        let (inyeccion, nuevo) = literal_en(
+            "pub fn uno() -> String {\n    String::from(\"{{a}}:b\")\n}\n",
+            &[(1, 4)],
+            42,
+        );
+        assert_eq!(
+            inyeccion.expect("aplica").operador.as_deref(),
+            Some("borra ':'")
+        );
+        assert_eq!(nuevo.lines().nth(1), Some("    String::from(\"{{a}}b\")"));
+        // Con `{{` como profundidad, este `:` quedaría dentro de una llave y no habría edición.
+        let (inyeccion, nuevo) = literal_en(
+            "pub fn uno() -> String {\n    String::from(\"{{:}}\")\n}\n",
+            &[(1, 4)],
+            42,
+        );
+        assert!(inyeccion.is_some(), "el `:` está fuera de placeholder");
+        assert_eq!(nuevo.lines().nth(1), Some("    String::from(\"{{}}\")"));
+    }
+
+    #[test]
+    fn literal_en_comentario_bloque_de_test_o_atributo_no_cambia() {
+        sin_literal_que_cambiar("pub fn uno() -> u32 {\n    // x = 5\n    dos()\n}\n");
+        sin_literal_que_cambiar(
+            "pub fn uno() -> u32 {\n    dos()\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(super::uno(), 1);\n    }\n}\n",
+        );
+        sin_literal_que_cambiar(
+            "#[allow(x = 3)]\n#[doc = \"a:b\"]\npub fn uno() -> u32 {\n    dos()\n}\n",
+        );
+    }
+
+    #[test]
+    fn literal_no_toca_indice_de_tupla_float_hex_cruda_ni_entero_en_cadena() {
+        sin_literal_que_cambiar("pub fn uno(t: (u32, u32)) -> u32 {\n    t.0\n}\n");
+        sin_literal_que_cambiar("pub fn uno() -> f64 {\n    1.5\n}\n");
+        sin_literal_que_cambiar("pub fn uno() -> u32 {\n    0x10\n}\n");
+        sin_literal_que_cambiar("pub fn uno() -> &'static str {\n    r#\"a:b\"#\n}\n");
+        sin_literal_que_cambiar("pub fn uno() -> &'static str {\n    \"v42\"\n}\n");
+    }
+
+    #[test]
+    fn literal_entero_gana_a_la_cadena_en_la_misma_linea() {
+        let codigo = "pub fn uno() -> u32 {\n    foo(\"a:b\", 2)\n}\n";
+        for semilla in 1..=5u64 {
+            let (inyeccion, nuevo) = literal_en(codigo, &[(1, 4)], semilla);
+            let inyeccion = inyeccion.expect("aplica");
+            assert_eq!(inyeccion.linea, 2, "semilla {semilla}");
+            assert_eq!(
+                inyeccion.operador.as_deref(),
+                Some("2 -> 3"),
+                "semilla {semilla}"
+            );
+            assert_eq!(
+                nuevo.lines().nth(1),
+                Some("    foo(\"a:b\", 3)"),
+                "semilla {semilla}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_misma_semilla_misma_edicion() {
+        let codigo = "pub fn uno() -> u32 {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    a + b + c\n}\n";
+        let mut lugares = BTreeSet::new();
+        for semilla in 1..=5u64 {
+            let (ia, ta) = literal_en(codigo, &[(1, 6)], semilla);
+            let (ib, tb) = literal_en(codigo, &[(1, 6)], semilla);
+            assert_eq!(ia, ib, "semilla {semilla}");
+            assert_eq!(ta, tb, "semilla {semilla}");
+            lugares.extend(ia.map(|i| i.linea));
+        }
+        assert!(
+            lugares.len() >= 2,
+            "la semilla elige entre las líneas candidatas: {lugares:?}"
+        );
+    }
+
+    #[test]
+    fn literal_sin_cambios_o_sin_inicial_es_none() {
+        let codigo = "pub fn uno() -> u32 {\n    let n = 3;\n    n\n}\n";
+        let cambios = rangos_de("src/lib.rs", &[(1, 4)]);
+        let inicial = repo_de(&[]);
+        for semilla in 1..=5u64 {
+            let dir = repo_de(&[("src/lib.rs", codigo)]);
+            assert_eq!(
+                con_literal(dir.path(), None, Some(inicial.path()), semilla).expect("E/S"),
+                None,
+                "semilla {semilla}: sin cambios"
+            );
+            assert_eq!(
+                con_literal(dir.path(), Some(&cambios), None, semilla).expect("E/S"),
+                None,
+                "semilla {semilla}: sin inicial"
+            );
+            assert_eq!(lib_rs(dir.path()), codigo, "no toca la copia");
+        }
+    }
+
+    #[test]
+    fn literal_cambiado_no_entra_en_todos_ni_en_funciona_de_calibrar() {
+        assert_eq!(TODOS.len(), 14);
+        assert!(!TODOS.contains(&Defecto::LiteralCambiado));
+        assert!(!de_dimension(Dimension::Funciona).contains(&Defecto::LiteralCambiado));
+        assert_eq!(
+            de_dimension(Dimension::Funciona),
+            vec![Defecto::ComportamientoRoto]
+        );
+    }
+
+    #[test]
+    fn literal_cambiado_apunta_a_funciona_correccion() {
+        assert_eq!(Defecto::LiteralCambiado.dimension(), Dimension::Funciona);
+        assert_eq!(Defecto::LiteralCambiado.item(), "funciona.correccion");
+    }
+
+    #[test]
+    fn literal_cambiado_identidad_usa_el_operador_como_edicion() {
+        let inyeccion = Inyeccion {
+            defecto: Defecto::LiteralCambiado,
+            archivo: "src/lib.rs".into(),
+            linea: 2,
+            mutante_archivo: None,
+            mutante: None,
+            tests_apagados: Vec::new(),
+            en_cambio: true,
+            operador: Some("3 -> 4".into()),
+        };
+        assert_eq!(
+            inyeccion.identidad(),
+            identidad_de_lugar(Defecto::LiteralCambiado, "src/lib.rs", 2, "3 -> 4")
+        );
     }
 
     /// `inyectar_con` de `defecto` en `dir`, con `cambios` y el estado inicial `inicial`.
