@@ -4327,6 +4327,42 @@ touch -d '2000-01-01 00:00:00' "$ROOT_HOME/oraculos/$tarea/registros/oculto-1.st
     }
 
     #[test]
+    fn corre_runtime_diff_no_ejecuta_filter_clean_de_repo_anidado() {
+        if !python_disponible() || !git_disponible() {
+            eprintln!(
+                "sin python3 o git: se saltea corre_runtime_diff_no_ejecuta_filter_clean_de_repo_anidado"
+            );
+            return;
+        }
+        falta_guion(CORRE);
+        let c = Corrida::nueva(&["t1"]);
+        let repo = c.repo_falso();
+        let sub = repo.join("sub");
+        fs::create_dir_all(&sub).expect("crea sub");
+        git(&sub, &["init", "-q"]);
+        fs::write(sub.join("b.txt"), "base\n").expect("escribe b.txt");
+        git(&sub, &["add", "b.txt"]);
+        git(&sub, &["commit", "-q", "-m", "inicial"]);
+        let script = script_con_testigo(&c, "anidado", "cat");
+        let ruta = script.to_str().expect("ruta en UTF-8");
+        git(&sub, &["config", "filter.x.clean", ruta]);
+        fs::write(sub.join(".gitattributes"), "* filter=x\n").expect("escribe .gitattributes");
+        fs::write(sub.join("b.txt"), "base\ncambio\n").expect("cambia b.txt");
+        c.r00t_falso(FILA_CON_ID);
+        let salida = c.correr_aislado("7200");
+        assert!(
+            !testigo_de(&c, "anidado").exists(),
+            "la corrida ejecutó filter.x.clean del repo anidado"
+        );
+        assert!(salida.status.success(), "{}", texto(&salida));
+        let diff = fs::read_to_string(c.extraer("t1").join("oculto/repo.diff")).unwrap_or_default();
+        assert!(
+            !diff.contains("160000") && !diff.contains("Subproject commit"),
+            "el diff trae el repo anidado como subproyecto: {diff}"
+        );
+    }
+
+    #[test]
     fn corre_runtime_diff_no_ejecuta_diff_external_del_repo() {
         if !python_disponible() || !git_disponible() {
             eprintln!(

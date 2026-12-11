@@ -161,6 +161,10 @@ GIT_OPCIONES = [
     "core.hooksPath=/dev/null",
     "-c",
     "core.attributesFile=/dev/null",
+    "-c",
+    "diff.ignoreSubmodules=all",
+    "-c",
+    "submodule.recurse=false",
 ]
 # config mínimo del GIT_DIR temporal. El config del repo del builder nunca se copia.
 GIT_CONFIG_MINIMA = b"[core]\n\trepositoryformatversion = 0\n"
@@ -289,6 +293,7 @@ def diff_del_repo(repo, tope=LIMITE_DIFF):
                         "diff",
                         "--no-ext-diff",
                         "--no-textconv",
+                        "--ignore-submodules=all",
                         "--cached",
                         "--binary",
                         primero,
