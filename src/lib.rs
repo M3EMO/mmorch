@@ -33,8 +33,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cli::{
-    ColabAccion, Comando, CorreAccion, FichaAccion, GoalAccion, ObservaAccion, OraculoAccion,
-    ProveedorJuez, TrackAccion, ViaRegistro,
+    ColabAccion, Comando, CorreAccion, DefectoInyectable, FichaAccion, GoalAccion, ObservaAccion,
+    OraculoAccion, ProveedorJuez, TrackAccion, ViaRegistro,
 };
 use ficha::{ContextoRevision, ErrorFicha, JuezProveedor, Revision};
 use oracle::tarea::Tarea;
@@ -43,9 +43,25 @@ use tipos::{Eleccion, Estado, Fila, Proveedor, Rol, Via};
 /// Ejecuta un subcomando y devuelve su código de salida. Los errores salen por `Err`.
 /// Por ahora `route`, `llama`, `oraculo evaluar`, `ficha`, `esquema`, `goal`, `observa`, `track` e la importación externa tienen lógica.
 pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
+    // `oraculo inyectar` no lee `ROOT_HOME`: sale antes de la validación.
+    if let Comando::Oraculo {
+        accion:
+            OraculoAccion::Inyectar {
+                defecto,
+                inicial,
+                semilla,
+                copia,
+            },
+    } = &cli.comando
+    {
+        return oraculo_inyectar(*defecto, inicial, *semilla, copia);
+    }
     // Una `ROOT_HOME` mala (relativa, `/` o `$HOME`) sale con 2 antes de tocar nada (B6).
     config::validar_root_home_actual()?;
     match &cli.comando {
+        Comando::Oraculo {
+            accion: OraculoAccion::Inyectar { .. },
+        } => unreachable!("oraculo inyectar sale antes, en el if de arriba"),
         Comando::Oraculo {
             accion:
                 OraculoAccion::Evaluar {
@@ -531,6 +547,59 @@ fn oraculo_informe(nombre: &str, repo: &Path, md: bool) -> Result<u8, Error> {
         println!("{}", serde_json::to_string_pretty(informe)?);
     }
     Ok(oracle::codigo_de_estado(veredicto.estado))
+}
+
+/// `oraculo inyectar`: aplica `defecto` a la copia del repo y la imprime como JSON, o `null` si no hay lugar.
+/// No lee `ROOT_HOME` ni usa podman, red ni proveedores: solo compara `inicial` con `copia` en disco.
+fn oraculo_inyectar(
+    defecto: DefectoInyectable,
+    inicial: &Path,
+    semilla: u64,
+    copia: &Path,
+) -> Result<u8, Error> {
+    if !inicial.is_dir() {
+        return Err(Error::Uso(format!(
+            "--inicial {} no es un directorio",
+            inicial.display()
+        )));
+    }
+    if !copia.is_dir() {
+        return Err(Error::Uso(format!(
+            "la copia {} no es un directorio",
+            copia.display()
+        )));
+    }
+    let defecto = match defecto {
+        DefectoInyectable::Comportamiento => oracle::calibra::inyectar::Defecto::ComportamientoRoto,
+        DefectoInyectable::Literal => oracle::calibra::inyectar::Defecto::LiteralCambiado,
+    };
+    let cambios = oracle::cambios::rangos_cambiados(inicial, copia);
+    let limites = oracle::perfiles::rust::LimitesEstructura::default();
+    let excluidos = std::collections::BTreeSet::new();
+    let contexto = oracle::calibra::inyectar::Contexto {
+        capas: &[],
+        camino_caliente: &[],
+        limites: &limites,
+        muertos: &[],
+        cambios: Some(&cambios),
+        inicial: Some(inicial),
+        excluidos: &excluidos,
+        corridas: &[],
+    };
+    let aplicado = oracle::calibra::inyectar::inyectar_con(defecto, copia, &contexto, semilla)
+        .map_err(|e| Error::Uso(format!("no se pudo inyectar en {}: {e}", copia.display())))?;
+    let salida = match aplicado {
+        Some(inyeccion) => serde_json::json!({
+            "archivo": inyeccion.archivo,
+            "linea": inyeccion.linea,
+            "defecto": format!("{:?}", inyeccion.defecto),
+            "operador": inyeccion.operador,
+            "en_cambio": inyeccion.en_cambio,
+        }),
+        None => serde_json::Value::Null,
+    };
+    println!("{salida}");
+    Ok(0)
 }
 
 /// `oraculo capas`: sin `--tarea`, propone las capas del repo. Con `--tarea`, verifica las capas de la tarea:

@@ -433,6 +433,27 @@ pub enum OraculoAccion {
         #[arg(long)]
         tarea: Option<String>,
     },
+    /// Inyecta un defecto en una copia del repo y lo imprime como JSON, o `null` si no hay lugar donde ponerlo.
+    Inyectar {
+        /// Defecto a inyectar: `comportamiento` invierte una condición y `literal` cambia un literal.
+        #[arg(long, value_enum)]
+        defecto: DefectoInyectable,
+        /// Estado inicial del repo (`bootstrap/`). El defecto cae dentro de lo que cambió frente a él.
+        #[arg(long)]
+        inicial: PathBuf,
+        /// Semilla que elige el lugar del defecto entre los candidatos.
+        #[arg(long)]
+        semilla: u64,
+        /// Copia del repo donde se inyecta el defecto. Se modifica en su lugar.
+        copia: PathBuf,
+    },
+}
+
+/// Defectos que acepta `oraculo inyectar --defecto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DefectoInyectable {
+    Comportamiento,
+    Literal,
 }
 
 #[derive(Debug, Subcommand)]
@@ -545,6 +566,7 @@ impl Comando {
                 OraculoAccion::Validar { .. } => "oraculo validar",
                 OraculoAccion::Auditar { .. } => "oraculo auditar",
                 OraculoAccion::Capas { .. } => "oraculo capas",
+                OraculoAccion::Inyectar { .. } => "oraculo inyectar",
             },
             Comando::Colab { accion } => match accion {
                 ColabAccion::Empaquetar { .. } => "colab empaquetar",
@@ -1458,6 +1480,59 @@ mod tests {
         ])
         .expect_err("--calibrar-revisor y --preparar-ciego no conviven");
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn oraculo_inyectar_parsea_defecto_inicial_semilla_y_copia() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "inyectar",
+            "--defecto",
+            "literal",
+            "--inicial",
+            "/a",
+            "--semilla",
+            "7",
+            "/b",
+        ])
+        .expect("oraculo inyectar parsea");
+        assert_eq!(cli.comando.ruta(), "oraculo inyectar");
+        match cli.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Inyectar {
+                        defecto,
+                        inicial,
+                        semilla,
+                        copia,
+                    },
+            } => {
+                assert_eq!(defecto, DefectoInyectable::Literal);
+                assert_eq!(inicial, PathBuf::from("/a"));
+                assert_eq!(semilla, 7);
+                assert_eq!(copia, PathBuf::from("/b"));
+            }
+            otro => panic!("se esperaba oraculo inyectar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_inyectar_con_defecto_desconocido_es_error_de_clap() {
+        let error = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "inyectar",
+            "--defecto",
+            "otro",
+            "--inicial",
+            "/a",
+            "--semilla",
+            "7",
+            "/b",
+        ])
+        .expect_err("--defecto otro no es un defecto inyectable");
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
     }
 
     #[test]
