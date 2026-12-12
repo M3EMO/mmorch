@@ -749,15 +749,27 @@ fn empaquetar(
 }
 
 /// Arma el prompt de una llamada con una marca que no aparece en su código. `None` si ninguna sirve
-/// o si el prompt pasa `limite` bytes.
+/// o si el prompt pasa `limite` bytes. Con `determinista`, la marca es el hash del usuario con marcas vacías:
+/// misma entrada, mismo prompt, y `marca` no se llama. Si esa marca aparece en el código, no hay prompt.
 fn prompt_de(
     cabecera: &str,
     bloques: &[Bloque],
     marca: &dyn Fn() -> String,
     limite: usize,
+    determinista: bool,
 ) -> Option<Prompt> {
-    for _ in 0..INTENTOS_MARCA {
-        let m = marca();
+    let sin_marca = determinista.then(|| {
+        format!(
+            "{cabecera}{}",
+            bloques.iter().map(|b| b.texto("")).collect::<String>()
+        )
+    });
+    let intentos = if determinista { 1 } else { INTENTOS_MARCA };
+    for _ in 0..intentos {
+        let m = match &sin_marca {
+            Some(texto) => crate::goal::calcular_hash(texto.as_bytes()),
+            None => marca(),
+        };
         let libre = !m.is_empty()
             && !cabecera.contains(&m)
             && !bloques.iter().any(|b| b.cuerpo.contains(&m));
@@ -997,6 +1009,9 @@ pub struct EntradaRevision<'a> {
     pub config: &'a crate::config::Revisor,
     /// Modo de focos con el que se rutearon los trozos. Entra en la huella.
     pub focos: FocosRevisor,
+    /// Marca determinista (`--revisor-cupo`): cada prompt lleva un hash de su propio contenido en vez de una marca
+    /// al azar, así la misma entrada pide siempre el mismo archivo.
+    pub marca_determinista: bool,
 }
 
 /// Resultado de una revisión: hallazgos válidos, descartes, cobertura y costo.
@@ -1106,7 +1121,8 @@ pub fn revisar(
     let maximo = entrada.config.max_hallazgos_llamada as usize;
 
     for (i, (foco, cabecera, bloques)) in grupos.iter().enumerate() {
-        let Some(prompt) = prompt_de(cabecera, bloques, marca, limite) else {
+        let Some(prompt) = prompt_de(cabecera, bloques, marca, limite, entrada.marca_determinista)
+        else {
             avisos.push(format!(
                 "llamada de {}: no se pudo armar el prompt (sin marca libre o fuera del presupuesto)",
                 foco.texto()
@@ -1802,6 +1818,7 @@ mod tests {
             modelo_nombre: "modelo-x",
             config: cfg,
             focos,
+            marca_determinista: false,
         };
         revisar(
             &entrada,
@@ -2325,6 +2342,7 @@ mod tests {
             modelo_nombre: "modelo-x",
             config: &cfg(),
             focos: FocosRevisor::Ruteo,
+            marca_determinista: false,
         };
         let r = revisar(
             &entrada,
@@ -2360,5 +2378,47 @@ mod tests {
         assert_eq!(modelo.llamadas(), 0, "{r:?}");
         assert_eq!(estado_de(&r, "src/lib.rs"), EstadoTrozo::SaltadoPorTope);
         assert!(!r.avisos.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn marca_determinista_da_el_mismo_prompt_sin_pedir_marca_al_azar() {
+        let codigo = "fn suma(a: u32) -> u32 {\n    a + 1\n}\n";
+        let repo = TempDir::new().expect("tempdir");
+        escribir(repo.path(), "src/lib.rs", codigo);
+        let trozos = [trozo_de("src/lib.rs", 1, 3, codigo)];
+        let decisiones = rutear(&trozos, None, false, false, FocosRevisor::Ruteo);
+        // Con marca determinista la marca al azar no se pide nunca.
+        let al_azar = || -> String { panic!("con marca determinista no se pide marca al azar") };
+        let mut usuarios = Vec::new();
+        for _ in 0..2 {
+            let modelo = ModeloFalso::que_responde(RESP_VACIA);
+            let entrada = EntradaRevision {
+                repo: repo.path(),
+                enunciado: "Sumar dos números.",
+                requisitos: &[],
+                modelo_nombre: "modelo-x",
+                config: &cfg(),
+                focos: FocosRevisor::Ruteo,
+                marca_determinista: true,
+            };
+            let r = revisar(
+                &entrada,
+                &trozos,
+                &decisiones,
+                &modelo,
+                &peor_cero,
+                &al_azar,
+                false,
+            );
+            assert_eq!(r.llamadas, 1, "{r:?}");
+            usuarios.push(modelo.prompt(0).usuario);
+        }
+        assert_eq!(usuarios[0], usuarios[1]);
+        let marca = usuarios[0]
+            .split("<<<CODIGO-")
+            .nth(1)
+            .and_then(|resto| resto.get(..16))
+            .expect("el usuario trae la marca");
+        assert!(marca.chars().all(|c| c.is_ascii_hexdigit()), "{marca}");
     }
 }

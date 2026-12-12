@@ -71,6 +71,8 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     revisor_todo,
                     solo_revisor,
                     revisor_focos,
+                    revisor_cupo,
+                    revisor_cupo_modelo,
                 },
         } => {
             let flags = FlagsRevisor {
@@ -78,6 +80,7 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                 revisor_todo: *revisor_todo,
                 solo_revisor: *solo_revisor,
                 revisor_focos: (*revisor_focos).into(),
+                cupo: cupo_de(revisor_cupo.as_deref(), revisor_cupo_modelo),
             };
             limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo, flags))
         }
@@ -121,6 +124,8 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     calibrar_revisor,
                     solo_revisor,
                     revisor_focos,
+                    revisor_cupo,
+                    revisor_cupo_modelo,
                 },
         } => {
             let flags = FlagsRevisor {
@@ -128,6 +133,7 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                 revisor_todo: *revisor_todo,
                 solo_revisor: *solo_revisor,
                 revisor_focos: (*revisor_focos).into(),
+                cupo: cupo_de(revisor_cupo.as_deref(), revisor_cupo_modelo),
             };
             if *calibrar_revisor {
                 oraculo_calibrar_revisor(cli.json, casos, *reusar_veredictos, flags)
@@ -378,14 +384,15 @@ fn texto_version(version: &oracle::calibra::Version, juez: bool) -> String {
     format!("versión: {defectos}, {limpios}")
 }
 
-/// Flags del revisor de `oraculo evaluar` y `oraculo validar`: `--revisor`, `--revisor-todo`, `--solo-revisor`
-/// y `--revisor-focos`.
-#[derive(Clone, Copy)]
+/// Flags del revisor de `oraculo evaluar` y `oraculo validar`: `--revisor`, `--revisor-todo`, `--solo-revisor`,
+/// `--revisor-focos` y el cupo (`--revisor-cupo`, `--revisor-cupo-modelo`).
+#[derive(Clone)]
 struct FlagsRevisor {
     revisor: bool,
     revisor_todo: bool,
     solo_revisor: bool,
     revisor_focos: oracle::revisor::FocosRevisor,
+    cupo: Option<oracle::CupoRevisor>,
 }
 
 impl FlagsRevisor {
@@ -396,9 +403,18 @@ impl FlagsRevisor {
             revisor_todo: self.revisor_todo,
             solo_revisor: self.solo_revisor,
             revisor_focos: self.revisor_focos,
+            revisor_cupo: self.cupo,
             ..oracle::OpcionesOraculo::default()
         }
     }
+}
+
+/// El cupo del revisor que piden `--revisor-cupo` y `--revisor-cupo-modelo`. Sin carpeta, no hay cupo.
+fn cupo_de(dir: Option<&Path>, modelo: &str) -> Option<oracle::CupoRevisor> {
+    dir.map(|dir| oracle::CupoRevisor {
+        dir: dir.to_path_buf(),
+        modelo: modelo.to_string(),
+    })
 }
 
 /// `oraculo validar --calibrar-revisor`: mide la calibración del revisor y escribe

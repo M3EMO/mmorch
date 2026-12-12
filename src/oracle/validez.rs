@@ -440,6 +440,8 @@ fn nueva_evaluacion<'a>(
         cache: BTreeMap::new(),
         veredictos: casos.join("veredictos"),
         reusar: reusar_veredictos,
+        pendientes: BTreeSet::new(),
+        dir_pendientes: None,
     })
 }
 
@@ -501,7 +503,7 @@ fn validar_nucleo(
             }
         }
     };
-    Ok(Validez {
+    let validez = Validez {
         v: VERSION,
         exactitud_orden,
         exactitud_orden_comun,
@@ -519,7 +521,9 @@ fn validar_nucleo(
         orden_revisor,
         recall_perdido_por_ruteo: medida.perdido_por_ruteo,
         avisos,
-    })
+    };
+    cerrar_pendientes(ev)?;
+    Ok(validez)
 }
 
 /// Mide `validar` con el revisor: `revisor` y `revisor_todo` van al evaluador de producción. Sin ellos, es
@@ -1150,6 +1154,10 @@ struct Evaluaciones<'a> {
     veredictos: PathBuf,
     /// Con `--reusar-veredictos`: un veredicto guardado en `veredictos/` reemplaza a la evaluación.
     reusar: bool,
+    /// Pedidos del revisor por cupo sin respuesta (Tarea 195, parte 3). Con ellos, la medición no sale.
+    pendientes: BTreeSet<String>,
+    /// Carpeta del cupo donde están los pedidos pendientes.
+    dir_pendientes: Option<PathBuf>,
 }
 
 impl Evaluaciones<'_> {
@@ -1164,11 +1172,39 @@ impl Evaluaciones<'_> {
             self.cache.insert(clave, v.clone());
             return Ok(v);
         }
-        let v = (self.evaluador)(ruta, tarea)?;
-        guardar_veredicto(&self.veredictos, ruta, &v)?;
+        let v = match (self.evaluador)(ruta, tarea) {
+            Ok(v) => {
+                guardar_veredicto(&self.veredictos, ruta, &v)?;
+                v
+            }
+            // Pendientes del cupo con su veredicto armado: se suman y el veredicto sigue en memoria. No se guarda,
+            // así la próxima pasada evalúa de nuevo con las respuestas que falten.
+            Err(ErrorOraculo::Pendientes {
+                claves,
+                dir,
+                veredicto: Some(v),
+            }) => {
+                self.pendientes.extend(claves);
+                self.dir_pendientes = Some(dir);
+                *v
+            }
+            Err(e) => return Err(e),
+        };
         self.cache.insert(clave, v.clone());
         Ok(v)
     }
+}
+
+/// Error `Pendientes` si la medición dejó pedidos del revisor sin respuesta: se evaluó todo y la medida no sale.
+fn cerrar_pendientes(ev: &Evaluaciones) -> Result<(), ErrorOraculo> {
+    if ev.pendientes.is_empty() {
+        return Ok(());
+    }
+    Err(ErrorOraculo::Pendientes {
+        claves: ev.pendientes.iter().cloned().collect(),
+        dir: ev.dir_pendientes.clone().unwrap_or_default(),
+        veredicto: None,
+    })
 }
 
 /// Dónde queda el veredicto de `ruta`: `<carpeta>/<nombre del clon>.json`.
@@ -1513,6 +1549,7 @@ fn calibrar_con(
     let defectos = leer_defectos(casos)?;
     let (k_par, n_par) =
         pares_con_bloque_revisor(casos, pares.as_deref(), defectos.as_deref(), &mut ev)?;
+    cerrar_pendientes(&ev)?;
 
     let fp = fp_control_medida(
         validez.fp_control_revisor.con_severidad_3,
@@ -5377,5 +5414,47 @@ fuente = "fixture"
         assert_eq!(cal.n, 0);
         assert!(!cal.orden.cumple, "sin pares, el orden no cumple");
         assert!(!cal.pasa);
+    }
+
+    #[test]
+    fn validez_con_pendientes_evalua_todos_los_lados_sale_con_error_y_no_guarda_el_pendiente() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_pares(casos, &[("m1", "p1")]);
+        // m1 se evalúa bien; p1 deja pedidos pendientes y trae su veredicto en memoria.
+        let evaluador = |ruta: &Path, _tarea: &str| {
+            if ruta.ends_with("p1") {
+                Err(ErrorOraculo::Pendientes {
+                    claves: vec!["clave-de-p1".into()],
+                    dir: PathBuf::from("cupo"),
+                    veredicto: Some(Box::new(Veredicto::default())),
+                })
+            } else {
+                Ok(Veredicto::default())
+            }
+        };
+
+        match validar_con_modo_en(casos, &evaluador, false, home.path(), false) {
+            Err(ErrorOraculo::Pendientes {
+                claves,
+                dir,
+                veredicto: None,
+            }) => {
+                assert_eq!(claves, vec!["clave-de-p1".to_string()]);
+                assert_eq!(dir, PathBuf::from("cupo"));
+            }
+            Err(otro) => panic!("se esperaba Pendientes sin veredicto, llegó {otro}"),
+            Ok(_) => panic!("con pendientes no hay medida"),
+        }
+        let veredictos = casos.join("veredictos");
+        assert!(
+            veredictos.join("m1.json").exists(),
+            "el lado sin pendientes se guarda"
+        );
+        assert!(
+            !veredictos.join("p1.json").exists(),
+            "el veredicto del lado pendiente no se guarda"
+        );
     }
 }
