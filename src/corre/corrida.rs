@@ -4603,6 +4603,128 @@ mod tests {
         assert_eq!(fin.head, vistas[1].head, "HEAD no debe cambiar al reponer");
     }
 
+    /// Repo de la única corrida del entorno. Sirve cuando `reposicion_que_falla` no devuelve el repo.
+    fn repo_unico(e: &Entorno) -> PathBuf {
+        let mut repos = fs::read_dir(dir_corridas(&e.usuario))
+            .expect("carpeta de corridas")
+            .map(|entrada| entrada.expect("entrada de corrida").path().join("repo"));
+        let repo = repos.next().expect("una corrida");
+        assert!(repos.next().is_none(), "una sola corrida en el entorno");
+        repo
+    }
+
+    /// Carpeta fuera del repo, dentro de la carpeta de la corrida, a la que apunta el `.claude` del repo.
+    fn destino_fuera(repo: &Path) -> PathBuf {
+        carpeta_de_repo(repo).join("destino-fuera")
+    }
+
+    /// Cambia el `.claude` del repo por un enlace a `destino_fuera`, con `settings.json` y `settings.local.json`
+    /// de contenido conocido. Corre en la vuelta 1, antes de que el ejecutor escriba.
+    fn enlazar_claude_fuera(repo: &Path) {
+        let destino = destino_fuera(repo);
+        fs::create_dir_all(&destino).expect("destino fuera del repo");
+        fs::write(destino.join("settings.json"), "fuera original").expect("settings de afuera");
+        fs::write(destino.join("settings.local.json"), "fuera local original")
+            .expect("local de afuera");
+        let claude = repo.join(".claude");
+        if fs::symlink_metadata(&claude).is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir_all(&claude).expect("quita .claude");
+        }
+        std::os::unix::fs::symlink(&destino, &claude).expect("enlace .claude");
+    }
+
+    /// Verdadero si el proceso corre como root: ahí `chmod` no impide escribir y el test no prueba nada.
+    fn es_root() -> bool {
+        Command::new("id")
+            .arg("-u")
+            .output()
+            .is_ok_and(|salida| String::from_utf8_lossy(&salida.stdout).trim() == "0")
+    }
+
+    /// `.claude` del repo es un enlace a una carpeta de afuera. La reposición quita el enlace y no escribe en el
+    /// destino: lo que la vuelta 1 escribió a través del enlace queda como estaba al cortar.
+    #[test]
+    fn corre_reposicion_quita_enlace_claude_sin_tocar_el_destino() {
+        let e = entorno();
+        let (repo, vistas) = correr_reposicion_con(&e, enlazar_claude_fuera);
+        assert_eq!(vistas.len(), 2, "una vuelta cortada y una reanudada");
+        assert_eq!(
+            vistas[1].settings, None,
+            "la reposición quita el enlace: el commit inicial no tenía settings.json"
+        );
+        assert_eq!(
+            vistas[1].local, None,
+            "la reposición quita el enlace: el commit inicial no tenía settings.local.json"
+        );
+        // La vuelta 1 escribió "mutado" y "local" a través del enlace. La reposición no debe cambiar eso.
+        let destino = destino_fuera(&repo);
+        assert_eq!(
+            fs::read_to_string(destino.join("settings.json")).expect("settings del destino"),
+            "mutado",
+            "la reposición no escribe en el destino"
+        );
+        assert_eq!(
+            fs::read_to_string(destino.join("settings.local.json")).expect("local del destino"),
+            "local",
+            "la reposición no escribe en el destino"
+        );
+        let claude = repo.join(".claude");
+        assert!(
+            fs::symlink_metadata(&claude).map_or(true, |m| !m.file_type().is_symlink()),
+            ".claude del repo no debe ser enlace después de reponer"
+        );
+        let fin = vista_del_repo(&repo);
+        assert_eq!(fin.head, vistas[0].head, "HEAD no debe cambiar");
+        assert_eq!(fin.log, vistas[0].log, "el historial no debe cambiar");
+    }
+
+    /// Deja `.claude` del repo como carpeta con `settings.json` y `settings.local.json`, y la carpeta sin
+    /// permiso de escritura. La vuelta 1 todavía puede escribir esos dos archivos, que ya existen.
+    fn claude_de_solo_lectura(repo: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = repo.join(".claude");
+        fs::create_dir_all(&claude).expect(".claude del builder");
+        fs::write(claude.join("settings.json"), "builder").expect("settings del builder");
+        fs::write(claude.join("settings.local.json"), "builder local").expect("local del builder");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o500)).expect("solo lectura");
+    }
+
+    /// Con `.claude` sin permiso de escritura, la reposición no puede borrar `settings.json`: da error, queda el
+    /// gate de lanzamiento y la vuelta reanudada no llega al ejecutor.
+    #[test]
+    fn corre_reposicion_sin_permiso_de_escritura_deja_gate_de_lanzamiento() {
+        if es_root() {
+            eprintln!("se saltea: como root, chmod no impide escribir");
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let e = entorno();
+        let (error, vistas) = reposicion_que_falla(&e, claude_de_solo_lectura);
+        // Se restauran los permisos antes de mirar nada, para que el tempdir se pueda borrar aunque falle un assert.
+        let claude = repo_unico(&e).join(".claude");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("restaura permisos");
+        assert_eq!(vistas.len(), 1, "la vuelta reanudada no llega al ejecutor");
+        // La vuelta 1 sobrescribió los dos archivos. La reposición falló al borrar settings.json: no tocó ninguno.
+        assert_eq!(
+            fs::read_to_string(claude.join("settings.json")).expect("settings"),
+            "mutado",
+            "la reposición falló antes de tocar settings.json"
+        );
+        assert_eq!(
+            fs::read_to_string(claude.join("settings.local.json")).expect("local"),
+            "local",
+            "la reposición no llegó a settings.local.json"
+        );
+        assert!(matches!(error, ErrorCorre::Io { .. }), "{error}");
+        let motivos = gates(&e, FASE_LANZAMIENTO);
+        assert!(
+            motivos
+                .iter()
+                .any(|m| m.contains("sin reponer la configuración")),
+            "{motivos:?}"
+        );
+    }
+
     /// Carpeta `bootstrap` de la tarea de prueba dentro de `e.home`.
     fn bootstrap_de(e: &Entorno) -> PathBuf {
         e.home.join("oraculos").join(TAREA).join("bootstrap")
