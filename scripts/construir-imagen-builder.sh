@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Construye la imagen root-builder:1 con Claude Code en la versión fija que pasa la laptop.
+# Construye la imagen root-builder:2 con Claude Code en la versión fija que pasa la laptop.
 # Uso: CLAUDE_CODE_VERSION=<versión exacta> scripts/construir-imagen-builder.sh
 set -euo pipefail
 
 RAIZ=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-IMAGEN=${IMAGEN:-root-builder:1}
+IMAGEN=${IMAGEN:-root-builder:2}
 : "${CLAUDE_CODE_VERSION:?falta CLAUDE_CODE_VERSION en el entorno}"
 
 CTX=$(mktemp -d)
