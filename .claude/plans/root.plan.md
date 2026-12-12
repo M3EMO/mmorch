@@ -22125,3 +22125,93 @@ Sin cambios desde la vuelta 146. El criterio 2, Graft, sigue sin medir: B3 esper
 7. Correr las tres filas nuevas de B3 con Z13, por cupo, sin claves de API. Anotar los ids, `invalida`, el global y el cupo de cada una.
 8. Si las tres dan `invalida = false`, dar a Graft los tres ids y la mediana. Si una da `true`, seguir la regla de la sección 3.
 9. Mezclar la 195 sobre Z13 como Z14 y correr su suite. Después, la 192 como Z15. Seguir desde el paso 6 de la vuelta 146, con los Z corridos en uno.
+
+## Vuelta 148 (2026-12-12): las Fichas de D5
+
+Fuentes: la vuelta 147, las últimas 30 líneas de `registro.md`, `brief-fichas-d4.md`, `brief-armado-d5.md` y el código de Root en `74a87757` (`src/ficha.rs`, `src/cli.rs`, `src/lib.rs`).
+Leí también el código de `armar_d5.py` y `mineria-d5/CONTRATO.md`. Son guiones y contratos, sin nombres de pares. No leí datos de `mineria-d5/`, `d5/` ni `home-d5/oraculos/`.
+No corrí podman, r00t, Colab ni una API.
+
+### 1. El hueco
+
+**Hecho verificado por el orquestador.** La primera cola de D5 falló entera antes de podman. `evaluar` sale con código 2: "sin ficha".
+D4 tuvo un builder de Fichas. El brief del armado de D5 no trae ese paso. Fue un olvido mío en la vuelta 145.
+El otro fallo, `capas` con fuentes no UTF-8, entra en la Parte 6 de la Tarea 196.
+
+### 2. `armar_d5.py` ya usa `SPEC-ficha.md`
+
+**No necesita cambios.** `procesar_par` toma `pares/<par>/SPEC-ficha.md` si existe, y si no toma `SPEC.md`. Es el código de `armar_d4.py`, línea por línea.
+- La autoprueba lo cubre: "SPEC-ficha no llega a la tarea" y "sin ficha no va SPEC.md".
+- Un par del ajuste imprime `spec ficha` o `spec base`. Un par del final no imprime nada por par.
+- Un par de ataque copia las tareas de su fuente. Hereda la Ficha sin otro paso.
+
+**Rearmar un par rehace sus dos tareas enteras.** `escribir_tarea` borra la carpeta y la arma de nuevo. `correr_tres_vias` vuelve a poner el oculto.
+El armado es determinista, así que solo debe cambiar `bootstrap/docs/SPEC.md`. El paso 6 de la sección 5 lo verifica.
+**Riesgo:** el registro no anota los flags del armado de la cola 1. El rearmado debe usar los mismos. `--lock-fechado` no aplica, porque frena con un inyectado en la cola.
+
+**Un guardia, sin código.** Un par sin `SPEC-ficha.md` se arma igual, con `SPEC.md`. Así fallaría otra vez en `evaluar`.
+El orquestador cuenta, antes de cada `armar_d5.py`, los pares de la cola sin `SPEC-ficha.md`. Con uno o más, no arma.
+Un flag `--exigir-ficha` en el guion haría lo mismo. No lo pido: el conteo alcanza y no toca un guion probado.
+
+### 3. El brief
+
+**`docs/builds/brief-fichas-d5.md`** escribe una Ficha por par minado e inyectado. Parte de `brief-fichas-d4.md`.
+- **Minados:** como D4. La Ficha sale del mensaje y la PR de B, del código de B^ y del diff de B sin tests. Nunca de F.
+- **Inyectados:** la Ficha sale del mensaje y la PR de C, del código de C^ y de `control.diff`. Nunca del lado con bug.
+  - La Ficha no nombra una línea, no copia una línea agregada y no habla de inyecciones.
+  - El subagente no sabe qué línea es la inyectada. Esa ceguera es la garantía principal.
+- **Privacidad del final:** el builder y su informe nunca imprimen nombres de par, rutas ni shas del final. Solo conteos.
+- **Haiku escribe, Sonnet organiza,** en tandas de 6, como D4.
+
+**El borrador y la instalación.** El builder escribe `SPEC-ficha.borrador.md`, nunca `SPEC-ficha.md`.
+El orquestador instala el borrador solo si pasa el chequeo de fuga. Así un `armar_d5.py` nunca toma una Ficha sin chequear.
+
+**La validación sin podman tiene dos capas:**
+1. **El builder corre `r00t ficha revisar --solo-deterministas`** con Z12. Esa orden parsea con `ficha::extraer`, la misma función que hace fallar a `evaluar`. Sin juez, no llama a una API ni escribe en `ROOT_HOME`.
+2. **El orquestador corre `fuga_d5.py`,** un guion nuevo que Haiku construye con autoprueba. Lee archivos sellados, por eso lo corre el orquestador.
+   - En un minado repite el `fuga_d4` de D4: identificadores nuevos de F, líneas copiadas y literales de los tests.
+   - En un inyectado mira los literales de los tests de C y la línea inyectada. Marca la línea copiada, el token cambiado, y el archivo con su número de línea.
+   - Los marcados del final van a un archivo sellado. Por stdout salen solo conteos.
+
+`fuga_d4` vivía en un scratchpad y se borró. Por eso `fuga_d5.py` queda como guion con autoprueba en `mineria-d5/`.
+
+**La regla 13 de la vuelta 146 tiene una excepción.** La regla dice que el planner y los builders nunca leen `mineria-d5/` ni `d5/`.
+El builder de Fichas debe leer los pares del final para escribir su Ficha. Es un builder del dataset, como el del armado, no un builder de Root.
+La regla sigue entera para el planner y para los builders de Root. El brief lo dice.
+
+**Un par que falla dos veces** en `ficha revisar` o en `fuga_d5.py` queda sin Ficha. El orquestador lo saca de la cola, y su celda se libera.
+Los inyectados sobran en el final: 40 para una cuota de 20. Los minados del final escasean, así que el informe da ese conteo.
+
+### 4. El costo
+
+**0 USD de API y 0 unidades de Colab.** El builder corre por cupo, sin claves, con `correr-ecc-rol.sh`.
+Las tandas de D4 sin correcciones costaron de 0,10 a 0,15 USD de lista por Ficha, y de 0,6 a 0,8 minutos por Ficha. Para 109 pares estimo de 11 a 17 USD de lista y unos 90 minutos en cuatro lanzamientos.
+**Esta vuelta no necesita P154.** No hay gasto de dinero, y el usuario ya fijó la dirección en el pedido.
+
+### 5. Pasos del orquestador
+
+1. **Armar los lotes.** El lote 1 es la cola de hoy. Los lotes 2 en adelante llevan el resto, de a 35 pares:
+
+   ```
+   cd ~/.cache/root-wt; cp d5/cola.txt d5/fichas-lote-1.txt
+   python3 -I -c 'import json,sys,pathlib as p; R=p.Path(sys.argv[1]); h=set(p.Path(sys.argv[2]).read_text().split()); f=sorted({e["par"] for e in json.load(open(R/"pares.json")) if not e.get("motivo") and e["fuente"]!="ataque" and (R/"pares"/e["par"]/"SPEC.md").is_file()} - h); [p.Path(f"{sys.argv[3]}-{i//35+2}.txt").write_text("\n".join(f[i:i+35])+"\n") for i in range(0,len(f),35)]; print(len(f), "pares en", -(-len(f)//35), "lotes")' mineria-d5 d5/fichas-lote-1.txt d5/fichas-lote
+   ```
+   El comando imprime solo conteos. Nunca hagas `cat` de un lote.
+2. **Lanzar el builder del lote 1** con `correr-ecc-rol.sh organiza` sobre `mineria-d5`, sin claves, como `builder-fichas-d4e.sh`. El pedido dice: "Leé y cumplí `docs/builds/brief-fichas-d5.md`. Lote 1: construí `fuga_d5.py` primero." El tope de 90 minutos del guion alcanza.
+3. **Revisar el informe del lote 1.** Verificar la autoprueba de `fuga_d5.py`: `python3 -I fuga_d5.py --autoprueba` sale con 0.
+4. **Correr `fuga_d5.py --lote d5/fichas-lote-1.txt --instalar`.** Anotar en el registro solo los conteos.
+   - Con marcados, relanzar el builder con el pedido de correcciones del brief. Repetir `fuga_d5.py` una vez.
+5. **Lanzar los lotes 2 en adelante,** de a uno, en primer plano. Seguir el paso 4 con cada lote. Pueden correr mientras podman trabaja en la 196 y en B3: no usan podman.
+6. **Rearmar la cola 1:**
+   1. Contar los pares del lote 1 sin `SPEC-ficha.md`. Con uno o más, sacarlos de la cola antes de armar.
+   2. Respaldar: `cp -a colab-pruebas/home-d5/oraculos colab-pruebas/home-d5/oraculos.respaldo-v148`.
+   3. Correr `ROOT_HOME=.../home-d5 python3 -I mineria-d5/armar_d5.py --cola d5/fichas-lote-1.txt`, con los flags del armado de la cola 1.
+   4. Contar las diferencias fuera de la spec: `diff -rq --exclude=SPEC.md <respaldo> <oraculos> | wc -l`. Debe dar 0. Nunca imprimas la salida de `diff`.
+   5. Contar los pares cuyo `bootstrap/docs/SPEC.md` en `d5-` y en `d5e-` tiene el sha256 de su `SPEC-ficha.md`. Debe dar 10 de 10, o los que quedaron.
+   6. Correr `r00t ficha revisar --solo-deterministas` con Z12 sobre la spec de cada tarea. Contar los códigos 0.
+   - **Si el paso 4 da más de 0,** restaurar el respaldo y probar con `--tope-lints`. Si sigue, frenar y avisar al planner con el conteo.
+7. **La verificación de la cola 1 espera dos cosas:** las Fichas instaladas y Z13, que trae el arreglo de `capas` con no UTF-8.
+   - `verif-d5-c1.sh` cambia `B` de `congelado-752794b` a Z13.
+   - Con Z13, `entra_d5.py` y `verificar_d5.py` corren igual. El orden de podman de la vuelta 147 no cambia.
+8. **Antes de cada cola nueva,** `repartir_d5.py`, el conteo del paso 6.1 y `armar_d5.py`. Una cola sin Fichas no se arma.
+9. **Las Fichas de un par nuevo de reserva** siguen el mismo camino: un lote más del builder y `fuga_d5.py`.
