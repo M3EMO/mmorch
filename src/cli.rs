@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 
 use crate::oracle::revisor::FocosRevisor;
 
@@ -383,6 +383,11 @@ pub enum OraculoAccion {
     },
     /// Mide si el juicio de Root coincide con resultados conocidos (Tarea 12b). Con `--preparar-ciego`,
     /// arma los paquetes a ciegas de `--fuentes` en `casos/ciego/`.
+    #[command(group(
+        ArgGroup::new("revisor_de_calibracion")
+            .args(["revisor", "revisor_todo", "solo_revisor"])
+            .multiple(true)
+    ))]
     Validar {
         /// Carpeta de casos: `orden.toml`, `defectos.toml` y `ciego/`.
         #[arg(long)]
@@ -406,7 +411,11 @@ pub enum OraculoAccion {
         #[arg(long)]
         revisor_todo: bool,
         /// Mide el revisor y escribe `calibracion-revisor.json` en `ROOT_HOME`. Sin `--preparar-ciego`.
-        #[arg(long, conflicts_with = "preparar_ciego")]
+        #[arg(
+            long,
+            conflicts_with = "preparar_ciego",
+            requires = "revisor_de_calibracion"
+        )]
         calibrar_revisor: bool,
         /// Mide solo el revisor de código: las evaluaciones corren con `--solo-revisor` y el orden, el recall
         /// general, el acuerdo y los kappas salen sin medir. No lee los paquetes a ciegas.
@@ -1688,12 +1697,53 @@ mod tests {
             "--casos",
             "x",
             "--calibrar-revisor",
+            "--revisor",
             "--preparar-ciego",
             "--fuentes",
             "fuentes.toml",
         ])
         .expect_err("--calibrar-revisor y --preparar-ciego no conviven");
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_sin_ningun_revisor_clap_lo_rechaza() {
+        let error = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "x",
+            "--calibrar-revisor",
+        ])
+        .expect_err("--calibrar-revisor exige un revisor");
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_parsea_con_cada_revisor() {
+        for revisor in ["--revisor", "--revisor-todo", "--solo-revisor"] {
+            let cli = Cli::try_parse_from([
+                "r00t",
+                "oraculo",
+                "validar",
+                "--casos",
+                "x",
+                "--calibrar-revisor",
+                revisor,
+            ])
+            .unwrap_or_else(|e| panic!("{revisor} debe bastar con --calibrar-revisor: {e}"));
+            match cli.comando {
+                Comando::Oraculo {
+                    accion:
+                        OraculoAccion::Validar {
+                            calibrar_revisor, ..
+                        },
+                } => assert!(calibrar_revisor, "{revisor}"),
+                otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+            }
+        }
     }
 
     #[test]
