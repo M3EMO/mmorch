@@ -137,6 +137,7 @@ pub(super) fn evaluar_copia_con(
         revisor: false,
         revisor_todo: false,
         solo_revisor: false,
+        revisor_focos: crate::oracle::revisor::FocosRevisor::Ruteo,
     };
     evaluar_con(repo, tarea, &opciones, deps).expect("la evaluación da veredicto")
 }

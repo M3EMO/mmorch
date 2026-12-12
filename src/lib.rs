@@ -70,12 +70,14 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     revisor,
                     revisor_todo,
                     solo_revisor,
+                    revisor_focos,
                 },
         } => {
             let flags = FlagsRevisor {
                 revisor: *revisor,
                 revisor_todo: *revisor_todo,
                 solo_revisor: *solo_revisor,
+                revisor_focos: (*revisor_focos).into(),
             };
             limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo, flags))
         }
@@ -118,12 +120,14 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     revisor_todo,
                     calibrar_revisor,
                     solo_revisor,
+                    revisor_focos,
                 },
         } => {
             let flags = FlagsRevisor {
                 revisor: *revisor,
                 revisor_todo: *revisor_todo,
                 solo_revisor: *solo_revisor,
+                revisor_focos: (*revisor_focos).into(),
             };
             if *calibrar_revisor {
                 oraculo_calibrar_revisor(cli.json, casos, *reusar_veredictos, flags)
@@ -374,12 +378,14 @@ fn texto_version(version: &oracle::calibra::Version, juez: bool) -> String {
     format!("versión: {defectos}, {limpios}")
 }
 
-/// Flags del revisor de `oraculo evaluar` y `oraculo validar`: `--revisor`, `--revisor-todo` y `--solo-revisor`.
+/// Flags del revisor de `oraculo evaluar` y `oraculo validar`: `--revisor`, `--revisor-todo`, `--solo-revisor`
+/// y `--revisor-focos`.
 #[derive(Clone, Copy)]
 struct FlagsRevisor {
     revisor: bool,
     revisor_todo: bool,
     solo_revisor: bool,
+    revisor_focos: oracle::revisor::FocosRevisor,
 }
 
 impl FlagsRevisor {
@@ -389,6 +395,7 @@ impl FlagsRevisor {
             revisor: self.revisor,
             revisor_todo: self.revisor_todo,
             solo_revisor: self.solo_revisor,
+            revisor_focos: self.revisor_focos,
             ..oracle::OpcionesOraculo::default()
         }
     }

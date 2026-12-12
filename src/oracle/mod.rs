@@ -206,6 +206,9 @@ pub struct OpcionesOraculo {
     /// `--solo-revisor` (Tarea 195, parte 1): corre solo el revisor sobre los trozos de impacto medio y alto,
     /// sin mutación. No corre descarga, tests, sondas, juez ni contenedor, y nunca llama a podman.
     pub solo_revisor: bool,
+    /// `--revisor-focos` (Tarea 195, parte 2): qué focos recibe cada trozo de impacto medio y alto. Solo
+    /// cuenta con `solo_revisor`. Por defecto, el ruteo de siempre.
+    pub revisor_focos: revisor::FocosRevisor,
 }
 
 impl Default for OpcionesOraculo {
@@ -221,6 +224,7 @@ impl Default for OpcionesOraculo {
             revisor: false,
             revisor_todo: false,
             solo_revisor: false,
+            revisor_focos: revisor::FocosRevisor::Ruteo,
         }
     }
 }
@@ -497,6 +501,7 @@ pub fn evaluar(repo: &Path, tarea: &Tarea, o: &OpcionesOraculo) -> Result<Veredi
         nombre: nombre.as_str(),
         config: cfg.revisor.clone(),
         peor_caso: &peor_revisor,
+        focos: o.revisor_focos,
     });
     let deps = Dependencias {
         correr: &correr_en_podman,
@@ -673,6 +678,8 @@ struct DepsRevisor<'a> {
     nombre: &'a str,
     config: crate::config::Revisor,
     peor_caso: &'a dyn Fn(&Prompt) -> f64,
+    /// Focos de los trozos de impacto medio y alto (`--revisor-focos`).
+    focos: revisor::FocosRevisor,
 }
 
 /// Lo que la descarga deja listo para las sondas: la copia del repo y las cachés que monta cada contenedor.
@@ -1376,6 +1383,7 @@ fn sumar_revisor(
         mutantes,
         revisor.config.alto_con_mutacion,
         revisar_todo,
+        revisor.focos,
     );
     let requisitos: Vec<(String, String)> = tarea
         .requisito
@@ -1388,6 +1396,7 @@ fn sumar_revisor(
         requisitos: &requisitos,
         modelo_nombre: revisor.nombre,
         config: &revisor.config,
+        focos: revisor.focos,
     };
     let resultado = revisor::revisar(
         &entrada,
@@ -7555,6 +7564,7 @@ mod tests {
             revisor: false,
             revisor_todo: false,
             solo_revisor: false,
+            revisor_focos: revisor::FocosRevisor::Ruteo,
         }
     }
 
@@ -14250,6 +14260,7 @@ mod tests {
                     nombre: NOMBRE_REVISOR,
                     config: crate::config::Revisor::default(),
                     peor_caso: &peor_sin_costo,
+                    focos: revisor::FocosRevisor::Ruteo,
                 }),
                 ..base_deps
             },
@@ -14337,6 +14348,7 @@ mod tests {
                 nombre: NOMBRE_REVISOR,
                 config: crate::config::Revisor::default(),
                 peor_caso: &peor_sin_costo,
+                focos: revisor::FocosRevisor::Ruteo,
             }),
             ..deps_de(&correr, &fabrica)
         };
@@ -14470,6 +14482,7 @@ mod tests {
             nombre: NOMBRE_REVISOR,
             config: crate::config::Revisor::default(),
             peor_caso: &peor_sin_costo,
+            focos: revisor::FocosRevisor::Ruteo,
         });
         evaluar_con(&repo, &tarea, &o, deps_solo_revisor(revisor))
     }
@@ -14520,6 +14533,50 @@ mod tests {
         }
         assert!(v.cobertura_revisor.is_some(), "hay cobertura del revisor");
         assert!(v.huella_revisor.is_some(), "hay huella del revisor");
+    }
+
+    /// Como `evaluar_solo_revisor_con`, con los focos `focos` (`--revisor-focos`).
+    fn evaluar_solo_revisor_focos_con(
+        base: &Path,
+        juez: &JuezFalso,
+        focos: revisor::FocosRevisor,
+    ) -> Result<Veredicto, ErrorOraculo> {
+        let tarea = tarea_con_bootstrap_del_revisor(base, None);
+        let repo = repo_del_revisor(base, None);
+        let home = home_con_cache(base, LOCK_SANO);
+        let o = OpcionesOraculo {
+            solo_revisor: true,
+            revisor_focos: focos,
+            ..opciones(&home)
+        };
+        let revisor = DepsRevisor {
+            modelo: juez,
+            nombre: NOMBRE_REVISOR,
+            config: crate::config::Revisor::default(),
+            peor_caso: &peor_sin_costo,
+            focos,
+        };
+        evaluar_con(&repo, &tarea, &o, deps_solo_revisor(Some(revisor)))
+    }
+
+    #[test]
+    fn solo_revisor_con_focos_cuenta_las_llamadas_del_modelo() {
+        // Un trozo de impacto medio: con general, un foco; con cuatro, los cuatro focos.
+        let base_general = tempfile::tempdir().expect("base");
+        let general = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        evaluar_solo_revisor_focos_con(
+            base_general.path(),
+            &general,
+            revisor::FocosRevisor::General,
+        )
+        .expect("evalúa con focos general");
+        assert_eq!(general.llamadas(), 1, "general: un foco por trozo");
+
+        let base_cuatro = tempfile::tempdir().expect("base");
+        let cuatro = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        evaluar_solo_revisor_focos_con(base_cuatro.path(), &cuatro, revisor::FocosRevisor::Cuatro)
+            .expect("evalúa con focos cuatro");
+        assert_eq!(cuatro.llamadas(), 4, "cuatro: los cuatro focos del trozo");
     }
 
     #[test]

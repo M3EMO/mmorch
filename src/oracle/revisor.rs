@@ -127,6 +127,29 @@ pub const FOCOS_ALTO: [Foco; 4] = [
     Foco::UsoDeRecursos,
 ];
 
+/// Qué focos recibe un trozo de impacto Medio o Alto (`--revisor-focos`). `Ruteo` es el ruteo de siempre:
+/// Medio un foco general, Alto los cuatro. Nulo y Bajo se saltan con cualquier modo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocosRevisor {
+    #[default]
+    Ruteo,
+    /// Medio y Alto: un solo foco general, alcanzados o no por mutación.
+    General,
+    /// Medio y Alto: los cuatro focos de `FOCOS_ALTO`.
+    Cuatro,
+}
+
+impl FocosRevisor {
+    /// Nombre del modo en la línea de comandos y en la huella.
+    pub fn texto(&self) -> &'static str {
+        match self {
+            FocosRevisor::Ruteo => "ruteo",
+            FocosRevisor::General => "general",
+            FocosRevisor::Cuatro => "cuatro",
+        }
+    }
+}
+
 /// Qué pasó con un trozo en la revisión.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -204,13 +227,17 @@ fn archivo_y_linea_de(nombre: &str) -> Option<(&str, u32)> {
 
 /// Decide qué focos recibe cada trozo. Con `mutantes == None` (sin veredicto de mutación), ningún
 /// trozo cuenta como alcanzado. Con `revisar_todo`, los trozos de impacto Medio y Alto se revisan
-/// aunque el ruteo normal los saltaría por mutación.
+/// aunque el ruteo normal los saltaría por mutación. Con `focos` `General` o `Cuatro`, todo trozo de
+/// impacto Medio o Alto se revisa con ese modo; `ruteo_saltaria` sigue siendo el del ruteo normal.
 pub fn rutear(
     trozos: &[Trozo],
     mutantes: Option<&[MutanteEstado]>,
     alto_con_mutacion: bool,
     revisar_todo: bool,
+    focos: FocosRevisor,
 ) -> Vec<DecisionRuteo> {
+    // El closure de abajo tapa `focos` con los focos del ruteo normal: el modo se guarda antes.
+    let modo = focos;
     trozos
         .iter()
         .enumerate()
@@ -234,6 +261,14 @@ pub fn rutear(
                     Impacto::Medio => focos = vec![Foco::General],
                     Impacto::Alto => focos = FOCOS_ALTO.to_vec(),
                     Impacto::Nulo | Impacto::Bajo => {}
+                }
+            }
+            // Modo de focos: Medio y Alto reciben el modo, alcanzados o no.
+            if impacto >= Impacto::Medio {
+                match modo {
+                    FocosRevisor::Ruteo => {}
+                    FocosRevisor::General => focos = vec![Foco::General],
+                    FocosRevisor::Cuatro => focos = FOCOS_ALTO.to_vec(),
                 }
             }
             let saltado_por = if focos.is_empty() { saltado_por } else { None };
@@ -565,6 +600,21 @@ const FASE: &str = "revisor";
 /// Huella del revisor: prompt de sistema, modelo y versión. Cambia si cambia cualquiera de los tres.
 pub fn huella_del_revisor(modelo: &str) -> String {
     crate::goal::calcular_hash(format!("{PROMPT_REVISOR}\n{modelo}\n{VERSION_RUTEO}").as_bytes())
+}
+
+/// Huella del revisor con sus focos. Con `Ruteo` es `huella_del_revisor`, byte a byte. Con `General` o
+/// `Cuatro` agrega el modo, así lo revisado con otros focos no se reusa.
+pub fn huella_del_revisor_con(modelo: &str, focos: FocosRevisor) -> String {
+    match focos {
+        FocosRevisor::Ruteo => huella_del_revisor(modelo),
+        otro => crate::goal::calcular_hash(
+            format!(
+                "{PROMPT_REVISOR}\n{modelo}\n{VERSION_RUTEO}\nfocos={}",
+                otro.texto()
+            )
+            .as_bytes(),
+        ),
+    }
 }
 
 /// Marca al azar para cercar el código de una llamada: 16 dígitos hex de `RandomState`, sin dependencias nuevas.
@@ -945,6 +995,8 @@ pub struct EntradaRevision<'a> {
     pub requisitos: &'a [(String, String)],
     pub modelo_nombre: &'a str,
     pub config: &'a crate::config::Revisor,
+    /// Modo de focos con el que se rutearon los trozos. Entra en la huella.
+    pub focos: FocosRevisor,
 }
 
 /// Resultado de una revisión: hallazgos válidos, descartes, cobertura y costo.
@@ -1134,7 +1186,7 @@ pub fn revisar(
         costo_usd,
         llamadas,
         avisos,
-        huella: huella_del_revisor(entrada.modelo_nombre),
+        huella: huella_del_revisor_con(entrada.modelo_nombre, entrada.focos),
     }
 }
 
@@ -1378,10 +1430,16 @@ mod tests {
         mutantes: Option<&[MutanteEstado]>,
         alto_con_mutacion: bool,
     ) -> DecisionRuteo {
-        rutear(std::slice::from_ref(t), mutantes, alto_con_mutacion, false)
-            .into_iter()
-            .next()
-            .expect("una decisión por trozo")
+        rutear(
+            std::slice::from_ref(t),
+            mutantes,
+            alto_con_mutacion,
+            false,
+            FocosRevisor::Ruteo,
+        )
+        .into_iter()
+        .next()
+        .expect("una decisión por trozo")
     }
 
     #[test]
@@ -1544,7 +1602,7 @@ mod tests {
             mutante("tests/c.rs:1:1: x"),
             mutante("src/d.rs:1:1: x"),
         ];
-        let decs = rutear(&trozos, Some(&m), false, true);
+        let decs = rutear(&trozos, Some(&m), false, true, FocosRevisor::Ruteo);
 
         assert_eq!(decs[0].focos, vec![Foco::General]);
         assert!(decs[0].alcanzado);
@@ -1582,7 +1640,7 @@ mod tests {
             trozo_en("src/b.rs", 1, "let m = \"hola\";"),
         ];
         let m = [mutante("src/b.rs:1:1: x")];
-        let decs = rutear(&trozos, Some(&m), false, false);
+        let decs = rutear(&trozos, Some(&m), false, false, FocosRevisor::Ruteo);
         let cob = cobertura_inicial(&trozos, &decs, false);
         assert!(!cob.revisar_todo);
         let estados: Vec<_> = cob.trozos.iter().map(|e| e.estado).collect();
@@ -1601,7 +1659,7 @@ mod tests {
             trozo_en("tests/c.rs", 1, "let a = 1;"),
         ];
         let m = [mutante("src/a.rs:1:1: x")];
-        let decs = rutear(&trozos, Some(&m), false, true);
+        let decs = rutear(&trozos, Some(&m), false, true, FocosRevisor::Ruteo);
         let cob = cobertura_inicial(&trozos, &decs, true);
 
         let texto = serde_json::to_string(&cob).expect("serializa");
@@ -1700,6 +1758,27 @@ mod tests {
         requisitos: &[(String, String)],
         peor: &dyn Fn(&Prompt) -> f64,
     ) -> ResultadoRevision {
+        correr_con_focos(
+            archivos,
+            rangos,
+            modelo,
+            cfg,
+            requisitos,
+            peor,
+            FocosRevisor::Ruteo,
+        )
+    }
+
+    /// Como `correr`, con los focos `focos` (`--revisor-focos`).
+    fn correr_con_focos(
+        archivos: &[(&str, &str)],
+        rangos: &[(&str, u32, u32)],
+        modelo: &ModeloFalso,
+        cfg: &crate::config::Revisor,
+        requisitos: &[(String, String)],
+        peor: &dyn Fn(&Prompt) -> f64,
+        focos: FocosRevisor,
+    ) -> ResultadoRevision {
         let repo = TempDir::new().expect("tempdir");
         for (ruta, contenido) in archivos {
             escribir(repo.path(), ruta, contenido);
@@ -1715,13 +1794,14 @@ mod tests {
                 trozo_de(ruta, desde, hasta, contenido)
             })
             .collect();
-        let decisiones = rutear(&trozos, None, false, false);
+        let decisiones = rutear(&trozos, None, false, false, focos);
         let entrada = EntradaRevision {
             repo: repo.path(),
             enunciado: "Sumar dos números.",
             requisitos,
             modelo_nombre: "modelo-x",
             config: cfg,
+            focos,
         };
         revisar(
             &entrada,
@@ -2002,6 +2082,135 @@ mod tests {
         assert_eq!(a.len(), 16);
     }
 
+    /// Huella de `claude-haiku-5-5` con el ruteo de antes de `--revisor-focos`, leída antes de tocar el código.
+    const HUELLA_HAIKU_RUTEO: &str = "35f35e78a1e458b7";
+
+    #[test]
+    fn huella_con_ruteo_no_cambia_ni_un_byte() {
+        assert_eq!(huella_del_revisor("claude-haiku-5-5"), HUELLA_HAIKU_RUTEO);
+        assert_eq!(
+            huella_del_revisor_con("claude-haiku-5-5", FocosRevisor::Ruteo),
+            HUELLA_HAIKU_RUTEO
+        );
+    }
+
+    #[test]
+    fn huellas_de_general_cuatro_y_ruteo_son_distintas() {
+        let m = "claude-haiku-5-5";
+        let ruteo = huella_del_revisor_con(m, FocosRevisor::Ruteo);
+        let general = huella_del_revisor_con(m, FocosRevisor::General);
+        let cuatro = huella_del_revisor_con(m, FocosRevisor::Cuatro);
+        assert_ne!(ruteo, general);
+        assert_ne!(ruteo, cuatro);
+        assert_ne!(general, cuatro);
+    }
+
+    #[test]
+    fn foco_por_defecto_es_ruteo_y_se_dice_asi() {
+        assert_eq!(FocosRevisor::default(), FocosRevisor::Ruteo);
+        assert_eq!(FocosRevisor::Ruteo.texto(), "ruteo");
+        assert_eq!(FocosRevisor::General.texto(), "general");
+        assert_eq!(FocosRevisor::Cuatro.texto(), "cuatro");
+    }
+
+    #[test]
+    fn focos_general_manda_medio_y_alto_con_un_solo_foco_sin_saltar() {
+        let trozos = [
+            trozo_en("src/m.rs", 1, "let m = \"chau\";"),
+            trozo_en("src/a.rs", 1, "let n = s.unwrap();"),
+            trozo_en("tests/c.rs", 1, "let a = 1;"),
+            trozo_en("src/d.rs", 1, "use std::fs;"),
+        ];
+        let m = [mutante("src/m.rs:1:1: x"), mutante("src/a.rs:1:1: x")];
+        let decs = rutear(&trozos, Some(&m), false, false, FocosRevisor::General);
+        // Medio alcanzado: el ruteo normal lo saltaría, con General se revisa.
+        assert_eq!(decs[0].focos, vec![Foco::General]);
+        assert_eq!(decs[0].saltado_por, None);
+        assert!(decs[0].ruteo_saltaria);
+        // Alto alcanzado: igual.
+        assert_eq!(decs[1].focos, vec![Foco::General]);
+        assert_eq!(decs[1].saltado_por, None);
+        assert!(decs[1].ruteo_saltaria);
+        // Nulo y Bajo siguen saltados por impacto.
+        assert!(decs[2].focos.is_empty());
+        assert_eq!(decs[2].saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+        assert!(decs[3].focos.is_empty());
+        assert_eq!(decs[3].saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+    }
+
+    #[test]
+    fn focos_cuatro_manda_medio_y_alto_con_los_cuatro_focos() {
+        let trozos = [
+            trozo_en("src/m.rs", 1, "let m = \"chau\";"),
+            trozo_en("src/a.rs", 1, "let n = s.unwrap();"),
+            trozo_en("tests/c.rs", 1, "let a = 1;"),
+        ];
+        let decs = rutear(&trozos, Some(&[]), false, false, FocosRevisor::Cuatro);
+        assert_eq!(decs[0].focos, FOCOS_ALTO.to_vec());
+        assert_eq!(decs[0].saltado_por, None);
+        assert_eq!(decs[1].focos, FOCOS_ALTO.to_vec());
+        assert_eq!(decs[1].saltado_por, None);
+        assert!(decs[2].focos.is_empty());
+        assert_eq!(decs[2].saltado_por, Some(EstadoTrozo::SaltadoPorImpacto));
+    }
+
+    #[test]
+    fn focos_general_un_trozo_alto_pide_una_llamada() {
+        let modelo = ModeloFalso::que_responde(RESP_VACIA);
+        let r = correr_con_focos(
+            &[("src/a.rs", "let n = s.unwrap();\n")],
+            &[("src/a.rs", 1, 1)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::General,
+        );
+        assert_eq!(modelo.llamadas(), 1, "{r:?}");
+        assert!(
+            modelo
+                .prompt(0)
+                .usuario
+                .contains("Foco de esta revisión: general"),
+            "{}",
+            modelo.prompt(0).usuario
+        );
+        assert_eq!(estado_de(&r, "src/a.rs"), EstadoTrozo::Revisado);
+        assert_eq!(
+            r.huella,
+            huella_del_revisor_con("modelo-x", FocosRevisor::General)
+        );
+    }
+
+    #[test]
+    fn focos_cuatro_un_trozo_medio_pide_cuatro_llamadas() {
+        let modelo = ModeloFalso::que_responde(RESP_VACIA);
+        let r = correr_con_focos(
+            &[("src/m.rs", "let m = \"chau\";\n")],
+            &[("src/m.rs", 1, 1)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::Cuatro,
+        );
+        assert_eq!(modelo.llamadas(), 4, "{r:?}");
+        for (n, foco) in FOCOS_ALTO.iter().enumerate() {
+            assert!(
+                modelo
+                    .prompt(n)
+                    .usuario
+                    .contains(&format!("Foco de esta revisión: {}", foco.texto())),
+                "llamada {n}"
+            );
+        }
+        assert_eq!(estado_de(&r, "src/m.rs"), EstadoTrozo::Revisado);
+        assert_eq!(
+            r.huella,
+            huella_del_revisor_con("modelo-x", FocosRevisor::Cuatro)
+        );
+    }
+
     #[test]
     fn alto_va_primero_y_cada_foco_es_una_llamada_bajo_el_presupuesto() {
         let archivos = [
@@ -2107,7 +2316,7 @@ mod tests {
         let repo = TempDir::new().expect("tempdir");
         escribir(repo.path(), "src/lib.rs", codigo);
         let trozos = [trozo_de("src/lib.rs", 1, 4, codigo)];
-        let decisiones = rutear(&trozos, None, false, false);
+        let decisiones = rutear(&trozos, None, false, false, FocosRevisor::Ruteo);
         let modelo = ModeloFalso::que_responde(RESP_VACIA);
         let entrada = EntradaRevision {
             repo: repo.path(),
@@ -2115,6 +2324,7 @@ mod tests {
             requisitos: &[],
             modelo_nombre: "modelo-x",
             config: &cfg(),
+            focos: FocosRevisor::Ruteo,
         };
         let r = revisar(
             &entrada,

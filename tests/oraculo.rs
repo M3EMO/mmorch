@@ -178,6 +178,7 @@ fn opciones(home: &Path) -> OpcionesOraculo {
         revisor: false,
         revisor_todo: false,
         solo_revisor: false,
+        revisor_focos: root::oracle::revisor::FocosRevisor::Ruteo,
     }
 }
 
