@@ -25,8 +25,9 @@ use crate::corre::ejecutor;
 use crate::corre::git_seguro;
 use crate::corre::redacta::{redactar, token_de_copia};
 use crate::corre::{
-    Corrida, EjecutorBuilder, EjecutorBwrapBuilder, ErrorCorre, Lanzamiento, barrido, dir_corridas,
-    guardar_transcript, infra, preparar_corrida, reabrir_corrida,
+    ARCHIVO_COMMIT_INICIAL, Corrida, EjecutorBuilder, EjecutorBwrapBuilder, ErrorCorre,
+    Lanzamiento, barrido, dir_corridas, guardar_transcript, infra, preparar_corrida,
+    reabrir_corrida,
 };
 use crate::goal::verificar_goal;
 use crate::observe::claude::registrar_sesion_claude;
@@ -1531,7 +1532,7 @@ fn copia_de(corrida: &Corrida) -> Option<PathBuf> {
 }
 
 /// Commit completo de `HEAD` de `repo`. Vacío si git no lo da.
-fn commit_completo(repo: &Path) -> String {
+pub(crate) fn commit_completo(repo: &Path) -> String {
     comando_git(repo, &["rev-parse", "HEAD"])
         .output()
         .ok()
@@ -1549,6 +1550,7 @@ const CONFIG_REPUESTA: [&str; 2] = [".claude/settings.json", ".claude/settings.l
 /// el índice ni las refs.
 fn reponer_configuracion(repo: &Path) -> Result<(), ErrorCorre> {
     let commit = commit_inicial(repo)?;
+    verificar_commit(repo, &commit)?;
     for ruta in CONFIG_REPUESTA {
         let contenido = contenido_en_commit(repo, &commit, ruta)?;
         reponer_archivo(repo, ruta, contenido.as_deref())?;
@@ -1556,10 +1558,57 @@ fn reponer_configuracion(repo: &Path) -> Result<(), ErrorCorre> {
     Ok(())
 }
 
-/// Commit inicial del repo de la corrida: la única raíz de `HEAD`, el bootstrap que armó `preparar_corrida`.
-/// Al reanudar, `Corrida.commit` viene vacío, así que se pregunta a git. Con más de una raíz no se sabe cuál
-/// es el inicial, y es error.
+/// Commit inicial del repo de la corrida. Sale de `<dir>/commit-inicial`, con `dir` el padre de `repo`, que
+/// escribió `preparar_corrida`: no depende de las raíces de `HEAD`, que el builder puede sumar. Una corrida
+/// armada antes de que existiera ese archivo usa la única raíz de `HEAD`, como antes. Un archivo que no se
+/// puede leer, o que no trae un hash de 40 o 64 caracteres hex, es error.
 fn commit_inicial(repo: &Path) -> Result<String, ErrorCorre> {
+    let dir = repo.parent().ok_or_else(|| {
+        ErrorCorre::Git(format!(
+            "el repo de la corrida no tiene carpeta: {}",
+            repo.display()
+        ))
+    })?;
+    let ruta = dir.join(ARCHIVO_COMMIT_INICIAL);
+    let texto = match fs::read_to_string(&ruta) {
+        Ok(texto) => texto,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return commit_raiz_unica(repo),
+        Err(fuente) => {
+            return Err(ErrorCorre::Io {
+                contexto: format!("leer {}", ruta.display()),
+                fuente,
+            });
+        }
+    };
+    let commit = texto.trim();
+    let es_hash = matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    if !es_hash {
+        return Err(ErrorCorre::Git(format!(
+            "{} no tiene un hash de commit: {commit:?}",
+            ruta.display()
+        )));
+    }
+    Ok(commit.to_string())
+}
+
+/// Revisa que `commit` exista en `repo` y sea un commit. Si no, es error de git. Va antes de leer blobs: sin
+/// esta revisión, un commit inexistente daría "no tiene el archivo" y borraría la config en silencio.
+fn verificar_commit(repo: &Path, commit: &str) -> Result<(), ErrorCorre> {
+    let objeto = format!("{commit}^{{commit}}");
+    let salida = comando_git(repo, &["cat-file", "-e", &objeto])
+        .output()
+        .map_err(|e| ErrorCorre::Git(format!("no se pudo correr git cat-file: {e}")))?;
+    if salida.status.success() {
+        return Ok(());
+    }
+    Err(ErrorCorre::Git(format!(
+        "el commit inicial {commit} no existe como commit en el repo de la corrida"
+    )))
+}
+
+/// Única raíz de `HEAD`, el bootstrap, para corridas armadas sin `commit-inicial`. Con más de una raíz no se
+/// sabe cuál es el inicial, y es error.
+fn commit_raiz_unica(repo: &Path) -> Result<String, ErrorCorre> {
     let salida = comando_git(repo, &["rev-list", "--max-parents=0", "HEAD"])
         .output()
         .map_err(|e| ErrorCorre::Git(format!("no se pudo correr git rev-list: {e}")))?;
@@ -4291,9 +4340,10 @@ mod tests {
 
     /// Ejecutor de la reposición: la vuelta 1 escribe `.claude/settings.json` y `.claude/settings.local.json`
     /// en el repo de la corrida y se corta con sesión. La vuelta 2 sale bien. Cada vuelta anota su `Vista`
-    /// antes de escribir nada.
+    /// antes de escribir nada. `antes_de_cortar` corre en la vuelta 1, antes de escribir la config.
     struct Reposicion {
         vistas: RefCell<Vec<Vista>>,
+        antes_de_cortar: fn(&Path),
     }
 
     impl EjecutorBuilder for Reposicion {
@@ -4303,6 +4353,7 @@ mod tests {
             if !primera {
                 return EjecutorFalso.lanzar(l);
             }
+            (self.antes_de_cortar)(&l.repo);
             let claude = l.repo.join(".claude");
             fs::create_dir_all(&claude).expect("crear .claude");
             fs::write(claude.join("settings.json"), "mutado").expect("settings mutado");
@@ -4316,8 +4367,14 @@ mod tests {
 
     /// Corre `CONFIG_PLAN` con `Reposicion` y devuelve el repo de la corrida con sus vistas.
     fn correr_reposicion(e: &Entorno) -> (PathBuf, Vec<Vista>) {
+        correr_reposicion_con(e, no_hace_nada)
+    }
+
+    /// Como `correr_reposicion`, con `antes_de_cortar` en la vuelta 1.
+    fn correr_reposicion_con(e: &Entorno, antes_de_cortar: fn(&Path)) -> (PathBuf, Vec<Vista>) {
         let builder = Reposicion {
             vistas: RefCell::new(Vec::new()),
+            antes_de_cortar,
         };
         let fila = correr_contando(e, &builder, CONFIG_PLAN)
             .0
@@ -4325,6 +4382,76 @@ mod tests {
         let repo = dir_corridas(&e.usuario).join(&fila.id).join("repo");
         (repo, builder.vistas.into_inner())
     }
+
+    /// Corre `CONFIG_PLAN` con `Reposicion` y `antes_de_cortar`, que debe hacer fallar la reposición. Devuelve
+    /// el error y las vistas: la vuelta reanudada no llega al ejecutor, así que hay una sola.
+    fn reposicion_que_falla(e: &Entorno, antes_de_cortar: fn(&Path)) -> (ErrorCorre, Vec<Vista>) {
+        let builder = Reposicion {
+            vistas: RefCell::new(Vec::new()),
+            antes_de_cortar,
+        };
+        let error = correr_contando(e, &builder, CONFIG_PLAN)
+            .0
+            .expect_err("la reposición debe fallar");
+        (error, builder.vistas.into_inner())
+    }
+
+    fn no_hace_nada(_repo: &Path) {}
+
+    /// Carpeta de la corrida de `repo`: el padre del repo, donde vive `commit-inicial`.
+    fn carpeta_de_repo(repo: &Path) -> &Path {
+        repo.parent().expect("carpeta de la corrida")
+    }
+
+    /// Une a HEAD un commit huérfano: HEAD pasa a tener dos raíces. El árbol de HEAD no cambia.
+    fn sumar_raiz_huerfana(repo: &Path) {
+        let vacio = salida_git(repo, &["commit-tree", EMPTY_TREE, "-m", "huérfano"]);
+        let arbol = salida_git(repo, &["rev-parse", "HEAD^{tree}"]);
+        let union = salida_git(
+            repo,
+            &[
+                "commit-tree",
+                &arbol,
+                "-p",
+                "HEAD",
+                "-p",
+                &vacio,
+                "-m",
+                "une la raíz huérfana",
+            ],
+        );
+        salida_git(repo, &["update-ref", "HEAD", &union]);
+    }
+
+    /// Escribe `commit-inicial` en la carpeta de la corrida con `texto` y el salto de línea final.
+    fn escribir_commit_inicial(repo: &Path, texto: &str) {
+        fs::write(
+            carpeta_de_repo(repo).join("commit-inicial"),
+            format!("{texto}\n"),
+        )
+        .expect("commit-inicial");
+    }
+
+    fn commit_inicial_de_cero(repo: &Path) {
+        escribir_commit_inicial(repo, &"0".repeat(40));
+    }
+
+    fn commit_inicial_que_no_es_hash(repo: &Path) {
+        escribir_commit_inicial(repo, "--exec=sh");
+    }
+
+    fn commit_inicial_es_carpeta(repo: &Path) {
+        quitar_commit_inicial(repo);
+        fs::create_dir(carpeta_de_repo(repo).join("commit-inicial")).expect("carpeta");
+    }
+
+    fn quitar_commit_inicial(repo: &Path) {
+        fs::remove_file(carpeta_de_repo(repo).join("commit-inicial"))
+            .expect("quita commit-inicial");
+    }
+
+    /// Hash del árbol vacío de SHA-1, válido en cualquier repo.
+    const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
     /// La vuelta 2 es con `--resume`, así que antes de lanzarla se repone la configuración del commit inicial.
     /// Si el commit inicial no tenía `.claude/settings*.json`, la vuelta 2 no los ve, y la vuelta 1 vio lo mismo.
@@ -4390,6 +4517,217 @@ mod tests {
         let fin = vista_del_repo(&repo);
         assert_eq!(fin.head, vistas[0].head, "HEAD no debe cambiar");
         assert_eq!(fin.log, vistas[0].log, "el historial no debe cambiar");
+    }
+
+    /// Con una raíz huérfana sumada a HEAD por el builder, la reposición usa el commit de `commit-inicial`:
+    /// la vuelta reanudada ve el `settings.json` original y no hay error.
+    #[test]
+    fn corre_reposicion_ignora_raiz_huerfana_del_builder() {
+        let e = entorno();
+        let claude = bootstrap_de(&e).join(".claude");
+        fs::create_dir_all(&claude).expect("bootstrap .claude");
+        fs::write(claude.join("settings.json"), "original").expect("settings original");
+        let (repo, vistas) = correr_reposicion_con(&e, sumar_raiz_huerfana);
+        assert_eq!(vistas.len(), 2, "una vuelta cortada y una reanudada");
+        assert_eq!(
+            vistas[1].settings.as_deref(),
+            Some("original"),
+            "la vuelta reanudada ve el settings.json del commit inicial, no el del builder"
+        );
+        assert_eq!(
+            vistas[1].local, None,
+            "el settings.local.json de la vuelta 1 ya no existe"
+        );
+        let fin = vista_del_repo(&repo);
+        assert_eq!(fin.head, vistas[1].head, "HEAD no debe cambiar al reponer");
+        assert_eq!(
+            fin.log, vistas[1].log,
+            "el historial no debe cambiar al reponer"
+        );
+    }
+
+    /// Un `commit-inicial` que apunta a un commit que no existe es error de git: la vuelta reanudada no se
+    /// lanza y queda el gate de la fase de lanzamiento.
+    #[test]
+    fn corre_reposicion_rechaza_commit_inicial_inexistente() {
+        let e = entorno();
+        let (error, vistas) = reposicion_que_falla(&e, commit_inicial_de_cero);
+        assert!(matches!(error, ErrorCorre::Git(_)), "{error}");
+        assert_eq!(vistas.len(), 1, "la vuelta reanudada no llega al ejecutor");
+        let motivos = gates(&e, FASE_LANZAMIENTO);
+        assert!(
+            motivos
+                .iter()
+                .any(|m| m.contains("sin reponer la configuración")),
+            "{motivos:?}"
+        );
+    }
+
+    /// Un `commit-inicial` que no es un hash de commit (aquí, una opción de git) es error de git antes de
+    /// tocar el repo, y la vuelta reanudada no se lanza.
+    #[test]
+    fn corre_reposicion_rechaza_commit_inicial_que_no_es_hash() {
+        let e = entorno();
+        let (error, vistas) = reposicion_que_falla(&e, commit_inicial_que_no_es_hash);
+        assert!(
+            matches!(error, ErrorCorre::Git(ref m) if m.contains("hash")),
+            "{error}"
+        );
+        assert_eq!(vistas.len(), 1, "la vuelta reanudada no llega al ejecutor");
+    }
+
+    /// Un `commit-inicial` que existe pero no se puede leer es error de E/S, y la vuelta reanudada no se lanza.
+    #[test]
+    fn corre_reposicion_rechaza_commit_inicial_ilegible() {
+        let e = entorno();
+        let (error, vistas) = reposicion_que_falla(&e, commit_inicial_es_carpeta);
+        assert!(matches!(error, ErrorCorre::Io { .. }), "{error}");
+        assert_eq!(vistas.len(), 1, "la vuelta reanudada no llega al ejecutor");
+    }
+
+    /// Una corrida armada antes de que existiera `commit-inicial` repone con la raíz única de HEAD, como antes.
+    #[test]
+    fn corre_reposicion_sin_commit_inicial_usa_la_raiz_unica() {
+        let e = entorno();
+        let claude = bootstrap_de(&e).join(".claude");
+        fs::create_dir_all(&claude).expect("bootstrap .claude");
+        fs::write(claude.join("settings.json"), "original").expect("settings original");
+        let (repo, vistas) = correr_reposicion_con(&e, quitar_commit_inicial);
+        assert_eq!(vistas.len(), 2, "una vuelta cortada y una reanudada");
+        assert_eq!(
+            vistas[1].settings.as_deref(),
+            Some("original"),
+            "sin commit-inicial, la raíz única de HEAD es el bootstrap"
+        );
+        let fin = vista_del_repo(&repo);
+        assert_eq!(fin.head, vistas[1].head, "HEAD no debe cambiar al reponer");
+    }
+
+    /// Repo de la única corrida del entorno. Sirve cuando `reposicion_que_falla` no devuelve el repo.
+    fn repo_unico(e: &Entorno) -> PathBuf {
+        let mut repos = fs::read_dir(dir_corridas(&e.usuario))
+            .expect("carpeta de corridas")
+            .map(|entrada| entrada.expect("entrada de corrida").path().join("repo"));
+        let repo = repos.next().expect("una corrida");
+        assert!(repos.next().is_none(), "una sola corrida en el entorno");
+        repo
+    }
+
+    /// Carpeta fuera del repo, dentro de la carpeta de la corrida, a la que apunta el `.claude` del repo.
+    fn destino_fuera(repo: &Path) -> PathBuf {
+        carpeta_de_repo(repo).join("destino-fuera")
+    }
+
+    /// Cambia el `.claude` del repo por un enlace a `destino_fuera`, con `settings.json` y `settings.local.json`
+    /// de contenido conocido. Corre en la vuelta 1, antes de que el ejecutor escriba.
+    fn enlazar_claude_fuera(repo: &Path) {
+        let destino = destino_fuera(repo);
+        fs::create_dir_all(&destino).expect("destino fuera del repo");
+        fs::write(destino.join("settings.json"), "fuera original").expect("settings de afuera");
+        fs::write(destino.join("settings.local.json"), "fuera local original")
+            .expect("local de afuera");
+        let claude = repo.join(".claude");
+        if fs::symlink_metadata(&claude).is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir_all(&claude).expect("quita .claude");
+        }
+        std::os::unix::fs::symlink(&destino, &claude).expect("enlace .claude");
+    }
+
+    /// Verdadero si el proceso corre como root: ahí `chmod` no impide escribir y el test no prueba nada.
+    fn es_root() -> bool {
+        Command::new("id")
+            .arg("-u")
+            .output()
+            .is_ok_and(|salida| String::from_utf8_lossy(&salida.stdout).trim() == "0")
+    }
+
+    /// `.claude` del repo es un enlace a una carpeta de afuera. La reposición quita el enlace y no escribe en el
+    /// destino: lo que la vuelta 1 escribió a través del enlace queda como estaba al cortar.
+    #[test]
+    fn corre_reposicion_quita_enlace_claude_sin_tocar_el_destino() {
+        let e = entorno();
+        let (repo, vistas) = correr_reposicion_con(&e, enlazar_claude_fuera);
+        assert_eq!(vistas.len(), 2, "una vuelta cortada y una reanudada");
+        assert_eq!(
+            vistas[1].settings, None,
+            "la reposición quita el enlace: el commit inicial no tenía settings.json"
+        );
+        assert_eq!(
+            vistas[1].local, None,
+            "la reposición quita el enlace: el commit inicial no tenía settings.local.json"
+        );
+        // La vuelta 1 escribió "mutado" y "local" a través del enlace. La reposición no debe cambiar eso.
+        let destino = destino_fuera(&repo);
+        assert_eq!(
+            fs::read_to_string(destino.join("settings.json")).expect("settings del destino"),
+            "mutado",
+            "la reposición no escribe en el destino"
+        );
+        assert_eq!(
+            fs::read_to_string(destino.join("settings.local.json")).expect("local del destino"),
+            "local",
+            "la reposición no escribe en el destino"
+        );
+        let claude = repo.join(".claude");
+        assert!(
+            fs::symlink_metadata(&claude).map_or(true, |m| !m.file_type().is_symlink()),
+            ".claude del repo no debe ser enlace después de reponer"
+        );
+        let fin = vista_del_repo(&repo);
+        assert_eq!(fin.head, vistas[0].head, "HEAD no debe cambiar");
+        assert_eq!(fin.log, vistas[0].log, "el historial no debe cambiar");
+    }
+
+    /// Deja `.claude` del repo como carpeta con `settings.json` y `settings.local.json`, y la carpeta sin
+    /// permiso de escritura. La vuelta 1 todavía puede escribir esos dos archivos, que ya existen.
+    fn claude_de_solo_lectura(repo: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = repo.join(".claude");
+        fs::create_dir_all(&claude).expect(".claude del builder");
+        fs::write(claude.join("settings.json"), "builder").expect("settings del builder");
+        fs::write(claude.join("settings.local.json"), "builder local").expect("local del builder");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o500)).expect("solo lectura");
+    }
+
+    /// Con `.claude` sin permiso de escritura, la reposición no puede borrar `settings.json`: da error, queda el
+    /// gate de lanzamiento y la vuelta reanudada no llega al ejecutor.
+    #[test]
+    fn corre_reposicion_sin_permiso_de_escritura_deja_gate_de_lanzamiento() {
+        if es_root() {
+            eprintln!("se saltea: como root, chmod no impide escribir");
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let e = entorno();
+        let (error, vistas) = reposicion_que_falla(&e, claude_de_solo_lectura);
+        // Se restauran los permisos antes de mirar nada, para que el tempdir se pueda borrar aunque falle un assert.
+        let claude = repo_unico(&e).join(".claude");
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).expect("restaura permisos");
+        assert_eq!(vistas.len(), 1, "la vuelta reanudada no llega al ejecutor");
+        // La vuelta 1 sobrescribió los dos archivos. La reposición falló al borrar settings.json: no tocó ninguno.
+        assert_eq!(
+            fs::read_to_string(claude.join("settings.json")).expect("settings"),
+            "mutado",
+            "la reposición falló antes de tocar settings.json"
+        );
+        assert_eq!(
+            fs::read_to_string(claude.join("settings.local.json")).expect("local"),
+            "local",
+            "la reposición no llegó a settings.local.json"
+        );
+        assert!(matches!(error, ErrorCorre::Io { .. }), "{error}");
+        let motivos = gates(&e, FASE_LANZAMIENTO);
+        assert!(
+            motivos
+                .iter()
+                .any(|m| m.contains("sin reponer la configuración")),
+            "{motivos:?}"
+        );
+    }
+
+    /// Carpeta `bootstrap` de la tarea de prueba dentro de `e.home`.
+    fn bootstrap_de(e: &Entorno) -> PathBuf {
+        e.home.join("oraculos").join(TAREA).join("bootstrap")
     }
 
     /// Organiza cortado con sesión: su primera vuelta nueva retoma esa sesión y pide continuar.

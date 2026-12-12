@@ -13,7 +13,7 @@ use crate::oracle::contenedor::PROXY_FUERA;
 
 /// Imagen del builder. Va en la CLI y no en `root.toml`, para no tocar el esquema de `Config` (duda de la
 /// Tarea 26).
-pub const IMAGEN_BUILDER: &str = "root-builder:1";
+pub const IMAGEN_BUILDER: &str = "root-builder:2";
 /// Tope de cada lanzamiento del builder. Si vence, el contenedor se borra.
 pub const TIMEOUT_BUILDER: Duration = Duration::from_secs(2 * 60 * 60);
 /// Quita todas las capacidades de Linux al builder. Él no necesita ninguna.
@@ -222,7 +222,7 @@ mod tests {
     }
 
     fn argumentos(d: &Disposicion, l: &Lanzamiento) -> Vec<String> {
-        args_podman_builder(l, "root-builder:1", &d.credencial, &d.estado, "builder-1")
+        args_podman_builder(l, "root-builder:2", &d.credencial, &d.estado, "builder-1")
     }
 
     #[test]
@@ -280,7 +280,7 @@ mod tests {
         assert!(args.contains(&"--rm".to_string()), "{args:?}");
         assert!(args.contains(&"--userns=keep-id".to_string()), "{args:?}");
         let proxy = args.iter().position(|a| a == "--http-proxy=false");
-        let imagen = args.iter().position(|a| a == "root-builder:1");
+        let imagen = args.iter().position(|a| a == "root-builder:2");
         assert!(proxy.is_some() && proxy < imagen, "{args:?}");
     }
 
@@ -320,7 +320,7 @@ mod tests {
     fn builder_args_endurecimiento_va_antes_de_trabajo_e_imagen() {
         let d = disposicion();
         let args = argumentos(&d, &lanzamiento(d.repo.clone(), Vec::new()));
-        let imagen = posicion_de(&args, "root-builder:1");
+        let imagen = posicion_de(&args, "root-builder:2");
         let trabajo = posicion_de(&args, "-w");
         for opcion in [
             "--cap-drop=all",
@@ -340,7 +340,7 @@ mod tests {
         let l = lanzamiento(d.repo.clone(), Vec::new());
         let args = argumentos(&d, &l);
         let pos = args.len() - l.args.len() - 2;
-        assert_eq!(args[pos], "root-builder:1", "{args:?}");
+        assert_eq!(args[pos], "root-builder:2", "{args:?}");
         assert_eq!(args[pos + 1], "claude", "{args:?}");
         assert_eq!(&args[pos + 2..], l.args.as_slice(), "{args:?}");
     }
@@ -488,7 +488,7 @@ mod tests {
         // Prueba de la laptop, con podman y la imagen construida: en una corrida armada,
         //   podman run --rm --network pasta:--no-map-gw --userns=keep-id \
         //     -v <repo>:/trabajo:rw,Z -v <estado>:/home/builder/.claude:rw,Z \
-        //     root-builder:1 ls <ROOT_HOME>/oraculos
+        //     root-builder:2 ls <ROOT_HOME>/oraculos
         // debe fallar con "No such file or directory". El builder no ve ROOT_HOME.
         let d = disposicion();
         let args = argumentos(&d, &lanzamiento(d.repo.clone(), Vec::new()));

@@ -25,4 +25,6 @@ RUN useradd --create-home --home-dir /home/builder --shell /bin/bash builder \
 ENV HOME=/home/builder
 
 WORKDIR /trabajo
+RUN rustup component add rustfmt clippy
+
 USER builder

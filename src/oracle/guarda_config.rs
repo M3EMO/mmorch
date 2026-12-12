@@ -76,6 +76,9 @@ pub fn revisar(bootstrap: &Path, repo: &Path) -> Vec<Hallazgo> {
     hallazgos
 }
 
+/// Prefijo del motivo de la guarda. `informe` lo usa para decir que las suites no corrieron.
+pub const PREFIJO_MOTIVO_GUARDA: &str = "el builder cambió la configuración que corre los tests: ";
+
 /// Motivo de la evaluación cortada: los archivos con cambios, únicos y en orden de aparición.
 pub fn motivo(hallazgos: &[Hallazgo]) -> String {
     let mut archivos: Vec<&str> = Vec::new();
@@ -84,10 +87,7 @@ pub fn motivo(hallazgos: &[Hallazgo]) -> String {
             archivos.push(&h.archivo);
         }
     }
-    format!(
-        "el builder cambió la configuración que corre los tests: {}",
-        archivos.join(", ")
-    )
+    format!("{PREFIJO_MOTIVO_GUARDA}{}", archivos.join(", "))
 }
 
 /// Lee una ruta sin seguir symlinks. Ausente solo si no existe; un error o algo que no es archivo es `Otro`.

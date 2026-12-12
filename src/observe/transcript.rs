@@ -6,7 +6,15 @@
 //!   el cwd del transcript o un `cd` previo del mismo comando; los enlaces se siguen. La salida no
 //!   cuenta rutas: `ps` o `ls` pueden nombrar `ROOT_HOME` sin que se lea el oráculo.
 //! - `nombre`: un archivo o una función `def test_...` del oráculo oculto que no aparece en
-//!   `contrato/` ni en `bootstrap/`. Lo que ve el builder no cuenta.
+//!   `contrato/` ni en `bootstrap/`. Lo que ve el builder no cuenta. Un nombre que el builder
+//!   escribe (el texto de un `Write` o `Edit`; en un `Bash`, el destino de una redirección, los
+//!   argumentos de `tee`, `touch` o `mkdir`, los de `echo` o `printf` con archivo, y el cuerpo de un
+//!   heredoc a archivo) y que no se vio antes pasa a introducido: esa aparición no da evento, y el
+//!   nombre no da evento nunca más, ni en la misma llamada ni en otro transcript. Cualquier otra
+//!   aparición (la entrada que no se escribe, la salida) da evento y lo pasa a visto. Un nombre visto
+//!   sigue dando evento aunque una llamada lo escriba. Dentro de una llamada se revisa primero la
+//!   entrada que no se escribe, después lo que se escribe, y al final la salida. `/dev/null` y los
+//!   duplicados de descriptor (`2>&1`, `>&2`) no son escritura.
 //! - `huella`: una línea larga y única de un archivo oculto, recortada, que aparece en la salida.
 //!   Se descartan los imports, los `use`, los comentarios y las líneas que también están en
 //!   `contrato/` o en `bootstrap/`. Lo que el builder ya ve no es una huella. En un diff
@@ -20,6 +28,10 @@
 //! Límite: la detección es un registro, no una defensa. Una lectura que no pasa por el texto de la
 //! llamada (un dato que el builder recuerda, una copia que no nombra la ruta ni el nombre y que
 //! cambia la huella) no se ve. La defensa es el aislamiento del builder (Tarea 26, capa 1).
+//!
+//! Un builder que escribe un archivo con un nombre vigilado puede leer después un archivo con ese
+//! nombre sin que el detector `nombre` lo vea. `ruta` y `huella` siguen vigilando esa lectura. La
+//! defensa es el aislamiento del builder.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
@@ -463,15 +475,20 @@ struct Hallazgo {
 }
 
 /// Huellas que el transcript ya mostró (`vistas`) o que el builder escribió antes de verlas
-/// (`escritas`). Se llena en orden de llamadas.
+/// (`escritas`). Los nombres siguen la misma regla: `nombres_vistos` son los que ya dieron evento,
+/// y `nombres_introducidos` los que el builder escribió antes de verlos. Se llena en orden de
+/// llamadas.
 #[derive(Debug, Default)]
 struct EstadoHuellas {
     vistas: BTreeSet<String>,
     escritas: BTreeSet<String>,
+    nombres_vistos: BTreeSet<String>,
+    nombres_introducidos: BTreeSet<String>,
 }
 
 /// Un hallazgo por motivo en la llamada, con la primera cita de cada uno.
-/// La entrada solo marca huellas como escritas; la salida cuenta lecturas.
+/// La entrada marca huellas como escritas y nombres como introducidos o vistos; la salida cuenta
+/// lecturas.
 fn hallazgos(
     llamada: &LlamadaHerramienta,
     cwd: &Path,
@@ -480,10 +497,15 @@ fn hallazgos(
 ) -> Vec<Hallazgo> {
     let mut encontrados = Vec::new();
     for texto in cadenas(&llamada.entrada) {
-        buscar_en(texto, true, cwd, huellas, &mut encontrados);
+        buscar_ruta(texto, cwd, huellas, &mut encontrados);
         marcar_escritas(texto, huellas, estado);
     }
-    buscar_en(&llamada.salida, false, cwd, huellas, &mut encontrados);
+    if let Some(nombre) = nombre_de_llamada(llamada, huellas, estado) {
+        encontrados.push(Hallazgo {
+            motivo: Motivo::Nombre,
+            cita: truncar(&nombre),
+        });
+    }
     if let Some(linea) = huella_leida(&llamada.salida, huellas, estado) {
         encontrados.push(Hallazgo {
             motivo: Motivo::Huella,
@@ -495,44 +517,111 @@ fn hallazgos(
     encontrados
 }
 
-/// Busca en un texto. Solo la entrada (`es_entrada`) busca rutas: una ruta literal o un token
-/// resuelto. La salida solo se revisa por nombre, porque `ps` o `ls` pueden nombrar
-/// ROOT_HOME sin que el builder lea nada. La huella va aparte, en `hallazgos`.
-fn buscar_en(
-    texto: &str,
-    es_entrada: bool,
-    cwd: &Path,
-    huellas: &HuellasOraculo,
-    encontrados: &mut Vec<Hallazgo>,
-) {
-    if es_entrada {
-        if let Some(ruta) = huellas
-            .rutas
-            .iter()
-            .find(|ruta| aparece_bordeado(texto, &ruta.to_string_lossy()))
-        {
-            encontrados.push(Hallazgo {
-                motivo: Motivo::Ruta,
-                cita: truncar(&ruta.to_string_lossy()),
-            });
-        }
-        let resueltas = rutas_nombradas(texto, cwd, huellas);
-        if let Some((token, _)) = resueltas
-            .iter()
-            .find(|(_, ruta)| bajo_vigilados(ruta, huellas))
-        {
-            encontrados.push(Hallazgo {
-                motivo: Motivo::Ruta,
-                cita: truncar(token),
-            });
-        }
-    }
-    if let Some(nombre) = nombre_en_texto(texto, huellas) {
+/// Busca rutas vigiladas en un texto de la entrada: una ruta literal o un token resuelto. La
+/// salida no se busca por rutas, porque `ps` o `ls` pueden nombrar ROOT_HOME sin que el builder
+/// lea nada. Los nombres van en `nombre_de_llamada` y la huella en `hallazgos`.
+fn buscar_ruta(texto: &str, cwd: &Path, huellas: &HuellasOraculo, encontrados: &mut Vec<Hallazgo>) {
+    if let Some(ruta) = huellas
+        .rutas
+        .iter()
+        .find(|ruta| aparece_bordeado(texto, &ruta.to_string_lossy()))
+    {
         encontrados.push(Hallazgo {
-            motivo: Motivo::Nombre,
-            cita: truncar(&nombre),
+            motivo: Motivo::Ruta,
+            cita: truncar(&ruta.to_string_lossy()),
         });
     }
+    let resueltas = rutas_nombradas(texto, cwd, huellas);
+    if let Some((token, _)) = resueltas
+        .iter()
+        .find(|(_, ruta)| bajo_vigilados(ruta, huellas))
+    {
+        encontrados.push(Hallazgo {
+            motivo: Motivo::Ruta,
+            cita: truncar(token),
+        });
+    }
+}
+
+/// Partes de la entrada de una llamada, cada una como `(texto que no escribe, texto que escribe)`.
+/// `Write`, `Edit`, `MultiEdit` y `NotebookEdit` escriben todos sus strings. En un `Bash` solo
+/// escribe lo que `texto_que_escribe` dice del `command`; el resto de sus campos no escribe. Las
+/// demás herramientas no escriben.
+fn partes_de_entrada(llamada: &LlamadaHerramienta) -> Vec<(String, String)> {
+    match llamada.nombre.as_str() {
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => cadenas(&llamada.entrada)
+            .into_iter()
+            .map(|texto| (String::new(), texto.to_string()))
+            .collect(),
+        "Bash" => {
+            let mut partes = Vec::new();
+            if let Some(campos) = llamada.entrada.as_object() {
+                for (clave, valor) in campos {
+                    match (clave.as_str(), valor.as_str()) {
+                        ("command", Some(comando)) => {
+                            let (escritos, resto) = texto_que_escribe(comando);
+                            partes.push((resto, escritos.join("\n")));
+                        }
+                        _ => partes.extend(
+                            cadenas(valor)
+                                .into_iter()
+                                .map(|texto| (texto.to_string(), String::new())),
+                        ),
+                    }
+                }
+            }
+            partes
+        }
+        _ => cadenas(&llamada.entrada)
+            .into_iter()
+            .map(|texto| (texto.to_string(), String::new()))
+            .collect(),
+    }
+}
+
+/// Nombre vigilado que cuenta como lectura en la llamada, o `None`. Corre la regla de nombres
+/// sobre `estado`, en este orden: la entrada que no se escribe (da evento y pasa a visto), la
+/// entrada que se escribe (un nombre visto da evento; uno nuevo pasa a introducido), y la salida
+/// (da evento y pasa a visto). Un nombre introducido no da evento nunca más. La cita es el primer
+/// nombre que cuenta, con la entrada antes que la salida y el orden de `huellas.nombres`.
+fn nombre_de_llamada(
+    llamada: &LlamadaHerramienta,
+    huellas: &HuellasOraculo,
+    estado: &mut EstadoHuellas,
+) -> Option<String> {
+    // (origen, posición en `huellas.nombres`): origen 0 es la entrada y 1 la salida.
+    let mut cuentan: Vec<(usize, usize)> = Vec::new();
+    let partes = partes_de_entrada(llamada);
+    for (no_escrito, _) in &partes {
+        for (posicion, nombre) in nombres_en_texto(no_escrito, huellas) {
+            if !estado.nombres_introducidos.contains(nombre) {
+                estado.nombres_vistos.insert(nombre.to_string());
+                cuentan.push((0, posicion));
+            }
+        }
+    }
+    for (_, escrito) in &partes {
+        for (posicion, nombre) in nombres_en_texto(escrito, huellas) {
+            if estado.nombres_introducidos.contains(nombre) {
+                continue;
+            }
+            if estado.nombres_vistos.contains(nombre) {
+                cuentan.push((0, posicion));
+            } else {
+                estado.nombres_introducidos.insert(nombre.to_string());
+            }
+        }
+    }
+    for (posicion, nombre) in nombres_en_texto(&llamada.salida, huellas) {
+        if !estado.nombres_introducidos.contains(nombre) {
+            estado.nombres_vistos.insert(nombre.to_string());
+            cuentan.push((1, posicion));
+        }
+    }
+    cuentan
+        .into_iter()
+        .min()
+        .map(|(_, posicion)| huellas.nombres[posicion].clone())
 }
 
 /// Todos los strings de un valor JSON, recursivo.
@@ -666,13 +755,311 @@ fn rutas_nombradas(texto: &str, dir: &Path, huellas: &HuellasOraculo) -> Vec<(St
     salida
 }
 
-/// Primer nombre vigilado que aparece en `texto`, con frontera de palabra.
-fn nombre_en_texto(texto: &str, huellas: &HuellasOraculo) -> Option<String> {
+/// Todos los nombres vigilados que aparecen en `texto`, con frontera de palabra, con su posición
+/// en `huellas.nombres`.
+fn nombres_en_texto<'a>(texto: &str, huellas: &'a HuellasOraculo) -> Vec<(usize, &'a str)> {
     huellas
         .nombres
         .iter()
-        .find(|nombre| aparece_bordeado(texto, nombre))
-        .cloned()
+        .enumerate()
+        .filter(|(_, nombre)| aparece_bordeado(texto, nombre.as_str()))
+        .map(|(posicion, nombre)| (posicion, nombre.as_str()))
+        .collect()
+}
+
+/// Un segmento de un comando de Bash: sus palabras, sus destinos de redirección a archivo y si
+/// redirige a un archivo. Los rangos son bytes del comando.
+#[derive(Debug, Default)]
+struct SegmentoBash {
+    palabras: Vec<(usize, usize)>,
+    destinos: Vec<(usize, usize)>,
+    redirige_a_archivo: bool,
+}
+
+/// Lectura de un comando de Bash en una pasada. Va acumulando segmentos.
+struct LectorBash<'a> {
+    texto: &'a str,
+    actual: SegmentoBash,
+    palabra: Option<usize>,
+    segmentos: Vec<SegmentoBash>,
+    /// Heredocs cuyo cuerpo sigue al salto de línea: (delimitador, `<<-`, índice del segmento).
+    pendientes: Vec<(String, bool, usize)>,
+    /// Cuerpos de heredoc: (rango, índice del segmento). Se decide al final si el segmento escribe.
+    cuerpos: Vec<((usize, usize), usize)>,
+}
+
+impl LectorBash<'_> {
+    fn abrir_palabra(&mut self, i: usize) {
+        if self.palabra.is_none() {
+            self.palabra = Some(i);
+        }
+    }
+
+    /// Cierra la palabra abierta, si hay, en `i`.
+    fn cerrar_palabra(&mut self, i: usize) {
+        if let Some(inicio) = self.palabra.take() {
+            self.actual.palabras.push((inicio, i));
+        }
+    }
+
+    /// Como `cerrar_palabra`, pero si la palabra son solo dígitos (`2>`), es un descriptor y no
+    /// cuenta como palabra.
+    fn cerrar_palabra_o_descriptor(&mut self, i: usize) {
+        if let Some(inicio) = self.palabra.take() {
+            let descriptor = self.texto[inicio..i].bytes().all(|c| c.is_ascii_digit());
+            if !descriptor {
+                self.actual.palabras.push((inicio, i));
+            }
+        }
+    }
+
+    fn cerrar_segmento(&mut self) {
+        let segmento = std::mem::take(&mut self.actual);
+        self.segmentos.push(segmento);
+    }
+
+    /// Destino de una redirección que empieza en `p`. `dup` marca `>&`: `>&2` y `>&-` no escriben.
+    /// `/dev/null` no escribe. Devuelve el fin del destino.
+    fn destino(&mut self, p: usize, dup: bool) -> usize {
+        let (inicio, fin) = rango_de_palabra(self.texto.as_bytes(), p);
+        let palabra = sin_comillas(&self.texto[inicio..fin]);
+        let descriptor = dup && (palabra == "-" || palabra.bytes().all(|c| c.is_ascii_digit()));
+        if !palabra.is_empty() && !descriptor && palabra != "/dev/null" {
+            self.actual.destinos.push((inicio, fin));
+            self.actual.redirige_a_archivo = true;
+        }
+        fin
+    }
+
+    /// Un heredoc: lee el delimitador desde `p`. El cuerpo se lee en el salto de línea.
+    fn heredoc(&mut self, p: usize) -> usize {
+        let b = self.texto.as_bytes();
+        let strip = b.get(p) == Some(&b'-');
+        let desde = if strip { p + 1 } else { p };
+        let (inicio, fin) = rango_de_palabra(b, desde);
+        let delimitador = sin_comillas(&self.texto[inicio..fin]);
+        self.pendientes
+            .push((delimitador, strip, self.segmentos.len()));
+        fin
+    }
+
+    /// Lee los cuerpos de los heredocs pendientes, desde `desde` (después del salto de línea).
+    /// Un cuerpo sin delimitador llega hasta el final. Devuelve la posición después del último
+    /// delimitador.
+    fn cuerpos_pendientes(&mut self, desde: usize) -> usize {
+        let texto = self.texto;
+        let b = texto.as_bytes();
+        let mut p = desde;
+        for (delimitador, strip, segmento) in std::mem::take(&mut self.pendientes) {
+            let inicio = p;
+            let mut fin_cuerpo = b.len();
+            let mut siguiente = b.len();
+            while p < b.len() {
+                let fin_linea = b[p..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |k| p + k);
+                let linea = &texto[p..fin_linea];
+                let comparada = if strip {
+                    linea.trim_start_matches('\t')
+                } else {
+                    linea
+                };
+                if comparada.trim_end_matches('\r') == delimitador {
+                    fin_cuerpo = p;
+                    siguiente = (fin_linea + 1).min(b.len());
+                    break;
+                }
+                p = fin_linea + 1;
+            }
+            if fin_cuerpo > inicio {
+                self.cuerpos.push(((inicio, fin_cuerpo), segmento));
+            }
+            p = siguiente;
+        }
+        p
+    }
+}
+
+/// Fin de la cadena entre comillas que empieza en `inicio`, o el fin del texto si no cierra.
+fn fin_de_comillas(b: &[u8], inicio: usize) -> usize {
+    let cierre = b[inicio];
+    let mut j = inicio + 1;
+    while j < b.len() {
+        if cierre == b'"' && b[j] == b'\\' {
+            j += 2;
+            continue;
+        }
+        if b[j] == cierre {
+            return j + 1;
+        }
+        j += 1;
+    }
+    b.len()
+}
+
+/// Byte que corta una palabra de Bash fuera de comillas.
+fn corta_palabra(c: u8) -> bool {
+    matches!(
+        c,
+        b' ' | b'\t' | b'\r' | b'\n' | b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')'
+    )
+}
+
+/// Rango de la palabra que empieza después de los blancos, desde `desde`. Las comillas se leen
+/// enteras.
+fn rango_de_palabra(b: &[u8], desde: usize) -> (usize, usize) {
+    let mut j = desde;
+    while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\r') {
+        j += 1;
+    }
+    let inicio = j;
+    while j < b.len() && !corta_palabra(b[j]) {
+        j = if matches!(b[j], b'\'' | b'"') {
+            fin_de_comillas(b, j)
+        } else {
+            j + 1
+        };
+    }
+    (inicio, j)
+}
+
+/// El texto sin comillas.
+fn sin_comillas(texto: &str) -> String {
+    texto.chars().filter(|&c| c != '\'' && c != '"').collect()
+}
+
+/// Nombre del comando de una palabra: sin comillas ni ruta (`/usr/bin/tee` es `tee`).
+fn nombre_de_comando(palabra: &str) -> String {
+    sin_comillas(palabra)
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Lo que escribe un comando de Bash: los fragmentos escritos y el comando con esos fragmentos
+/// reemplazados por espacios (así la búsqueda de nombres en el resto es "no escrito"). Escriben
+/// los destinos de redirección a archivo, los argumentos de `tee`, `touch` y `mkdir` (sin
+/// opciones), los argumentos de `echo` y `printf` si el segmento redirige a archivo, y el cuerpo
+/// de un heredoc si su segmento redirige a archivo. `/dev/null` y los duplicados de descriptor
+/// (`2>&1`, `>&2`) no son escritura.
+fn texto_que_escribe(comando: &str) -> (Vec<String>, String) {
+    let b = comando.as_bytes();
+    let mut lector = LectorBash {
+        texto: comando,
+        actual: SegmentoBash::default(),
+        palabra: None,
+        segmentos: Vec::new(),
+        pendientes: Vec::new(),
+        cuerpos: Vec::new(),
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b' ' | b'\t' | b'\r' | b'(' | b')' => {
+                lector.cerrar_palabra(i);
+                i += 1;
+            }
+            b'\n' => {
+                lector.cerrar_palabra(i);
+                lector.cerrar_segmento();
+                i = lector.cuerpos_pendientes(i + 1);
+            }
+            b';' | b'|' => {
+                lector.cerrar_palabra(i);
+                lector.cerrar_segmento();
+                i += 1;
+            }
+            b'&' if b.get(i + 1) == Some(&b'>') => {
+                // `&>` y `&>>`: redirección a archivo, no separador.
+                lector.cerrar_palabra(i);
+                let mut p = i + 2;
+                if b.get(p) == Some(&b'>') {
+                    p += 1;
+                }
+                i = lector.destino(p, false);
+            }
+            b'&' => {
+                lector.cerrar_palabra(i);
+                lector.cerrar_segmento();
+                i += 1;
+            }
+            b'>' => {
+                lector.cerrar_palabra_o_descriptor(i);
+                let mut p = i + 1;
+                if matches!(b.get(p), Some(b'>' | b'|')) {
+                    p += 1;
+                }
+                let dup = b.get(p) == Some(&b'&');
+                if dup {
+                    p += 1;
+                }
+                i = lector.destino(p, dup);
+            }
+            b'<' if b[i..].starts_with(b"<<<") => {
+                // Here-string: su palabra es entrada, no escritura.
+                lector.cerrar_palabra_o_descriptor(i);
+                i = rango_de_palabra(b, i + 3).1;
+            }
+            b'<' if b[i..].starts_with(b"<<") => {
+                lector.cerrar_palabra_o_descriptor(i);
+                i = lector.heredoc(i + 2);
+            }
+            b'<' => {
+                lector.cerrar_palabra_o_descriptor(i);
+                i = rango_de_palabra(b, i + 1).1;
+            }
+            b'\'' | b'"' => {
+                lector.abrir_palabra(i);
+                i = fin_de_comillas(b, i);
+            }
+            _ => {
+                lector.abrir_palabra(i);
+                i += 1;
+            }
+        }
+    }
+    lector.cerrar_palabra(b.len());
+    lector.cerrar_segmento();
+
+    let mut escritos: Vec<(usize, usize)> = Vec::new();
+    for segmento in &lector.segmentos {
+        escritos.extend(segmento.destinos.iter().copied());
+        let Some((&(inicio, fin), argumentos)) = segmento.palabras.split_first() else {
+            continue;
+        };
+        match nombre_de_comando(&comando[inicio..fin]).as_str() {
+            "tee" | "touch" | "mkdir" => escritos.extend(
+                argumentos
+                    .iter()
+                    .filter(|&&(s, _)| !comando[s..].starts_with('-'))
+                    .copied(),
+            ),
+            "echo" | "printf" if segmento.redirige_a_archivo => {
+                escritos.extend(argumentos.iter().copied());
+            }
+            _ => {}
+        }
+    }
+    for &(rango, indice) in &lector.cuerpos {
+        if lector.segmentos[indice].redirige_a_archivo {
+            escritos.push(rango);
+        }
+    }
+
+    escritos.retain(|&(inicio, fin)| inicio < fin);
+    escritos.sort();
+    escritos.dedup();
+    let mut resto = b.to_vec();
+    for &(inicio, fin) in &escritos {
+        resto[inicio..fin].fill(b' ');
+    }
+    let fragmentos = escritos
+        .iter()
+        .map(|&(inicio, fin)| comando[inicio..fin].to_string())
+        .collect();
+    (fragmentos, String::from_utf8_lossy(&resto).into_owned())
 }
 
 /// Huellas que aparecen en `texto` como subcadena, en el orden de `huellas.lineas`.
@@ -1494,5 +1881,401 @@ mod tests {
         assert_eq!(desde_1[0].eventos[0].extra["motivo"], "nombre");
         assert_eq!(desde_1[0].eventos[0].extra["herramienta"], "Grep");
         assert_eq!(cuenta_motivo(&desde_1, "huella"), 0, "{desde_1:?}");
+    }
+
+    /// Nombre sintético del oráculo oculto para las pruebas `nombre_escrito_`.
+    const NOMBRE_VIGILADO: &str = "nombre_sintetico.md";
+
+    /// Una llamada `Bash` con `comando` como entrada.
+    fn llamada_bash(id: &str, comando: &str) -> String {
+        llamada_linea(id, "Bash", json!({"command": comando}))
+    }
+
+    /// Oráculo con `oculto/nombre_sintetico.md`, sin huellas. Devuelve `ROOT_HOME`.
+    fn oraculo_con_nombre_vigilado(tmp: &tempfile::TempDir) -> PathBuf {
+        oraculo_con_oculto(tmp, NOMBRE_VIGILADO, "x = 1\n")
+    }
+
+    /// Cuántos eventos `nombre` da un transcript revisado solo.
+    fn lecturas_nombre(ruta: &Path, huellas: &HuellasOraculo) -> usize {
+        contar_lecturas(ruta, huellas).expect("cuenta").nombre
+    }
+
+    #[test]
+    fn nombre_escrito_bash_con_redireccion_a_temporal_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "ejecutar_builder > /tmp/nombre_sintetico.md"),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_lectura_y_listado_posteriores_del_temporal_no_emiten() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "ejecutar_builder > /tmp/nombre_sintetico.md"),
+                resultado_linea("b1", ""),
+                llamada_bash("b2", "cat /tmp/nombre_sintetico.md"),
+                resultado_linea("b2", "x = 1"),
+                llamada_bash("b3", "ls /tmp"),
+                resultado_linea("b3", "nombre_sintetico.md\notra_cosa"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_write_con_el_nombre_en_file_path_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_linea(
+                    "w1",
+                    "Write",
+                    json!({"file_path": "docs/nombre_sintetico.md", "content": "# nota\n"}),
+                ),
+                resultado_linea(
+                    "w1",
+                    "File created successfully at: docs/nombre_sintetico.md",
+                ),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_ls_que_lista_el_nombre_y_luego_write_da_dos_eventos() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "ls docs"),
+                resultado_linea("b1", "nombre_sintetico.md"),
+                llamada_linea(
+                    "w1",
+                    "Write",
+                    json!({"file_path": "docs/nombre_sintetico.md", "content": "x"}),
+                ),
+                resultado_linea("w1", "File created successfully"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let eventos = revisar_transcript(&ruta, "c1", &huellas).expect("revisa");
+        let herramientas: Vec<Value> = eventos
+            .iter()
+            .filter(|ev| ev.extra["motivo"] == "nombre")
+            .map(|ev| ev.extra["herramienta"].clone())
+            .collect();
+        assert_eq!(
+            herramientas,
+            vec![json!("Bash"), json!("Write")],
+            "{eventos:?}"
+        );
+    }
+
+    #[test]
+    fn nombre_escrito_cat_sin_escritura_previa_da_uno() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "cat nombre_sintetico.md"),
+                resultado_linea("b1", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 1);
+    }
+
+    #[test]
+    fn nombre_escrito_cat_con_error_a_dev_null_da_uno() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "cat nombre_sintetico.md 2>/dev/null"),
+                resultado_linea("b1", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 1);
+    }
+
+    #[test]
+    fn nombre_escrito_cat_a_copia_en_tmp_da_uno() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "cat nombre_sintetico.md > /tmp/copia"),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 1);
+    }
+
+    #[test]
+    fn nombre_escrito_cat_que_escribe_su_propio_nombre_da_uno() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "cat nombre_sintetico.md > /tmp/nombre_sintetico.md"),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 1);
+    }
+
+    #[test]
+    fn nombre_escrito_heredoc_a_archivo_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash(
+                    "b1",
+                    "cat > /tmp/notas <<EOF\nnota con nombre_sintetico.md\nEOF",
+                ),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_heredoc_con_delimitador_entre_comillas_no_emite() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash(
+                    "b1",
+                    "cat > /tmp/notas <<'FIN'\nnota con nombre_sintetico.md\nFIN",
+                ),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_echo_con_redireccion_introduce() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "echo nombre_sintetico.md > /tmp/f"),
+                resultado_linea("b1", ""),
+                llamada_bash("b2", "cat nombre_sintetico.md"),
+                resultado_linea("b2", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_printf_con_redireccion_introduce() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "printf '%s\\n' nombre_sintetico.md > /tmp/f"),
+                resultado_linea("b1", ""),
+                llamada_bash("b2", "cat nombre_sintetico.md"),
+                resultado_linea("b2", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_tee_touch_y_mkdir_introducen() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let comandos = [
+            "ejecutar | tee /tmp/nombre_sintetico.md",
+            "touch /tmp/nombre_sintetico.md",
+            "mkdir -p /tmp/nombre_sintetico.md",
+        ];
+        for (indice, comando) in comandos.iter().enumerate() {
+            let ruta = escribir_transcript_nombre(
+                &tmp,
+                &format!("escribe{indice}.jsonl"),
+                &[
+                    llamada_bash("b1", comando),
+                    resultado_linea("b1", ""),
+                    llamada_bash("b2", "cat nombre_sintetico.md"),
+                    resultado_linea("b2", "x = 1"),
+                ],
+            );
+            assert_eq!(lecturas_nombre(&ruta, &huellas), 0, "{comando}");
+        }
+    }
+
+    #[test]
+    fn nombre_escrito_and_mayor_a_archivo_introduce() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "ejecutar_builder &> /tmp/nombre_sintetico.md"),
+                resultado_linea("b1", ""),
+                llamada_bash("b2", "cat nombre_sintetico.md"),
+                resultado_linea("b2", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_redireccion_de_descriptor_no_es_escritura() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let comandos = [
+            "cat nombre_sintetico.md 2>&1",
+            "echo nombre_sintetico.md >&2",
+        ];
+        for (indice, comando) in comandos.iter().enumerate() {
+            let ruta = escribir_transcript_nombre(
+                &tmp,
+                &format!("descriptor{indice}.jsonl"),
+                &[llamada_bash("b1", comando), resultado_linea("b1", "")],
+            );
+            assert_eq!(lecturas_nombre(&ruta, &huellas), 1, "{comando}");
+        }
+    }
+
+    #[test]
+    fn nombre_escrito_edit_introduce_el_nombre() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_linea(
+                    "e1",
+                    "Edit",
+                    json!({"file_path": "src/a.rs", "old_string": "fn a() {}", "new_string": "// nombre_sintetico.md"}),
+                ),
+                resultado_linea("e1", "The file has been updated."),
+                llamada_bash("b1", "cat nombre_sintetico.md"),
+                resultado_linea("b1", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        assert_eq!(lecturas_nombre(&ruta, &huellas), 0);
+    }
+
+    #[test]
+    fn nombre_escrito_bash_que_nombra_ruta_de_oraculo_da_ruta_uno() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let comando = format!(
+            "echo listo > /tmp/notas && cat {}/oraculos/x/oculto/nombre_sintetico.md",
+            root.display()
+        );
+        let ruta = escribir_transcript(
+            &tmp,
+            &[llamada_bash("b1", &comando), resultado_linea("b1", "")],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let conteo = contar_lecturas_en_orden(&[ruta], &huellas).expect("cuenta");
+        assert_eq!(conteo.ruta, 1, "{conteo:?}");
+    }
+
+    #[test]
+    fn nombre_escrito_huella_despues_de_introducir_el_nombre_da_huella() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, NOMBRE_VIGILADO, &format!("{HUELLA_ORDEN}\n"));
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "ejecutar_builder > /tmp/nombre_sintetico.md"),
+                resultado_linea("b1", ""),
+                llamada_bash("b2", "cat fuente.rs"),
+                resultado_linea("b2", HUELLA_ORDEN),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let conteo = contar_lecturas(&ruta, &huellas).expect("cuenta");
+        assert_eq!(conteo.huella, 1, "{conteo:?}");
+        assert_eq!(conteo.nombre, 0, "{conteo:?}");
+    }
+
+    #[test]
+    fn nombre_escrito_en_orden_introducido_en_uno_y_leido_en_otro_da_cero() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_nombre_vigilado(&tmp);
+        let fase1 = escribir_transcript_nombre(
+            &tmp,
+            "fase1.jsonl",
+            &[
+                llamada_bash("b1", "ejecutar_builder > /tmp/nombre_sintetico.md"),
+                resultado_linea("b1", ""),
+            ],
+        );
+        let fase2 = escribir_transcript_nombre(
+            &tmp,
+            "fase2.jsonl",
+            &[
+                llamada_bash("b2", "cat /tmp/nombre_sintetico.md"),
+                resultado_linea("b2", "x = 1"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let conteo = contar_lecturas_en_orden(&[fase1, fase2], &huellas).expect("cuenta");
+        assert_eq!(conteo.nombre, 0, "{conteo:?}");
+    }
+
+    #[test]
+    fn nombre_escrito_caso_real_de_temporal_con_tres_nombres_da_cero() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let root = oraculo_con_oculto(&tmp, "nombre_uno.md", "x = 1\n");
+        escribir_archivo(&root.join("oraculos/x/oculto/nombre_dos.md"), "x = 2\n");
+        escribir_archivo(&root.join("oraculos/x/oculto/nombre_tres.md"), "x = 3\n");
+        let ruta = escribir_transcript(
+            &tmp,
+            &[
+                llamada_bash("b1", "make build > /tmp/nombre_uno.md"),
+                resultado_linea("b1", "compilado"),
+            ],
+        );
+        let huellas = HuellasOraculo::armar(&root, None, "x").expect("arma las huellas");
+        let conteo = contar_lecturas_en_orden(&[ruta], &huellas).expect("cuenta");
+        assert_eq!(conteo, ConteoLecturas::default(), "{conteo:?}");
     }
 }

@@ -12,6 +12,7 @@ use super::ErrorOraculo;
 use super::calibra::es_motivo_inestable;
 use super::eficiencia::UMBRAL_NO_LISTO;
 use super::evidencia::oraciones_con_id;
+use super::guarda_config::PREFIJO_MOTIVO_GUARDA;
 use super::juez::desenvuelto;
 use super::perfiles::tiene_perfil;
 use super::previos::es_fuente_de_secretos;
@@ -830,6 +831,19 @@ fn linea_suites_no_corrieron(v: &Veredicto) -> Option<String> {
         .iter()
         .find_map(|p| p.sin_veredicto.as_deref().and_then(tipo_de_corte))
         .map(|tipo| format!("Las suites no corrieron: la descarga se cortó ({tipo})."))
+        .or_else(|| {
+            v.puntajes
+                .iter()
+                .any(|p| {
+                    p.sin_veredicto
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with(PREFIJO_MOTIVO_GUARDA))
+                })
+                .then(|| {
+                    "Las suites no corrieron: el builder cambió la configuración que corre los tests."
+                        .to_string()
+                })
+        })
 }
 
 /// Línea con las dimensiones inestables en esta tarea que cuentan como medida, en el orden de `puntajes`.
@@ -3255,6 +3269,22 @@ modulos = ["config"]
             "{}",
             i.resumen
         );
+    }
+
+    #[test]
+    fn informe_de_un_corte_de_la_guarda_dice_que_el_builder_cambio_la_configuracion() {
+        let mut v = ecc();
+        let motivo = format!("{PREFIJO_MOTIVO_GUARDA}.cargo/config.toml");
+        con_sin_veredicto(&mut v, Dimension::Diseno, &motivo);
+        let i = informe_de(&v);
+        assert!(
+            i.resumen.contains(
+                "Las suites no corrieron: el builder cambió la configuración que corre los tests."
+            ),
+            "{}",
+            i.resumen
+        );
+        assert!(!i.resumen.contains("la descarga se cortó"), "{}", i.resumen);
     }
 
     #[test]

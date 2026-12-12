@@ -20,6 +20,7 @@ use crate::colab_calibra::{
 use crate::config::root_home;
 use crate::corre::ErrorCorre;
 use crate::corre::config::{ConfigCorrida, ruta_de};
+use crate::corre::contenedor::IMAGEN_BUILDER;
 use crate::goal::calcular_hash;
 use crate::observe::ruta_eventos_en;
 use crate::oracle::ErrorOraculo;
@@ -29,8 +30,6 @@ use crate::tipos::{Estado, Evento, Fila, TODAS_LAS_DIMENSIONES, TipoEvento, Via}
 use crate::track::agregar_en;
 use serde_json::Value;
 
-/// Imagen con `claude` y `rustc` que lee el paquete.
-const IMAGEN_BUILDER: &str = "root-builder:1";
 /// Imagen del oráculo: de ella salen `herramientas/`, `versiones.env` y `entorno.env`.
 const IMAGEN_ORACULO: &str = "localhost/root-oraculo-rust:4";
 /// Nombre del binario dentro del paquete.
@@ -67,7 +66,7 @@ pub trait ImagenBuilder {
     fn version_node(&self) -> Result<String, ErrorOraculo>;
 }
 
-/// Imagen real: corre `claude` y `rustc` dentro de `root-builder:1` con podman.
+/// Imagen real: corre `claude` y `rustc` dentro de `root-builder:2` con podman.
 /// Los tests no la usan.
 pub struct PodmanBuilder;
 
