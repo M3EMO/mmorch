@@ -104,6 +104,10 @@ pub struct Corrida {
     pub commit: String,
 }
 
+/// Archivo de la carpeta de la corrida (`<dir>/commit-inicial`) con el commit completo del bootstrap. Vive
+/// fuera de `repo`, así el builder no lo ve. Lo lee `reponer_configuracion`.
+pub const ARCHIVO_COMMIT_INICIAL: &str = "commit-inicial";
+
 /// Contador de ids dentro del proceso. Con el pid, el id no choca con otra corrida.
 static CONTADOR: AtomicU64 = AtomicU64::new(0);
 
@@ -275,7 +279,28 @@ fn armar(home: &Path, dir: &Path, tarea: &str) -> Result<String, ErrorCorre> {
     }
     copiar_arbol(&contrato, &tests)?;
     iniciar_git(&repo)?;
+    escribir_commit_inicial(dir, &repo)?;
     Ok(commit_de(&repo))
+}
+
+/// Escribe `<dir>/commit-inicial` con el commit completo de `HEAD` de `repo` y un salto de línea final. Sin
+/// commit completo, o si no se puede escribir, es error. Nunca sobreescribe un archivo que ya exista.
+fn escribir_commit_inicial(dir: &Path, repo: &Path) -> Result<(), ErrorCorre> {
+    let completo = corrida::commit_completo(repo);
+    if completo.is_empty() {
+        return Err(ErrorCorre::Git(
+            "no se pudo leer el commit inicial del repo de la corrida".into(),
+        ));
+    }
+    let ruta = dir.join(ARCHIVO_COMMIT_INICIAL);
+    let mut archivo = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ruta)
+        .map_err(infra(format!("crear {}", ruta.display())))?;
+    archivo
+        .write_all(format!("{completo}\n").as_bytes())
+        .map_err(infra(format!("escribir {}", ruta.display())))
 }
 
 /// Revisa que `ruta` sea una carpeta real: sin enlace simbólico y sin faltar.
@@ -575,6 +600,24 @@ mod tests {
         assert!(log.status.success());
         assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "bootstrap");
         assert!(!corrida.commit.is_empty());
+    }
+
+    #[test]
+    fn corre_preparar_escribe_commit_inicial_completo() {
+        let tmp = TempDir::new().expect("tmp");
+        let (home, usuario) = entorno(tmp.path());
+        let corrida = preparar_corrida(&home, &usuario, "memo", "ecc-haiku").expect("prepara");
+        let texto = fs::read_to_string(corrida.dir.join("commit-inicial")).expect("commit-inicial");
+        assert!(texto.ends_with('\n'), "{texto:?}");
+        let commit = texto.strip_suffix('\n').expect("salto final");
+        assert_eq!(commit.len(), 40, "{commit}");
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&corrida.repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git rev-parse");
+        assert_eq!(commit, String::from_utf8_lossy(&head.stdout).trim());
     }
 
     #[test]
