@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::revisor::{EstadoTrozo, FocosRevisor, huella_del_revisor_con};
 use super::rubrica::{self, Rubrica};
 use super::{ErrorOraculo, OpcionesOraculo, evaluar_por_nombre, evaluar_por_nombre_con};
 use crate::config;
@@ -1519,6 +1520,26 @@ fn cota_superior(k: u32, n: u32) -> f64 {
     1.0 - wilson_inferior(n.saturating_sub(k), n)
 }
 
+/// Si `huella` es la del revisor por cupo, `cupo:<alias>`, con cualquier foco. Los alias son `alias` (el de
+/// `--revisor-cupo`, si hay) y los de Claude: haiku, sonnet y opus. Es un hash: el modelo no se puede leer de él.
+fn es_huella_de_cupo(huella: &str, alias: Option<&str>) -> bool {
+    const FIJOS: [&str; 3] = ["haiku", "sonnet", "opus"];
+    const FOCOS: [FocosRevisor; 3] = [
+        FocosRevisor::Ruteo,
+        FocosRevisor::General,
+        FocosRevisor::Cuatro,
+    ];
+    let aliases = alias.into_iter().chain(FIJOS);
+    for a in aliases {
+        for f in FOCOS {
+            if huella_del_revisor_con(&format!("cupo:{a}"), f) == huella {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Huella del revisor común a los veredictos que la traen. Error con el motivo si no hay ninguna o hay dos
 /// distintas.
 fn huella_comun(ev: &Evaluaciones) -> Result<String, String> {
@@ -1536,11 +1557,13 @@ fn huella_comun(ev: &Evaluaciones) -> Result<String, String> {
 }
 
 /// Mide la calibración del revisor con el evaluador dado y aplica los tres cortes. No escribe nada.
+/// `alias_cupo` es el alias de `--revisor-cupo`, si se usó: sirve para reconocer la huella del cupo.
 fn calibrar_con(
     casos: &Path,
     evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
     reusar_veredictos: bool,
     solo_revisor: bool,
+    alias_cupo: Option<&str>,
 ) -> Result<CalibracionRevisor, ErrorOraculo> {
     let mut ev = nueva_evaluacion(casos, evaluador, reusar_veredictos)?;
     // La calibración no depende de la compuerta: se mide sin ella.
@@ -1580,12 +1603,33 @@ fn calibrar_con(
 
     let mut motivos = Vec::new();
     let huella = match huella_comun(&ev) {
-        Ok(huella) => huella,
+        Ok(huella) => {
+            if es_huella_de_cupo(&huella, alias_cupo) {
+                motivos.push("calibración por cupo: el final corre por API (P152 a)".to_string());
+            }
+            huella
+        }
         Err(motivo) => {
             motivos.push(motivo);
             String::new()
         }
     };
+    let lados_con_fallo = ev
+        .cache
+        .values()
+        .filter(|v| {
+            v.cobertura_revisor.as_ref().is_some_and(|c| {
+                c.trozos
+                    .iter()
+                    .any(|t| t.estado == EstadoTrozo::SaltadoPorFallo)
+            })
+        })
+        .count();
+    if lados_con_fallo > 0 {
+        motivos.push(format!(
+            "el modelo falló en {lados_con_fallo} lados: trozos saltados por fallo"
+        ));
+    }
     if !fp.cumple {
         motivos.push(format!(
             "fp_control_severidad_3: cota superior {:.3} supera {CORTE_FP_CONTROL_SUPERIOR}",
@@ -1704,6 +1748,7 @@ pub fn calibrar_revisor_con_opciones_en(
         &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, opciones),
         reusar_veredictos,
         opciones.solo_revisor,
+        opciones.revisor_cupo.as_ref().map(|c| c.modelo.as_str()),
     )?;
     escribir_calibracion_en(home, &cal)?;
     Ok(cal)
@@ -5317,7 +5362,7 @@ fuente = "fixture"
         let casos = dir.path();
         caso_calibrado(casos, Some("h1"), true, 0, 0);
         // Con los veredictos guardados, no llama al evaluador: el de producción nunca corre.
-        let cal = calibrar_con(casos, &evaluador_que_entra_en_panico(), true, false)
+        let cal = calibrar_con(casos, &evaluador_que_entra_en_panico(), true, false, None)
             .expect("calibra sin evaluar");
         assert!(cal.pasa, "los tres cortes cumplen: {cal:?}");
         assert_eq!(cal.huella, "h1");
@@ -5338,8 +5383,14 @@ fuente = "fixture"
     fn calibrar_falla_el_corte_de_fp_control_severidad_3() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), Some("h1"), true, 0, 5);
-        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
-            .expect("calibra");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
         assert!(
             !cal.fp_control_severidad_3.cumple,
             "cota superior {}",
@@ -5356,8 +5407,14 @@ fuente = "fixture"
     fn calibrar_falla_el_corte_de_recall_por_par() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), Some("h1"), false, 0, 0);
-        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
-            .expect("calibra");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
         assert_eq!(cal.recall_par_severidad_2.k, 0);
         assert_eq!(cal.recall_par_severidad_2.n, 12);
         assert!(!cal.recall_par_severidad_2.cumple);
@@ -5370,8 +5427,14 @@ fuente = "fixture"
     fn calibrar_falla_el_corte_de_orden() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), Some("h1"), true, 12, 0);
-        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
-            .expect("calibra");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
         assert_eq!((cal.orden.k, cal.orden.n), (12, 24));
         assert!(!cal.orden.cumple, "cota {}", cal.orden.cota);
         assert!(cal.fp_control_severidad_3.cumple);
@@ -5389,8 +5452,14 @@ fuente = "fixture"
             &con_hallazgos(Vec::new(), Some("h2")),
         )
         .expect("guarda");
-        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
-            .expect("calibra");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
         assert!(!cal.pasa);
         assert_eq!(cal.huella, "");
         assert!(cal.motivo.is_some());
@@ -5400,17 +5469,88 @@ fuente = "fixture"
     fn calibrar_sin_huella_no_pasa() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), None, true, 0, 0);
-        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
-            .expect("calibra");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
         assert!(!cal.pasa);
         assert_eq!(cal.huella, "");
         assert!(cal.motivo.is_some());
     }
 
     #[test]
+    fn calibrar_con_trozo_saltado_por_fallo_no_pasa() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0);
+        let mut con_fallo = cobertura(true, &[(10, 12, false)]);
+        con_fallo.trozos[0].estado = EstadoTrozo::SaltadoPorFallo;
+        let mut v = con_hallazgos(Vec::new(), Some("h1"));
+        v.cobertura_revisor = Some(con_fallo);
+        guardar_veredicto(&dir.path().join("veredictos"), &dir.path().join("a0"), &v)
+            .expect("guarda");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
+        assert!(!cal.pasa, "{cal:?}");
+        let motivo = cal.motivo.expect("hay motivo");
+        assert!(motivo.contains("el modelo falló en 1 lados"), "{motivo}");
+    }
+
+    #[test]
+    fn calibrar_con_huella_de_cupo_no_pasa() {
+        let dir = TempDir::new().expect("temporal");
+        let huella = huella_del_revisor_con("cupo:haiku", FocosRevisor::Ruteo);
+        caso_calibrado(dir.path(), Some(&huella), true, 0, 0);
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
+        assert!(!cal.pasa, "{cal:?}");
+        assert_eq!(
+            cal.motivo.as_deref(),
+            Some("calibración por cupo: el final corre por API (P152 a)")
+        );
+    }
+
+    #[test]
+    fn es_huella_de_cupo_reconoce_alias_y_focos() {
+        for alias in ["haiku", "sonnet", "opus"] {
+            for focos in [
+                FocosRevisor::Ruteo,
+                FocosRevisor::General,
+                FocosRevisor::Cuatro,
+            ] {
+                let huella = huella_del_revisor_con(&format!("cupo:{alias}"), focos);
+                assert!(es_huella_de_cupo(&huella, None), "{alias} {focos:?}");
+            }
+        }
+        let propia = huella_del_revisor_con("cupo:mi-alias", FocosRevisor::General);
+        assert!(es_huella_de_cupo(&propia, Some("mi-alias")));
+        assert!(!es_huella_de_cupo(&propia, None));
+        assert!(!es_huella_de_cupo(
+            &huella_del_revisor_con("modelo-x", FocosRevisor::Ruteo),
+            Some("mi-alias")
+        ));
+    }
+
+    #[test]
     fn calibrar_sin_orden_toml_no_pasa_ni_incumple_con_error() {
         let dir = TempDir::new().expect("temporal");
-        let cal = calibrar_con(dir.path(), &falso(Vec::new()), false, false).expect("calibra");
+        let cal =
+            calibrar_con(dir.path(), &falso(Vec::new()), false, false, None).expect("calibra");
         assert_eq!(cal.n, 0);
         assert!(!cal.orden.cumple, "sin pares, el orden no cumple");
         assert!(!cal.pasa);

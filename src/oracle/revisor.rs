@@ -157,7 +157,11 @@ pub enum EstadoTrozo {
     Revisado,
     SaltadoPorImpacto,
     SaltadoPorMutacion,
+    // Tope por lado o prompt que no se pudo armar: no es culpa del modelo.
     SaltadoPorTope,
+    // Error del modelo, respuesta truncada o que no parsea. Los comentarios de variante son `//` a propósito:
+    // un `///` cambiaría el esquema JSON (`oneOf`) de todo el tipo.
+    SaltadoPorFallo,
 }
 
 /// Una fila de la cobertura: lo que el revisor hizo, o no hizo, con un trozo.
@@ -1026,8 +1030,17 @@ pub struct ResultadoRevision {
     pub huella: String,
 }
 
+/// Marca como fallidos por el modelo los trozos de una llamada que no dio respuesta válida.
+fn marcar_fallo(fallo: &mut [bool], bloques: &[Bloque]) {
+    for b in bloques {
+        fallo[b.k] = true;
+    }
+}
+
 /// Revisa los trozos con el modelo y aplica el gate. Cada llamada es de un solo foco. Un trozo queda
-/// `Revisado` solo si todas sus llamadas tuvieron respuesta válida; el resto queda `SaltadoPorTope`.
+/// `Revisado` solo si todas sus llamadas tuvieron respuesta válida. El resto queda `SaltadoPorFallo` si
+/// alguna de sus llamadas falló por el modelo (error, pendiente del cupo, truncada o respuesta que no parsea),
+/// y `SaltadoPorTope` si no (tope por lado, o prompt que no se pudo armar).
 /// `peor_caso` estima el costo de un prompt en el peor caso; si el costo acumulado más esa estimación pasa
 /// `tope_usd_lado`, esa llamada no se envía y tampoco las que siguen.
 pub fn revisar(
@@ -1114,9 +1127,11 @@ pub fn revisar(
         }
     }
 
-    // Esperadas: una llamada por foco de cada trozo. `ok` cuenta las que tuvieron respuesta válida.
+    // Esperadas: una llamada por foco de cada trozo. `ok` cuenta las que tuvieron respuesta válida; `fallo`
+    // marca los trozos con alguna llamada que falló por culpa del modelo (error, truncada o que no parsea).
     let esperadas: Vec<usize> = decisiones.iter().map(|d| d.focos.len()).collect();
     let mut ok: Vec<usize> = vec![0; decisiones.len()];
+    let mut fallo: Vec<bool> = vec![false; decisiones.len()];
     let tope = entrada.config.tope_usd_lado;
     let maximo = entrada.config.max_hallazgos_llamada as usize;
 
@@ -1147,6 +1162,7 @@ pub fn revisar(
                     "llamada {n} ({}): el modelo falló: {e}",
                     foco.texto()
                 ));
+                marcar_fallo(&mut fallo, bloques);
                 continue;
             }
         };
@@ -1156,12 +1172,14 @@ pub fn revisar(
                 "llamada {n} ({}): respuesta truncada por el tope de salida",
                 foco.texto()
             ));
+            marcar_fallo(&mut fallo, bloques);
             continue;
         }
         let propuestas = match parsear_hallazgos(&salida.texto, *foco) {
             Ok(propuestas) => propuestas,
             Err(motivo) => {
                 avisos.push(format!("llamada {n} ({}): {motivo}", foco.texto()));
+                marcar_fallo(&mut fallo, bloques);
                 continue;
             }
         };
@@ -1181,10 +1199,15 @@ pub fn revisar(
     }
 
     // Cobertura: lo inicial, y los trozos con focos que no tuvieron todas sus respuestas quedan saltados.
+    // Si la causa fue un fallo del modelo, `SaltadoPorFallo`; si no (tope por lado, prompt sin armar), `SaltadoPorTope`.
     let mut cobertura = cobertura_inicial(trozos, decisiones, revisar_todo);
     for (k, fila) in cobertura.trozos.iter_mut().enumerate() {
         if esperadas[k] > 0 && ok[k] < esperadas[k] {
-            fila.estado = EstadoTrozo::SaltadoPorTope;
+            fila.estado = if fallo[k] {
+                EstadoTrozo::SaltadoPorFallo
+            } else {
+                EstadoTrozo::SaltadoPorTope
+            };
         }
     }
     for h in &hallazgos {
@@ -2311,9 +2334,63 @@ mod tests {
                 &peor_cero,
             );
             assert!(r.hallazgos.is_empty(), "{r:?}");
-            assert_eq!(estado_de(&r, "src/lib.rs"), EstadoTrozo::SaltadoPorTope);
+            assert_eq!(estado_de(&r, "src/lib.rs"), EstadoTrozo::SaltadoPorFallo);
             assert_eq!(r.avisos.len(), 1, "{r:?}");
         }
+    }
+
+    #[test]
+    fn modelo_que_da_error_deja_el_trozo_saltado_por_fallo() {
+        // Incluye el "pendiente" del cupo: un error del modelo, no del tope.
+        let modelo = ModeloFalso::con(|_| {
+            Err(ErrorOraculo::Infra(
+                "pendiente: falta la respuesta del cupo".into(),
+            ))
+        });
+        let r = correr(
+            &[("src/lib.rs", CODIGO_SUMA)],
+            &[("src/lib.rs", 1, 4)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        assert_eq!(modelo.llamadas(), 1, "{r:?}");
+        assert!(r.hallazgos.is_empty(), "{r:?}");
+        assert_eq!(estado_de(&r, "src/lib.rs"), EstadoTrozo::SaltadoPorFallo);
+        assert_eq!(r.avisos.len(), 1, "{r:?}");
+    }
+
+    #[test]
+    fn tope_por_lado_bajo_sigue_dando_saltado_por_tope_y_no_por_fallo() {
+        let modelo = ModeloFalso::que_responde(RESP_VACIA);
+        let cfg = crate::config::Revisor {
+            tope_usd_lado: 0.5,
+            ..Default::default()
+        };
+        let r = correr(
+            &[("src/lib.rs", CODIGO_SUMA)],
+            &[("src/lib.rs", 1, 4)],
+            &modelo,
+            &cfg,
+            &[],
+            &|_: &Prompt| 1000.0,
+        );
+        assert_eq!(modelo.llamadas(), 0, "{r:?}");
+        assert_eq!(estado_de(&r, "src/lib.rs"), EstadoTrozo::SaltadoPorTope);
+    }
+
+    #[test]
+    fn cobertura_vieja_con_saltado_por_tope_se_deserializa() {
+        let trozos = [trozo_en("src/a.rs", 1, "let m = \"chau\";")];
+        let decs = rutear(&trozos, None, false, false, FocosRevisor::Ruteo);
+        let cob = cobertura_inicial(&trozos, &decs, false);
+        let mut valor = serde_json::to_value(&cob).expect("serializa");
+        valor["trozos"][0]["estado"] = serde_json::json!("saltado_por_tope");
+        let vieja: CoberturaRevisor = serde_json::from_value(valor).expect("deserializa");
+        assert_eq!(vieja.trozos[0].estado, EstadoTrozo::SaltadoPorTope);
+        let nueva = serde_json::to_value(EstadoTrozo::SaltadoPorFallo).expect("serializa");
+        assert_eq!(nueva, serde_json::json!("saltado_por_fallo"));
     }
 
     #[test]
