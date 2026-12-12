@@ -241,8 +241,10 @@ fn recorrer(repo: &Path, dir: &Path, salida: &mut Vec<Archivo>) -> Result<(), St
                 recorrer(repo, &ruta, salida)?;
             }
         } else if ruta.extension().is_some_and(|e| e == "rs") {
-            let texto = fs::read_to_string(&ruta)
-                .map_err(|e| format!("no se pudo leer {}: {e}", rel(&ruta)))?;
+            // Un fuente que no es UTF-8 (un fixture de test) entra igual, con sus bytes inválidos reemplazados.
+            let bytes =
+                fs::read(&ruta).map_err(|e| format!("no se pudo leer {}: {e}", rel(&ruta)))?;
+            let texto = String::from_utf8_lossy(&bytes);
             salida.push(Archivo {
                 ruta: rel(&ruta),
                 lineas: texto.lines().map(String::from).collect(),
@@ -1596,19 +1598,39 @@ mod tests {
         assert!(r.motivo.is_some());
     }
 
+    /// Un `.rs` que no es UTF-8 (un fixture de test, por ejemplo) entra al recorrido con sus líneas.
     #[test]
-    fn rust_archivo_ilegible_da_sin_veredicto_y_no_puntaje() {
+    fn rust_fuente_que_no_es_utf8_no_corta_la_lectura() {
         let dir = tempfile::tempdir().expect("temp dir");
         escribir(dir.path(), "src/lib.rs", "pub fn f() {}\n");
-        // Bytes que no son UTF-8: `read_to_string` falla y la sonda no puede leer el fuente.
-        fs::write(dir.path().join("src/roto.rs"), [0xff, 0xfe, 0x00, 0x9f]).expect("escribe");
-        let r = seguridad_nativa(dir.path(), &[]);
-        assert_eq!(r.valor, None, "{:?}", r.motivo);
-        assert!(r.motivo.is_some());
-        let e = estructura_nativa(dir.path(), &[], &LimitesEstructura::default());
-        assert_eq!(e.valor, None);
-        let a = arquitectura_nativa(dir.path(), &capas(), &[]);
-        assert_eq!(a.valor, None);
+        fs::create_dir_all(dir.path().join("tests/snapshots")).expect("carpeta");
+        fs::write(
+            dir.path().join("tests/snapshots/x.rs"),
+            b"fn a() {}\n\xff\nfn b() {}\n",
+        )
+        .expect("escribe");
+        let archivos = fuentes_o_sin_veredicto(dir.path(), Dimension::Arquitectura)
+            .expect("lee los dos archivos");
+        let rutas: Vec<&str> = archivos.iter().map(|a| a.ruta.as_str()).collect();
+        assert_eq!(rutas, ["src/lib.rs", "tests/snapshots/x.rs"]);
+        assert_eq!(archivos[1].lineas.len(), 3, "{:?}", archivos[1].lineas);
+        assert_eq!(archivos[1].lineas[0], "fn a() {}");
+        let propuesta = crate::oracle::capas::proponer_capas(dir.path());
+        assert!(propuesta.is_ok(), "{propuesta:?}");
+        assert!(seguridad_nativa(dir.path(), &[]).motivo.is_none());
+    }
+
+    /// Los repos de calibración son UTF-8: la lectura con pérdida da las mismas líneas que `read_to_string`.
+    #[test]
+    fn rust_lectura_de_repo_rust_de_calibracion_no_cambia() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/calibra/repo-rust");
+        let archivos = archivos_rs(&repo).expect("lee el fixture");
+        assert!(!archivos.is_empty());
+        for a in &archivos {
+            let texto = fs::read_to_string(repo.join(&a.ruta)).expect("el fixture es UTF-8");
+            let esperadas: Vec<String> = texto.lines().map(String::from).collect();
+            assert_eq!(a.lineas, esperadas, "{}", a.ruta);
+        }
     }
 
     #[test]
