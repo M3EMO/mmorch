@@ -203,6 +203,9 @@ pub struct OpcionesOraculo {
     pub revisor: bool,
     /// `--revisor-todo`: revisa también los trozos que el ruteo normal saltaría. Implica `revisor`.
     pub revisor_todo: bool,
+    /// `--solo-revisor` (Tarea 195, parte 1): corre solo el revisor sobre los trozos de impacto medio y alto,
+    /// sin mutación. No corre descarga, tests, sondas, juez ni contenedor, y nunca llama a podman.
+    pub solo_revisor: bool,
 }
 
 impl Default for OpcionesOraculo {
@@ -217,6 +220,7 @@ impl Default for OpcionesOraculo {
             target: Target::Ninguno,
             revisor: false,
             revisor_todo: false,
+            solo_revisor: false,
         }
     }
 }
@@ -453,7 +457,15 @@ pub fn evaluar(repo: &Path, tarea: &Tarea, o: &OpcionesOraculo) -> Result<Veredi
         .map_err(|e| ErrorOraculo::Infra(format!("rúbricas embebidas: {e}")))?;
     let calibracion = Calibraciones::cargar(&home)?;
     let mut avisos = Vec::new();
-    let partes = o.partes.unwrap_or_else(Partes::todas);
+    // Con `--solo-revisor`, la única parte es el revisor: no se arma juez de diseño, de config ni redactor.
+    let partes = if o.solo_revisor {
+        Partes {
+            revisor: true,
+            ..Partes::default()
+        }
+    } else {
+        o.partes.unwrap_or_else(Partes::todas)
+    };
     // Un juez o el redactor que las partes no piden no se arma: no hay nada que llamar ni gastar.
     let juez_config = partes
         .juez_config
@@ -472,7 +484,7 @@ pub fn evaluar(repo: &Path, tarea: &Tarea, o: &OpcionesOraculo) -> Result<Veredi
         .then(|| redactor_de_produccion(&home, &mut avisos))
         .flatten();
     // El revisor solo se arma si lo piden las opciones y la parte. Sin `[ruteo.revisa]` o sin precio, no corre.
-    let revisor = (partes.revisor && (o.revisor || o.revisor_todo))
+    let revisor = (partes.revisor && (o.revisor || o.revisor_todo || o.solo_revisor))
         .then(|| revisor_de_produccion(&home, &cfg, &mut avisos))
         .flatten();
     let peor_revisor = |p: &Prompt| {
@@ -788,6 +800,10 @@ fn evaluar_con(
     let rubricas = rubrica::etiquetas(deps.rubricas);
     let repo = fs::canonicalize(repo)
         .map_err(|e| ErrorOraculo::Infra(format!("no existe el repo {}: {e}", repo.display())))?;
+    // `--solo-revisor` no copia el repo ni llega a la historia, la descarga ni a ninguna suite: tiene su camino.
+    if o.solo_revisor {
+        return evaluar_solo_revisor(&repo, tarea, &texto_spec, deps);
+    }
     // Los temporales van a ROOT_HOME, nunca a TMPDIR ni a /tmp (desempate 6).
     let home = o.home.clone().unwrap_or_else(root_home);
     let (colab, avisos_colab) = pendientes::colab_para_veredicto(&home, &tarea.nombre)?;
@@ -1264,49 +1280,15 @@ fn evaluar_con(
         && (o.revisor || o.revisor_todo)
         && let Some(revisor) = deps.revisor.as_ref()
     {
-        let bootstrap = tarea.dir.join("bootstrap");
-        if bootstrap.is_dir() {
-            let trozos = revisor::trozos_de(&bootstrap, &repo_copia);
-            let decisiones = revisor::rutear(
-                &trozos,
-                medicion.mutantes.as_deref(),
-                revisor.config.alto_con_mutacion,
-                o.revisor_todo,
-            );
-            let requisitos: Vec<(String, String)> = tarea
-                .requisito
-                .iter()
-                .map(|r| (r.id.clone(), r.titulo.clone()))
-                .collect();
-            let entrada = revisor::EntradaRevision {
-                repo: &repo_copia,
-                enunciado: &texto_spec,
-                requisitos: &requisitos,
-                modelo_nombre: revisor.nombre,
-                config: &revisor.config,
-            };
-            let resultado = revisor::revisar(
-                &entrada,
-                &trozos,
-                &decisiones,
-                revisor.modelo,
-                revisor.peor_caso,
-                &revisor::marca_al_azar,
-                o.revisor_todo,
-            );
-            veredicto.hallazgos.extend(resultado.hallazgos);
-            veredicto
-                .hallazgos_descartados
-                .extend(resultado.descartados);
-            veredicto.cobertura_revisor = Some(resultado.cobertura);
-            veredicto.huella_revisor = Some(resultado.huella);
-            veredicto.costo_usd += resultado.costo_usd;
-            veredicto.avisos.extend(resultado.avisos);
-        } else {
-            veredicto
-                .avisos
-                .push("revisor sin trozos: la tarea no trae bootstrap".into());
-        }
+        sumar_revisor(
+            &mut veredicto,
+            revisor,
+            tarea,
+            &repo_copia,
+            &texto_spec,
+            medicion.mutantes.as_deref(),
+            o.revisor_todo,
+        );
     }
     // La decisión sale de reglas deterministas; el estado sale de la decisión (Tarea 13b).
     let redactor_medido = deps
@@ -1332,6 +1314,96 @@ fn evaluar_con(
     veredicto.estado = informe::estado_de(Some(&informe));
     veredicto.informe = Some(informe);
     Ok(veredicto)
+}
+
+/// Motivo de las nueve dimensiones con `--solo-revisor`: la evaluación no mide nada más que el revisor.
+const MOTIVO_SOLO_REVISOR: &str = "solo revisor: calibración del revisor";
+
+/// Error de `--solo-revisor` sin `[ruteo.revisa]` en `root.toml`.
+const MENSAJE_SOLO_REVISOR_SIN_RUTEO: &str =
+    "--solo-revisor exige [ruteo.revisa] en root.toml (o --revisor-cupo)";
+
+/// `--solo-revisor`: el revisor de código sobre los trozos de `repo`, el original y de solo lectura. No copia el
+/// repo, no lee la historia, no corre la descarga ni ninguna suite, y no llama a ningún contenedor. Las nueve
+/// dimensiones quedan sin veredicto con `MOTIVO_SOLO_REVISOR`; la decisión sale de `veredicto_de_corte`.
+fn evaluar_solo_revisor(
+    repo: &Path,
+    tarea: &Tarea,
+    texto_spec: &str,
+    deps: Dependencias,
+) -> Result<Veredicto, ErrorOraculo> {
+    let Some(revisor) = deps.revisor.as_ref() else {
+        return Err(ErrorOraculo::Uso(MENSAJE_SOLO_REVISOR_SIN_RUTEO.into()));
+    };
+    let rubricas = rubrica::etiquetas(deps.rubricas);
+    let commit = identidad_de(repo, tarea)?;
+    let mut v = sin_veredicto(
+        repo,
+        tarea,
+        &BTreeMap::new(),
+        Vec::new(),
+        deps.avisos,
+        rubricas,
+        MOTIVO_SOLO_REVISOR,
+    );
+    v.commit = commit;
+    // Sin mutación: los mutantes son `None` y el ruteo revisa todo lo que el revisor pueda ver.
+    sumar_revisor(&mut v, revisor, tarea, repo, texto_spec, None, true);
+    veredicto_de_corte(v, descarga::Corte::Otro, tarea, &deps.reglas, deps.rubricas)
+}
+
+/// Corre el revisor de código sobre los trozos de `repo` y suma su resultado a `v`: hallazgos, descartados,
+/// cobertura, huella, costo y avisos. Sin `bootstrap/` en la tarea, lo avisa y no corre. Lo usan la evaluación
+/// completa (con `--revisor`) y `--solo-revisor`; los puntajes no cambian por lo que suma.
+fn sumar_revisor(
+    v: &mut Veredicto,
+    revisor: &DepsRevisor<'_>,
+    tarea: &Tarea,
+    repo: &Path,
+    texto_spec: &str,
+    mutantes: Option<&[mutacion::MutanteEstado]>,
+    revisar_todo: bool,
+) {
+    let bootstrap = tarea.dir.join("bootstrap");
+    if !bootstrap.is_dir() {
+        v.avisos
+            .push("revisor sin trozos: la tarea no trae bootstrap".into());
+        return;
+    }
+    let trozos = revisor::trozos_de(&bootstrap, repo);
+    let decisiones = revisor::rutear(
+        &trozos,
+        mutantes,
+        revisor.config.alto_con_mutacion,
+        revisar_todo,
+    );
+    let requisitos: Vec<(String, String)> = tarea
+        .requisito
+        .iter()
+        .map(|r| (r.id.clone(), r.titulo.clone()))
+        .collect();
+    let entrada = revisor::EntradaRevision {
+        repo,
+        enunciado: texto_spec,
+        requisitos: &requisitos,
+        modelo_nombre: revisor.nombre,
+        config: &revisor.config,
+    };
+    let resultado = revisor::revisar(
+        &entrada,
+        &trozos,
+        &decisiones,
+        revisor.modelo,
+        revisor.peor_caso,
+        &revisor::marca_al_azar,
+        revisar_todo,
+    );
+    v.hallazgos.extend(resultado.hallazgos);
+    v.hallazgos_descartados.extend(resultado.descartados);
+    v.cobertura_revisor = Some(resultado.cobertura);
+    v.huella_revisor = Some(resultado.huella);
+    v.costo_usd += resultado.costo_usd;
+    v.avisos.extend(resultado.avisos);
 }
 
 /// Ids ordenados de los tests que fallan de forma estable. Sirve a la suite oculta y a la del contrato.
@@ -7482,6 +7554,7 @@ mod tests {
             target: Target::Ninguno,
             revisor: false,
             revisor_todo: false,
+            solo_revisor: false,
         }
     }
 
@@ -14334,6 +14407,135 @@ mod tests {
                 !produccion.contains("defectos.toml"),
                 "{ruta} nombra defectos.toml"
             );
+        }
+    }
+
+    // --- Tarea 195, parte 1: `--solo-revisor` ---
+
+    /// Podman que no debe usarse con `--solo-revisor`: si lo llaman, la prueba falla.
+    struct PodmanProhibido;
+
+    impl Podman for PodmanProhibido {
+        fn correr(&self, args: &[&str], _plazo: Duration) -> Result<SalidaPodman, ErrorOraculo> {
+            panic!("--solo-revisor no debe llamar a podman: {args:?}");
+        }
+    }
+
+    /// Fábrica de escenarios que no debe usarse con `--solo-revisor`.
+    struct EscenariosProhibidos;
+
+    impl FabricaEscenarios for EscenariosProhibidos {
+        fn iniciar(
+            &self,
+            _imagen: &str,
+            _escenarios: Option<&Path>,
+        ) -> Result<Box<dyn CorredorDeEscenario + '_>, String> {
+            panic!("--solo-revisor no debe arrancar escenarios");
+        }
+    }
+
+    /// Ejecutor de suites que no debe correr con `--solo-revisor`.
+    fn correr_prohibido(_: &Ejecucion) -> Result<Resultado, ErrorOraculo> {
+        panic!("--solo-revisor no debe correr suites");
+    }
+
+    /// Fábrica de herramientas que no debe armarse con `--solo-revisor`.
+    fn herramientas_prohibidas(_: &Preparada) -> Box<dyn EjecutorHerramienta> {
+        panic!("--solo-revisor no debe armar el ejecutor de herramientas");
+    }
+
+    /// Dependencias de `--solo-revisor`: ningún contenedor, suite ni herramienta, y el revisor si `revisor`.
+    fn deps_solo_revisor<'a>(revisor: Option<DepsRevisor<'a>>) -> Dependencias<'a> {
+        let mut deps = deps_de(&correr_prohibido, &herramientas_prohibidas);
+        deps.podman = &PodmanProhibido;
+        deps.escenarios = &EscenariosProhibidos;
+        deps.revisor = revisor;
+        deps
+    }
+
+    /// Evalúa el repo de `repo_del_revisor` con `--solo-revisor`, en `base`. Con `juez`, el revisor lo lleva.
+    fn evaluar_solo_revisor_con(
+        base: &Path,
+        juez: Option<&JuezFalso>,
+    ) -> Result<Veredicto, ErrorOraculo> {
+        let tarea = tarea_con_bootstrap_del_revisor(base, None);
+        let repo = repo_del_revisor(base, None);
+        let home = home_con_cache(base, LOCK_SANO);
+        let o = OpcionesOraculo {
+            solo_revisor: true,
+            ..opciones(&home)
+        };
+        let revisor = juez.map(|juez| DepsRevisor {
+            modelo: juez,
+            nombre: NOMBRE_REVISOR,
+            config: crate::config::Revisor::default(),
+            peor_caso: &peor_sin_costo,
+        });
+        evaluar_con(&repo, &tarea, &o, deps_solo_revisor(revisor))
+    }
+
+    #[test]
+    fn solo_revisor_da_el_hallazgo_sin_correr_suites_ni_contenedores() {
+        let base = tempfile::tempdir().expect("base");
+        let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let v =
+            evaluar_solo_revisor_con(base.path(), Some(&juez)).expect("evalúa solo con el revisor");
+        assert_eq!(juez.llamadas(), 1, "un trozo: una llamada del revisor");
+        let fuente = crate::tipos::Fuente::Revisor {
+            modelo: NOMBRE_REVISOR.into(),
+        };
+        let hallazgo = v
+            .hallazgos
+            .iter()
+            .find(|h| h.fuente == fuente)
+            .expect("el hallazgo del revisor llega al veredicto");
+        assert_eq!(hallazgo.severidad, 3);
+        assert_eq!(hallazgo.linea, 2);
+        assert!(
+            !base.path().join("home").join(CARPETA_TEMPORALES).exists(),
+            "--solo-revisor no crea la copia del repo"
+        );
+    }
+
+    #[test]
+    fn solo_revisor_no_da_listo_y_deja_las_nueve_dimensiones_sin_veredicto() {
+        let base = tempfile::tempdir().expect("base");
+        let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
+        let v = evaluar_solo_revisor_con(base.path(), Some(&juez)).expect("evalúa");
+        assert_ne!(v.estado, Estado::Verde, "--solo-revisor no da verde");
+        assert!(
+            v.informe
+                .as_ref()
+                .is_some_and(|i| i.decision != Decision::Listo),
+            "--solo-revisor no da listo"
+        );
+        assert_eq!(v.puntajes.len(), 9);
+        for p in &v.puntajes {
+            assert_eq!(
+                p.sin_veredicto.as_deref(),
+                Some("solo revisor: calibración del revisor"),
+                "{:?}",
+                p.dimension
+            );
+        }
+        assert!(v.cobertura_revisor.is_some(), "hay cobertura del revisor");
+        assert!(v.huella_revisor.is_some(), "hay huella del revisor");
+    }
+
+    #[test]
+    fn solo_revisor_sin_ruteo_revisa_es_error_de_uso_con_codigo_2() {
+        let base = tempfile::tempdir().expect("base");
+        match evaluar_solo_revisor_con(base.path(), None) {
+            Err(e @ ErrorOraculo::Uso(_)) => {
+                assert_eq!(e.codigo_de_salida(), 2);
+                assert!(
+                    e.to_string()
+                        .contains("--solo-revisor exige [ruteo.revisa] en root.toml"),
+                    "{e}"
+                );
+            }
+            Err(otro) => panic!("se esperaba un error de uso, llegó {otro}"),
+            Ok(_) => panic!("sin revisor no hay evaluación"),
         }
     }
 

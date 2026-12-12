@@ -136,6 +136,7 @@ pub(super) fn evaluar_copia_con(
         target,
         revisor: false,
         revisor_todo: false,
+        solo_revisor: false,
     };
     evaluar_con(repo, tarea, &opciones, deps).expect("la evaluación da veredicto")
 }

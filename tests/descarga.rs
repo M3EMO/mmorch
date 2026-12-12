@@ -71,6 +71,7 @@ fn opciones(home: &Path) -> OpcionesOraculo {
         target: Target::Ninguno,
         revisor: false,
         revisor_todo: false,
+        solo_revisor: false,
     }
 }
 

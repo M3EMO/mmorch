@@ -381,7 +381,46 @@ pub fn validar_con_opciones_en(
     home: &Path,
 ) -> Result<Validez, ErrorOraculo> {
     let mut ev = nueva_evaluacion(casos, evaluador, reusar_veredictos)?;
-    validar_nucleo(casos, &mut ev, huella_de_la_compuerta(home).as_deref())
+    validar_nucleo(
+        casos,
+        &mut ev,
+        huella_de_la_compuerta(home).as_deref(),
+        false,
+    )
+}
+
+/// Como `validar_con_opciones_en`, con `solo_revisor` (`validar --solo-revisor`): el evaluador corre el
+/// revisor solo, y la medida sale como en `validar_nucleo` con ese modo. Los tests pasan un evaluador falso.
+pub fn validar_con_modo_en(
+    casos: &Path,
+    evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
+    reusar_veredictos: bool,
+    home: &Path,
+    solo_revisor: bool,
+) -> Result<Validez, ErrorOraculo> {
+    let mut ev = nueva_evaluacion(casos, evaluador, reusar_veredictos)?;
+    validar_nucleo(
+        casos,
+        &mut ev,
+        huella_de_la_compuerta(home).as_deref(),
+        solo_revisor,
+    )
+}
+
+/// `validar` con `opciones`: el evaluador de producción recibe todas (`--revisor`, `--revisor-todo`,
+/// `--solo-revisor`) y la medida sale con `solo_revisor` de las opciones. Usa la `ROOT_HOME` de la configuración.
+pub fn validar_con_opciones_revisor(
+    casos: &Path,
+    reusar_veredictos: bool,
+    opciones: &OpcionesOraculo,
+) -> Result<Validez, ErrorOraculo> {
+    validar_con_modo_en(
+        casos,
+        &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, opciones),
+        reusar_veredictos,
+        &config::root_home(),
+        opciones.solo_revisor,
+    )
 }
 
 /// Evaluaciones de `casos`, con la caché vacía. Sin la carpeta de casos, da error de uso.
@@ -410,33 +449,56 @@ fn validar_nucleo(
     casos: &Path,
     ev: &mut Evaluaciones,
     huella_aprobada: Option<&str>,
+    solo_revisor: bool,
 ) -> Result<Validez, ErrorOraculo> {
     let mut avisos = Vec::new();
     let pares = leer_orden(casos)?;
     let defectos = leer_defectos(casos)?;
-    let (exactitud_orden, exactitud_orden_comun, detalle_pares) =
-        medir_orden(casos, pares.as_deref(), ev)?;
+    // Con `solo_revisor`, el orden y los paquetes a ciegas no se miden: ni se evalúan los paquetes.
+    let (exactitud_orden, exactitud_orden_comun, detalle_pares) = if solo_revisor {
+        (
+            Metrica::sin_medir(MOTIVO_SOLO_REVISOR),
+            Metrica::sin_medir(MOTIVO_SOLO_REVISOR),
+            Vec::new(),
+        )
+    } else {
+        medir_orden(casos, pares.as_deref(), ev)?
+    };
     let (fp_control_revisor, orden_revisor) = medir_revisor_en_pares(casos, pares.as_deref(), ev)?;
-    let medida = medir_recall(casos, defectos.as_deref(), ev, huella_aprobada)?;
-    let ciego = leer_paquetes(casos, ev, &mut avisos)?;
-    let (acuerdo_decision, kappa_dimension, kappa_item, spearman) = match ciego {
-        None => {
-            let motivo = "falta casos/ciego/clave.toml: sin paquetes a ciegas";
-            (
-                Metrica::sin_medir(motivo),
-                kappas_dimension_sin_medir(motivo),
-                Vec::new(),
-                Metrica::sin_medir(motivo),
-            )
-        }
-        Some(paquetes) => {
-            let (dimension, item) = medir_kappas(&paquetes, &mut avisos);
-            (
-                medir_decision(&paquetes, &mut avisos),
-                dimension,
-                item,
-                medir_spearman(&paquetes, &mut avisos),
-            )
+    let mut medida = medir_recall(casos, defectos.as_deref(), ev, huella_aprobada)?;
+    if solo_revisor {
+        medida.recall = Metrica::sin_medir(MOTIVO_SOLO_REVISOR);
+        medida.recall_linea = Metrica::sin_medir(MOTIVO_SOLO_REVISOR);
+        medida.recall_test = Metrica::sin_medir(MOTIVO_SOLO_REVISOR);
+    }
+    let (acuerdo_decision, kappa_dimension, kappa_item, spearman) = if solo_revisor {
+        (
+            Metrica::sin_medir(MOTIVO_SOLO_REVISOR),
+            kappas_dimension_sin_medir(MOTIVO_SOLO_REVISOR),
+            Vec::new(),
+            Metrica::sin_medir(MOTIVO_SOLO_REVISOR),
+        )
+    } else {
+        let ciego = leer_paquetes(casos, ev, &mut avisos)?;
+        match ciego {
+            None => {
+                let motivo = "falta casos/ciego/clave.toml: sin paquetes a ciegas";
+                (
+                    Metrica::sin_medir(motivo),
+                    kappas_dimension_sin_medir(motivo),
+                    Vec::new(),
+                    Metrica::sin_medir(motivo),
+                )
+            }
+            Some(paquetes) => {
+                let (dimension, item) = medir_kappas(&paquetes, &mut avisos);
+                (
+                    medir_decision(&paquetes, &mut avisos),
+                    dimension,
+                    item,
+                    medir_spearman(&paquetes, &mut avisos),
+                )
+            }
         }
     };
     Ok(Validez {
@@ -473,11 +535,7 @@ pub fn validar_con_revisor(
         revisor_todo,
         ..OpcionesOraculo::default()
     };
-    validar_con_opciones(
-        casos,
-        &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, &opciones),
-        reusar_veredictos,
-    )
+    validar_con_opciones_revisor(casos, reusar_veredictos, &opciones)
 }
 
 /// Arma los paquetes a ciegas de `fuentes` en `casos/ciego/`, con la semilla `semilla`. Las listas
@@ -826,6 +884,8 @@ pub const ARCHIVO_CALIBRACION_REVISOR: &str = "calibracion-revisor.json";
 /// Motivo de `recall_perdido_por_ruteo` cuando ningún bloque tiene hallazgo del revisor.
 const MOTIVO_SIN_BLOQUE_REVISOR: &str = "el revisor no encontró ningún bloque";
 /// Motivo de `recall_perdido_por_ruteo` sin `--revisor-todo`.
+/// Motivo de las métricas que `validar --solo-revisor` no mide: solo corre el revisor.
+const MOTIVO_SOLO_REVISOR: &str = "solo revisor";
 const MOTIVO_SIN_REVISAR_TODO: &str = "sin --revisor-todo: el ruteo no dejó pasar trozos saltados";
 
 /// Forma mínima de `calibracion-revisor.json` para la compuerta: solo `huella` y `pasa`.
@@ -1444,10 +1504,11 @@ fn calibrar_con(
     casos: &Path,
     evaluador: &dyn Fn(&Path, &str) -> Result<Veredicto, ErrorOraculo>,
     reusar_veredictos: bool,
+    solo_revisor: bool,
 ) -> Result<CalibracionRevisor, ErrorOraculo> {
     let mut ev = nueva_evaluacion(casos, evaluador, reusar_veredictos)?;
     // La calibración no depende de la compuerta: se mide sin ella.
-    let validez = validar_nucleo(casos, &mut ev, None)?;
+    let validez = validar_nucleo(casos, &mut ev, None, solo_revisor)?;
     let pares = leer_orden(casos)?;
     let defectos = leer_defectos(casos)?;
     let (k_par, n_par) =
@@ -1580,10 +1641,32 @@ pub fn calibrar_revisor_en(
         revisor_todo,
         ..OpcionesOraculo::default()
     };
+    calibrar_revisor_con_opciones_en(casos, reusar_veredictos, &opciones, home)
+}
+
+/// Como `calibrar_revisor`, con las opciones que se le pasen (`validar --calibrar-revisor --solo-revisor`).
+/// Usa la `ROOT_HOME` de la configuración.
+pub fn calibrar_revisor_con_opciones(
+    casos: &Path,
+    reusar_veredictos: bool,
+    opciones: &OpcionesOraculo,
+) -> Result<CalibracionRevisor, ErrorOraculo> {
+    calibrar_revisor_con_opciones_en(casos, reusar_veredictos, opciones, &config::root_home())
+}
+
+/// Como `calibrar_revisor_con_opciones`, con `home` como `ROOT_HOME`. Con `solo_revisor`, la medida del orden
+/// y de los paquetes sale sin medir, como en `validar --solo-revisor`.
+pub fn calibrar_revisor_con_opciones_en(
+    casos: &Path,
+    reusar_veredictos: bool,
+    opciones: &OpcionesOraculo,
+    home: &Path,
+) -> Result<CalibracionRevisor, ErrorOraculo> {
     let cal = calibrar_con(
         casos,
-        &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, &opciones),
+        &|ruta: &Path, tarea: &str| evaluar_por_nombre_con(tarea, ruta, opciones),
         reusar_veredictos,
+        opciones.solo_revisor,
     )?;
     escribir_calibracion_en(home, &cal)?;
     Ok(cal)
@@ -4801,6 +4884,81 @@ fuente = "fixture"
     }
 
     #[test]
+    fn validez_solo_revisor_mide_el_revisor_y_no_mide_lo_demas() {
+        let dir = TempDir::new().expect("temporal");
+        let home = TempDir::new().expect("temporal");
+        let casos = dir.path();
+        escribir_pares(casos, &[("m1", "p1"), ("m2", "p2"), ("m3", "p3")]);
+        escribir_bloques(casos, &[("r", "src/a.rs", 1, 3)]);
+        // Los mismos veredictos para las dos corridas: el falso no distingue el modo.
+        let mapa = || {
+            vec![
+                clave("m1", Veredicto::default()),
+                clave(
+                    "p1",
+                    con_hallazgos(vec![del_revisor("src/a.rs", 1, 2)], None),
+                ),
+                clave(
+                    "m2",
+                    con_hallazgos(
+                        vec![del_revisor("src/a.rs", 1, 2), del_revisor("src/a.rs", 2, 2)],
+                        None,
+                    ),
+                ),
+                clave("p2", Veredicto::default()),
+                clave(
+                    "m3",
+                    con_hallazgos(vec![del_revisor("src/a.rs", 2, 3)], None),
+                ),
+                clave("p3", Veredicto::default()),
+                clave(
+                    "r",
+                    con_hallazgos(vec![del_revisor("src/a.rs", 2, 3)], None),
+                ),
+            ]
+        };
+        let llamadas = std::cell::Cell::new(0);
+        let evaluador = |ruta: &Path, tarea: &str| {
+            llamadas.set(llamadas.get() + 1);
+            falso(mapa())(ruta, tarea)
+        };
+        let solo = validar_con_modo_en(casos, &evaluador, false, home.path(), true).expect("mide");
+        let completo =
+            validar_con_modo_en(casos, &falso(mapa()), false, home.path(), false).expect("mide");
+        // El revisor se mide igual que en la corrida completa.
+        assert_eq!(solo.orden_revisor, completo.orden_revisor);
+        assert_eq!(solo.orden_revisor.bien, 1, "p1 tiene el hallazgo, m1 no");
+        assert_eq!(solo.fp_control_revisor, completo.fp_control_revisor);
+        assert_eq!(
+            solo.recall_por_fuente.revisor,
+            completo.recall_por_fuente.revisor
+        );
+        assert!(solo.recall_por_fuente.revisor.valor.is_some());
+        // Lo demás sale sin medir, con el motivo exacto.
+        for (nombre, m) in [
+            ("exactitud_orden", &solo.exactitud_orden),
+            ("exactitud_orden_comun", &solo.exactitud_orden_comun),
+            ("recall", &solo.recall),
+            ("recall_linea", &solo.recall_linea),
+            ("recall_test", &solo.recall_test),
+            ("acuerdo_decision", &solo.acuerdo_decision),
+            ("spearman", &solo.spearman),
+        ] {
+            assert_eq!(m.valor, None, "{nombre}");
+            assert_eq!(m.motivo.as_deref(), Some("solo revisor"), "{nombre}");
+        }
+        assert_eq!(solo.kappa_dimension.len(), 9);
+        for k in &solo.kappa_dimension {
+            assert_eq!(k.valor, None, "{}", k.clave);
+            assert_eq!(k.motivo.as_deref(), Some("solo revisor"), "{}", k.clave);
+        }
+        assert!(solo.kappa_item.is_empty());
+        assert!(solo.pares.is_empty(), "no se mide el orden");
+        // Una evaluación por clon: seis de los pares y el del bloque de defectos.
+        assert_eq!(llamadas.get(), 7);
+    }
+
+    #[test]
     fn validez_orden_revisor_cuenta_bien_invertido_y_empate() {
         let dir = TempDir::new().expect("temporal");
         let home = TempDir::new().expect("temporal");
@@ -5122,7 +5280,7 @@ fuente = "fixture"
         let casos = dir.path();
         caso_calibrado(casos, Some("h1"), true, 0, 0);
         // Con los veredictos guardados, no llama al evaluador: el de producción nunca corre.
-        let cal = calibrar_con(casos, &evaluador_que_entra_en_panico(), true)
+        let cal = calibrar_con(casos, &evaluador_que_entra_en_panico(), true, false)
             .expect("calibra sin evaluar");
         assert!(cal.pasa, "los tres cortes cumplen: {cal:?}");
         assert_eq!(cal.huella, "h1");
@@ -5143,8 +5301,8 @@ fuente = "fixture"
     fn calibrar_falla_el_corte_de_fp_control_severidad_3() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), Some("h1"), true, 0, 5);
-        let cal =
-            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
+            .expect("calibra");
         assert!(
             !cal.fp_control_severidad_3.cumple,
             "cota superior {}",
@@ -5161,8 +5319,8 @@ fuente = "fixture"
     fn calibrar_falla_el_corte_de_recall_por_par() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), Some("h1"), false, 0, 0);
-        let cal =
-            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
+            .expect("calibra");
         assert_eq!(cal.recall_par_severidad_2.k, 0);
         assert_eq!(cal.recall_par_severidad_2.n, 12);
         assert!(!cal.recall_par_severidad_2.cumple);
@@ -5175,8 +5333,8 @@ fuente = "fixture"
     fn calibrar_falla_el_corte_de_orden() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), Some("h1"), true, 12, 0);
-        let cal =
-            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
+            .expect("calibra");
         assert_eq!((cal.orden.k, cal.orden.n), (12, 24));
         assert!(!cal.orden.cumple, "cota {}", cal.orden.cota);
         assert!(cal.fp_control_severidad_3.cumple);
@@ -5194,8 +5352,8 @@ fuente = "fixture"
             &con_hallazgos(Vec::new(), Some("h2")),
         )
         .expect("guarda");
-        let cal =
-            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
+            .expect("calibra");
         assert!(!cal.pasa);
         assert_eq!(cal.huella, "");
         assert!(cal.motivo.is_some());
@@ -5205,8 +5363,8 @@ fuente = "fixture"
     fn calibrar_sin_huella_no_pasa() {
         let dir = TempDir::new().expect("temporal");
         caso_calibrado(dir.path(), None, true, 0, 0);
-        let cal =
-            calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true).expect("calibra");
+        let cal = calibrar_con(dir.path(), &evaluador_que_entra_en_panico(), true, false)
+            .expect("calibra");
         assert!(!cal.pasa);
         assert_eq!(cal.huella, "");
         assert!(cal.motivo.is_some());
@@ -5215,7 +5373,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_sin_orden_toml_no_pasa_ni_incumple_con_error() {
         let dir = TempDir::new().expect("temporal");
-        let cal = calibrar_con(dir.path(), &falso(Vec::new()), false).expect("calibra");
+        let cal = calibrar_con(dir.path(), &falso(Vec::new()), false, false).expect("calibra");
         assert_eq!(cal.n, 0);
         assert!(!cal.orden.cumple, "sin pares, el orden no cumple");
         assert!(!cal.pasa);

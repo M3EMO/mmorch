@@ -312,6 +312,10 @@ pub enum OraculoAccion {
         /// Revisa también los trozos que el ruteo normal saltaría. Implica `--revisor`.
         #[arg(long)]
         revisor_todo: bool,
+        /// Corre solo el revisor de código sobre los trozos de impacto medio y alto. No corre tests, mutación,
+        /// sondas, juez de rúbricas ni contenedores. Sus dimensiones quedan sin veredicto.
+        #[arg(long)]
+        solo_revisor: bool,
     },
     /// Arma el informe del PM: la decisión, su regla, lo que falta y qué arreglar primero.
     Informe {
@@ -391,6 +395,10 @@ pub enum OraculoAccion {
         /// Mide el revisor y escribe `calibracion-revisor.json` en `ROOT_HOME`. Sin `--preparar-ciego`.
         #[arg(long, conflicts_with = "preparar_ciego")]
         calibrar_revisor: bool,
+        /// Mide solo el revisor de código: las evaluaciones corren con `--solo-revisor` y el orden, el recall
+        /// general, el acuerdo y los kappas salen sin medir. No lee los paquetes a ciegas.
+        #[arg(long)]
+        solo_revisor: bool,
     },
     /// Audita un repo con el juez de Root y el reporte de gitleaks. Escribe la auditoría en `--salida`.
     Auditar {
@@ -1352,6 +1360,67 @@ mod tests {
                         reusar_veredictos, ..
                     },
             } => assert!(reusar_veredictos),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_evaluar_solo_revisor_parsea_en_falso_por_defecto() {
+        let cli =
+            Cli::try_parse_from(["r00t", "oraculo", "evaluar", "--tarea", "t", "--repo", "r"])
+                .expect("oraculo evaluar parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { solo_revisor, .. },
+            } => assert!(!solo_revisor),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_evaluar_solo_revisor_parsea() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+        ])
+        .expect("oraculo evaluar --solo-revisor parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { solo_revisor, .. },
+            } => assert!(solo_revisor),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_validar_solo_revisor_parsea_en_falso_por_defecto_y_con_la_opcion() {
+        let por_defecto = Cli::try_parse_from(["r00t", "oraculo", "validar", "--casos", "c"])
+            .expect("oraculo validar parsea");
+        match por_defecto.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { solo_revisor, .. },
+            } => assert!(!solo_revisor),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+        let con = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+        ])
+        .expect("oraculo validar --solo-revisor parsea");
+        match con.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { solo_revisor, .. },
+            } => assert!(solo_revisor),
             otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
         }
     }

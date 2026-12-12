@@ -69,9 +69,15 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     repo,
                     revisor,
                     revisor_todo,
+                    solo_revisor,
                 },
         } => {
-            limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo, *revisor, *revisor_todo))
+            let flags = FlagsRevisor {
+                revisor: *revisor,
+                revisor_todo: *revisor_todo,
+                solo_revisor: *solo_revisor,
+            };
+            limpieza::con_vigia(|| oraculo_evaluar(cli.json, tarea, repo, flags))
         }
         Comando::Oraculo {
             accion: OraculoAccion::Informe { tarea, repo, md },
@@ -111,11 +117,13 @@ pub fn ejecutar(cli: &Cli) -> Result<u8, Error> {
                     revisor,
                     revisor_todo,
                     calibrar_revisor,
+                    solo_revisor,
                 },
         } => {
             let flags = FlagsRevisor {
                 revisor: *revisor,
                 revisor_todo: *revisor_todo,
+                solo_revisor: *solo_revisor,
             };
             if *calibrar_revisor {
                 oraculo_calibrar_revisor(cli.json, casos, *reusar_veredictos, flags)
@@ -193,15 +201,9 @@ fn oraculo_evaluar(
     json: bool,
     nombre: &str,
     repo: &Path,
-    revisor: bool,
-    revisor_todo: bool,
+    flags: FlagsRevisor,
 ) -> Result<u8, Error> {
-    let opciones = oracle::OpcionesOraculo {
-        revisor,
-        revisor_todo,
-        ..oracle::OpcionesOraculo::default()
-    };
-    let veredicto = oracle::evaluar_por_nombre_con(nombre, repo, &opciones)?;
+    let veredicto = oracle::evaluar_por_nombre_con(nombre, repo, &flags.opciones())?;
     if json {
         println!("{}", serde_json::to_string_pretty(&veredicto)?);
     } else {
@@ -372,11 +374,24 @@ fn texto_version(version: &oracle::calibra::Version, juez: bool) -> String {
     format!("versión: {defectos}, {limpios}")
 }
 
-/// Flags del revisor de `oraculo validar`: `--revisor` y `--revisor-todo`.
+/// Flags del revisor de `oraculo evaluar` y `oraculo validar`: `--revisor`, `--revisor-todo` y `--solo-revisor`.
 #[derive(Clone, Copy)]
 struct FlagsRevisor {
     revisor: bool,
     revisor_todo: bool,
+    solo_revisor: bool,
+}
+
+impl FlagsRevisor {
+    /// Las opciones del oráculo que piden estos flags. Lo demás, por defecto.
+    fn opciones(self) -> oracle::OpcionesOraculo {
+        oracle::OpcionesOraculo {
+            revisor: self.revisor,
+            revisor_todo: self.revisor_todo,
+            solo_revisor: self.solo_revisor,
+            ..oracle::OpcionesOraculo::default()
+        }
+    }
 }
 
 /// `oraculo validar --calibrar-revisor`: mide la calibración del revisor y escribe
@@ -387,11 +402,10 @@ fn oraculo_calibrar_revisor(
     reusar_veredictos: bool,
     flags: FlagsRevisor,
 ) -> Result<u8, Error> {
-    let cal = oracle::validez::calibrar_revisor(
+    let cal = oracle::validez::calibrar_revisor_con_opciones(
         casos,
         reusar_veredictos,
-        flags.revisor,
-        flags.revisor_todo,
+        &flags.opciones(),
     )?;
     if json {
         println!("{}", serde_json::to_string_pretty(&cal)?);
@@ -474,12 +488,8 @@ fn oraculo_validar(
         }
         return Ok(0);
     }
-    let validez = oracle::validez::validar_con_revisor(
-        casos,
-        reusar_veredictos,
-        flags.revisor,
-        flags.revisor_todo,
-    )?;
+    let validez =
+        oracle::validez::validar_con_opciones_revisor(casos, reusar_veredictos, &flags.opciones())?;
     let texto = serde_json::to_string_pretty(&validez)?;
     let ruta = casos.join(oracle::validez::ARCHIVO);
     fs::write(&ruta, format!("{texto}\n"))
