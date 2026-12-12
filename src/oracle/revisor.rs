@@ -879,6 +879,38 @@ struct Gate<'a> {
     modelo: &'a str,
 }
 
+/// Mismo umbral que `MIN_ALFANUMERICOS_CITA` de evidencia.rs (es privada allá, por eso se repite aquí).
+const MIN_ALFANUMERICOS_CITA_LOCAL: usize = 8;
+
+/// Cita corta (menos de 8 alfanuméricos, como `x = 1;`) que vale si es la línea entera citada y esa
+/// línea cayó en un trozo cambiado. `cita_en_archivo` no las acepta porque serían demasiado genéricas.
+/// Cita vacía, línea 0 o fuera del archivo: no vale.
+fn cita_corta_de_linea_cambiada(
+    texto: &str,
+    archivo: &str,
+    trozos: &[Trozo],
+    linea: u32,
+    cita: &str,
+) -> bool {
+    let cita = cita.trim();
+    if cita.is_empty() || linea == 0 {
+        return false;
+    }
+    // Con 8 o más alfanuméricos decide `cita_en_archivo`, no esta regla.
+    if cita.chars().filter(|c| c.is_alphanumeric()).count() >= MIN_ALFANUMERICOS_CITA_LOCAL {
+        return false;
+    }
+    let Some(linea_entera) = texto.lines().nth(linea as usize - 1) else {
+        return false;
+    };
+    if cita != linea_entera.trim() {
+        return false;
+    }
+    trozos
+        .iter()
+        .any(|t| t.archivo == archivo && (t.desde..=t.hasta).contains(&linea))
+}
+
 impl Gate<'_> {
     fn descartar(&self, archivo: &str, linea: u32, motivo: &str) -> HallazgoDescartado {
         HallazgoDescartado {
@@ -913,10 +945,16 @@ impl Gate<'_> {
                 descartados.push(self.descartar(&p.archivo, p.linea, "línea fuera de lo leído"));
                 continue;
             }
-            let citada = self
-                .contenidos
-                .get(&p.archivo)
-                .is_some_and(|texto| cita_en_archivo(texto, p.linea, &p.cita));
+            let citada = self.contenidos.get(&p.archivo).is_some_and(|texto| {
+                cita_en_archivo(texto, p.linea, &p.cita)
+                    || cita_corta_de_linea_cambiada(
+                        texto,
+                        &p.archivo,
+                        self.trozos,
+                        p.linea,
+                        &p.cita,
+                    )
+            });
             if !citada {
                 descartados.push(self.descartar(&p.archivo, p.linea, "cita no coincide"));
                 continue;
@@ -1916,6 +1954,67 @@ mod tests {
         assert_eq!(r.descartados[0].motivo, "cita no coincide");
         assert_eq!(r.descartados[0].linea, 2);
         assert_eq!(r.descartados[0].item, Foco::General.texto());
+    }
+
+    /// Archivo con una asignación corta (`x = 1;`, menos de 8 alfanuméricos) en la línea 2.
+    const CODIGO_ASIGNACION: &str = "fn f() {\n    x = 1;\n    let total = 2;\n}\n";
+
+    #[test]
+    fn cita_corta_de_linea_cambiada_pasa() {
+        // Rojo primero: `x = 1;` tiene 2 alfanuméricos, así que solo la regla de línea entera la deja pasar.
+        let modelo = ModeloFalso::que_responde(
+            r#"{"hallazgos":[{"archivo":"src/lib.rs","linea":2,"cita":"x = 1;","severidad":2,"disparador":"x","detalle":"y","requisito":""}]}"#,
+        );
+        let r = correr(
+            &[("src/lib.rs", CODIGO_ASIGNACION)],
+            &[("src/lib.rs", 1, 4)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert!(r.descartados.is_empty(), "{r:?}");
+        assert_eq!(r.hallazgos[0].linea, 2);
+    }
+
+    #[test]
+    fn cita_corta_que_no_es_la_linea_entera_se_descarta() {
+        // `let x = 1;` contiene `x = 1` pero no es esa línea entera: no pasa.
+        let contenido = "fn f() {\n    let x = 1;\n}\n";
+        let modelo = ModeloFalso::que_responde(
+            r#"{"hallazgos":[{"archivo":"src/lib.rs","linea":2,"cita":"x = 1","severidad":2,"disparador":"x","detalle":"y","requisito":""}]}"#,
+        );
+        let r = correr(
+            &[("src/lib.rs", contenido)],
+            &[("src/lib.rs", 1, 3)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        assert!(r.hallazgos.is_empty(), "{r:?}");
+        assert_eq!(r.descartados.len(), 1, "{r:?}");
+        assert_eq!(r.descartados[0].motivo, "cita no coincide");
+    }
+
+    #[test]
+    fn cita_corta_en_linea_no_cambiada_se_descarta() {
+        // Solo la línea 1 cambió; la línea 2 (`    x = 1;`) está leída como contexto pero no es cambiada.
+        let modelo = ModeloFalso::que_responde(
+            r#"{"hallazgos":[{"archivo":"src/lib.rs","linea":2,"cita":"x = 1;","severidad":2,"disparador":"x","detalle":"y","requisito":""}]}"#,
+        );
+        let r = correr(
+            &[("src/lib.rs", CODIGO_ASIGNACION)],
+            &[("src/lib.rs", 1, 1)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        assert!(r.hallazgos.is_empty(), "{r:?}");
+        assert_eq!(r.descartados.len(), 1, "{r:?}");
+        assert_eq!(r.descartados[0].motivo, "cita no coincide");
     }
 
     #[test]
