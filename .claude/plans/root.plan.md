@@ -22047,3 +22047,81 @@ Antes de cada noche, el orquestador mira `df` y frena con menos de 20 GB libres.
 11. Abrir el final una vez y correr `validar --solo-revisor --calibrar-revisor` por API, con `--revisor-focos ruteo`.
 12. Correr `validar` en D4 sin juez, con juez y con `--revisor-todo`. El tope sigue en 1 USD. Así se miden la 192 y la pérdida del ruteo.
 13. Pedir al planner el brief de la Tarea 196.
+
+## Vuelta 147 (2026-12-12): la Tarea 196, con el falso positivo de B3
+
+Fuentes: la vuelta 146, las últimas 40 líneas de `registro.md` y el código de Z12 (`752794bc`). Ese código incluye `src/observe/transcript.rs`, `src/corre/mod.rs`, `src/corre/corrida.rs`, `src/corre/contenedor.rs`, `src/oracle/guarda_config.rs` e `src/oracle/informe.rs`. No corrí podman, r00t, Colab ni una API. No leí `oculto/`, los transcripts de B3 ni nombres del oculto.
+
+### 1. El falso positivo
+
+El orquestador verificó la causa el 2026-12-12 a las 10:47. Dos filas de B3 dan nombre 3, ruta 0 y huella 0.
+Un solo nombre vigilado aparece primero en un `Bash` que escribe un temporal con una redirección. Nadie lo lee ni lo lista antes.
+
+**La causa en el código.** `buscar_en` llama a `nombre_en_texto` sobre la entrada y la salida de cada llamada, sin estado.
+La huella sí tiene estado: `marcar_escritas` y `huella_leida` descartan lo que el builder escribe antes de verlo. El nombre nunca tuvo esa regla.
+El arreglo da al nombre la regla de la huella. Un nombre que el builder introduce en un texto que escribe no cuenta, ni después.
+Un nombre visto primero en una salida sigue marcando. Un nombre en la entrada de una llamada que no escribe también. `ruta` y `huella` no cambian.
+
+**La posición de escritura en `Bash` es estrecha a propósito.** Cuenta el destino de una redirección, los argumentos de `tee`, `touch` y `mkdir`, y el texto que se redirige.
+Así, `cat X.md > /tmp/copia` sigue marcando `X.md`. Una regla de "todo el comando" lo perdería.
+
+### 2. El brief
+
+**`docs/builds/brief-local-196.md` arranca desde Z12 = `752794bc`.** La Tarea 196 pasa a prioridad 1. Suma cinco partes:
+1. El detector `nombre` con estado: `nombres_vistos` y `nombres_introducidos`.
+2. La corrida guarda su commit inicial en `<dir>/commit-inicial`, fuera del montaje del builder. La reposición verifica que el commit existe.
+3. `linea_suites_no_corrieron` reconoce el corte de la guarda de configuración.
+4. Tests de reposición con `.claude` como enlace y con un error de escritura.
+5. La imagen `root-builder:2` con rustfmt y clippy. `colab_corre.rs` usa la etiqueta de `contenedor.rs`.
+
+**Por qué Z12 y no Z12 más la 195.** La 195 está en construcción. Toca `src/oracle/` sin `informe.rs` ni `guarda_config.rs`, más `src/cli.rs` y `src/lib.rs`.
+La 196 no toca esos archivos. La 192 tampoco choca. Las tres se construyen a la vez.
+**La 196 se mezcla primero, como Z13.** Así el binario de B3 difiere de Z12 solo en el detector, la reposición, el informe y la imagen. El veredicto de `evaluar` queda igual byte a byte. La 195 pasa a Z14 y la 192 a Z15.
+Si la 195 termina antes, espera a la 196. La espera dura menos de un día.
+
+**Parte 2, un hueco nuevo.** Hoy `contenido_en_commit` da `None` si el objeto no existe. Con un commit perdido, la reposición borraría la configuración en silencio. El brief pide un error.
+
+### 3. Las 2 filas de B3
+
+**Regla: B3 se mide con tres filas nuevas, con Z13 y `root-builder:2`.** Las seis filas quedan en `runs.jsonl`, que es de solo agregar.
+La re-revisión de los transcripts viejos sirve de prueba del arreglo. No cambia ninguna fila.
+Las razones:
+- Las dos opciones esperan a la 196. Re-revisar necesita el detector nuevo, igual que correr filas nuevas. Re-revisar ahorra solo unos 12 minutos de podman.
+- Re-revisar deja dos filas con `invalida = true`. `aprende` las descarta, y la gate de Graft pediría una excepción.
+- Tres filas nuevas con un solo binario dan una mediana homogénea. La fila 1 usó otro binario y `root-builder:1`.
+- Correr filas con Z12 hasta juntar tres limpias sesga la muestra. El falso positivo salió en 2 de 3, una de ellas verde.
+
+**Regla para las filas nuevas.** Una fila nueva con `invalida = true` no se reemplaza con una cuarta. El orquestador corre `revisar-lectura`, lee solo los conteos y frena B3. La causa vuelve al planner sin nombres del oculto.
+
+**G28 también necesita Z13.** Graft pone `invalida` con `revisar-lectura`. Con Z12, sus filas pueden repetir el falso positivo.
+
+**Esta vuelta no necesita P154.** La regla no cambia la gate de Graft: sigue pidiendo tres filas con `invalida = false`. Tres corridas de ecc-sonnet gastan cupo, no API. Los dos builders de Colab cuestan cerca de 0,1 unidades.
+
+### 4. El orden de podman
+
+El orden de la vuelta 146 cambia al frente:
+1. La suite de la cadena de la 196.
+2. La imagen `root-builder:2`.
+3. Las tres filas nuevas de B3.
+4. G28, en el hueco que acuerde Graft.
+5. Sigue el orden de la vuelta 146: lo que falte de R5 y chrono, después las noches de D5, después las suites de la 195 y la 192.
+
+La lista de R5 y el `validar` de chrono pueden correr mientras la 196 se construye.
+
+### 5. Los cuatro criterios de "perfecto"
+
+Sin cambios desde la vuelta 146. El criterio 2, Graft, sigue sin medir: B3 espera la 196.
+
+### 6. Pasos del orquestador
+
+1. Commitear esta vuelta y el brief. Lanzar la Tarea 196 con `docs/builds/brief-local-196.md`, desde Z12 = `752794bc`, en `laptop/base-196`. Usar `systemd-inhibit` o la tapa abierta.
+2. Avisar a Graft: B3 espera la 196; B3 y G28 usan Z13; las filas viejas quedan como historia.
+3. Mientras tanto, seguir los pasos 2 a 4 de la vuelta 146 que no necesitan la 196. Si la 195 termina antes, no la mezcles todavía.
+4. Mezclar la 196 como Z13 y correr su suite con podman. Congelar el binario y anotar su sha.
+5. Correr `revisar-lectura` de Z13 sobre los transcripts de las tres corridas viejas de B3. Escribir en el registro solo los conteos.
+   - **Esperado:** nombre 0, ruta 0 y huella 0 en las tres.
+   - **Si una sigue con nombre mayor que 0,** no correr filas nuevas. Mandar al planner los conteos, la herramienta y la forma del comando, sin el nombre.
+6. Mirar `df`. Construir `root-builder:2` con `scripts/construir-imagen-builder.sh`. Verificar `rustfmt --version` y `cargo clippy --version` dentro de la imagen.
+7. Correr las tres filas nuevas de B3 con Z13, por cupo, sin claves de API. Anotar los ids, `invalida`, el global y el cupo de cada una.
+8. Si las tres dan `invalida = false`, dar a Graft los tres ids y la mediana. Si una da `true`, seguir la regla de la sección 3.
+9. Mezclar la 195 sobre Z13 como Z14 y correr su suite. Después, la 192 como Z15. Seguir desde el paso 6 de la vuelta 146, con los Z corridos en uno.
