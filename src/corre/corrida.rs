@@ -35,6 +35,7 @@ use crate::observe::transcript::{HuellasOraculo, registrar_lecturas_en_orden};
 use crate::observe::{self, ErrorObserve};
 use crate::oracle::contenedor::{Backend, VARIABLE_CONTENEDOR_MODO, backend_de};
 use crate::oracle::descarga::{self, Corte};
+use crate::oracle::guarda_config;
 use crate::oracle::tarea::{Tarea, cargar_en};
 use crate::oracle::{ErrorOraculo, OpcionesOraculo, comando_git, corte_del_veredicto};
 use crate::route::comando::{etiqueta_via, rutear_en};
@@ -75,7 +76,7 @@ const MAX_VUELTAS: u32 = 4;
 /// Prefijo del prompt de cada vuelta que sigue a un corte por plazo.
 const PROMPT_CONTINUACION: &str = "La vuelta anterior se cortó por tiempo. Revisá `git status` y `git log`. Terminá o descartá lo que quedó sin commit. Seguí esta instrucción:";
 /// Instrucción de la vuelta de eficiencia. Va antes de las medidas que empeoraron, una por línea.
-const PROMPT_EFICIENCIA: &str = "La evaluación midió que tu cambio empeora la eficiencia. Bajá estas medidas sin cambiar el comportamiento y hacé commit:";
+const PROMPT_EFICIENCIA: &str = "La evaluación midió que tu cambio empeora la eficiencia. Bajá estas medidas sin cambiar el comportamiento y hacé commit. No cambies `[profile]` ni las claves de build de Cargo.toml, `.cargo/`, `rust-toolchain` ni `.claude/`: si cambian, Root descarta la vuelta y deja la primera evaluación. Medidas:";
 /// Fase del `Gate` que anota por qué la vuelta de eficiencia no cambió la fila.
 const FASE_EFICIENCIA: &str = "eficiencia";
 /// Vueltas del builder cuando el producto no instala: una para el arreglo y otra para un arreglo a medias.
@@ -764,6 +765,13 @@ fn correr_vuelta_eficiencia(
     let segunda = git_seguro::repo_limpio_desde(&c.corrida.repo, &repo_final, MENSAJE_ESTADO_FINAL)
         .map_err(|error| format!("no se armó el estado final de la vuelta: {error}"))
         .and_then(|()| {
+            // La guarda de configuración (Tarea 190) va antes de evaluar: si la vuelta tocó `[profile]` o la
+            // configuración que corre los tests, la segunda evaluación no corre y la fila queda con la primera.
+            let hallazgos =
+                guarda_config::revisar(&c.tarea_cargada.dir.join("bootstrap"), &repo_final);
+            if !hallazgos.is_empty() {
+                return Err(guarda_config::motivo(&hallazgos));
+            }
             evaluar_repo(c.deps, &repo_final, c.tarea_cargada)
                 .map_err(|error| format!("la segunda evaluación falló: {error}"))
         });
@@ -1930,6 +1938,8 @@ mod tests {
         lineas_del_rol: Vec<(Rol, Vec<String>)>,
         /// Como `lineas_del_rol`, pero solo en los lanzamientos de ese rol después del primero (una vuelta).
         lineas_de_la_vuelta: Vec<(Rol, Vec<String>)>,
+        /// Archivos (relativos al repo) que el falso escribe en la vuelta: el segundo lanzamiento del último rol.
+        escribe_en_vuelta: Vec<(&'static str, &'static str)>,
     }
 
     impl EjecutorBuilder for Builder {
@@ -1986,6 +1996,21 @@ mod tests {
                 )
                 .expect("escribe la config");
                 fs::write(l.repo.join("sucio.txt"), "sin commit\n").expect("archivo sin commit");
+            }
+            let es_vuelta = self
+                .lanzados
+                .borrow()
+                .iter()
+                .filter(|previo| previo.rol == l.rol)
+                .count()
+                > 1;
+            if es_vuelta {
+                for (ruta, texto) in &self.escribe_en_vuelta {
+                    let destino = l.repo.join(ruta);
+                    fs::create_dir_all(destino.parent().expect("carpeta del archivo"))
+                        .expect("carpeta de la vuelta");
+                    fs::write(destino, texto).expect("archivo de la vuelta");
+                }
             }
             let mut con_extra = l.clone();
             con_extra.env.extend(self.extra.iter().cloned());
@@ -5388,6 +5413,75 @@ mod tests {
         assert_eq!(builder.lanzados.borrow().len(), 3);
         assert_eq!(fila.vueltas, 3);
         assert_eq!(fila.veredicto.commit, "evaluacion-2");
+    }
+
+    /// `Cargo.toml` de `bootstrap/` en la tarea de prueba: solo `[package]`, sin claves que vigila la guarda.
+    const CARGO_BOOTSTRAP: &str = "[package]\nname = \"memo\"\nversion = \"0.1.0\"\n";
+
+    /// Pone `bootstrap/Cargo.toml` en la tarea de prueba: la guarda de configuración compara contra él.
+    fn bootstrap_con_cargo(e: &Entorno) {
+        let bootstrap = e.home.join("oraculos").join(TAREA).join("bootstrap");
+        fs::write(bootstrap.join("Cargo.toml"), CARGO_BOOTSTRAP).expect("Cargo.toml de bootstrap");
+    }
+
+    #[test]
+    fn corre_eficiencia_vuelta_que_cambia_el_perfil_de_cargo_deja_la_primera_y_no_evalua_otra_vez()
+    {
+        let e = entorno();
+        bootstrap_con_cargo(&e);
+        let builder = Builder {
+            escribe_en_vuelta: vec![(
+                "Cargo.toml",
+                "[package]\nname = \"memo\"\nversion = \"0.1.0\"\n\n[profile.release]\nopt-level = 3\n",
+            )],
+            ..Builder::default()
+        };
+        let llamadas = Cell::new(0);
+        let evaluar = evaluador_con_regresion_hasta(&llamadas, 1);
+        let fila = correr_con_eval(&e, &builder, &[], CONFIG, &evaluar).expect("corre");
+        assert_eq!(llamadas.get(), 1, "la segunda evaluación no corre");
+        assert_eq!(
+            fila.veredicto.commit, "evaluacion-1",
+            "la fila lleva la primera evaluación"
+        );
+        let motivos = gates(&e, FASE_EFICIENCIA);
+        assert!(
+            motivos
+                .iter()
+                .any(|m| m.starts_with(guarda_config::PREFIJO_MOTIVO_GUARDA)),
+            "{motivos:?}"
+        );
+    }
+
+    #[test]
+    fn corre_eficiencia_vuelta_que_cambia_solo_codigo_evalua_la_segunda_como_hoy() {
+        let e = entorno();
+        bootstrap_con_cargo(&e);
+        let builder = Builder {
+            escribe_en_vuelta: vec![("src/lib.rs", "pub fn sincronizar() {}\n")],
+            ..Builder::default()
+        };
+        let llamadas = Cell::new(0);
+        let evaluar = evaluador_con_regresion_hasta(&llamadas, 1);
+        let fila = correr_con_eval(&e, &builder, &[], CONFIG, &evaluar).expect("corre");
+        assert_eq!(llamadas.get(), 2, "evalúa dos veces");
+        assert_eq!(
+            fila.veredicto.commit, "evaluacion-2",
+            "la fila lleva la segunda"
+        );
+        assert!(gates(&e, FASE_EFICIENCIA).is_empty());
+    }
+
+    #[test]
+    fn prompt_de_eficiencia_pide_no_tocar_perfil_ni_configuracion_de_build() {
+        let texto = prompt_de_eficiencia(&[], "haz hecho");
+        assert!(
+            texto.contains(
+                "No cambies `[profile]` ni las claves de build de Cargo.toml, `.cargo/`, `rust-toolchain` ni `.claude/`: si cambian, Root descarta la vuelta y deja la primera evaluación."
+            ),
+            "{texto}"
+        );
+        assert!(texto.starts_with(PROMPT_EFICIENCIA), "{texto}");
     }
 
     #[test]
