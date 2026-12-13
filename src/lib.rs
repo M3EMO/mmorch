@@ -1709,8 +1709,14 @@ fn track_accion(json: bool, accion: &TrackAccion) -> Result<(), Error> {
             let filas = track::filas(&filtro)?;
             println!("{}", serde_json::to_string_pretty(&filas)?);
         }
-        TrackAccion::Comparar { a, b, tarea } => {
-            let comparacion = track::comparar(a, b, tarea)?;
+        TrackAccion::Comparar {
+            a,
+            b,
+            tarea,
+            commit_binario,
+        } => {
+            track::validar_prefijos(commit_binario).map_err(Error::Uso)?;
+            let comparacion = track::comparar_con_commits(a, b, tarea, commit_binario)?;
             println!("{}", serde_json::to_string_pretty(&comparacion)?);
         }
     }
@@ -2115,6 +2121,28 @@ mod tests {
     #[test]
     fn lineas_de_avisos_sin_avisos_es_vacio() {
         assert!(lineas_de_avisos(&[]).is_empty());
+    }
+
+    #[test]
+    fn track_comparar_prefijo_corto_sale_con_uso_sin_tocar_runs() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "track",
+            "comparar",
+            "--a",
+            "p",
+            "--b",
+            "q",
+            "--tarea",
+            "memora",
+            "--commit-binario",
+            "b3b3b3",
+        ])
+        .expect("--commit-binario parsea");
+        let error = ejecutar(&cli).expect_err("un prefijo de 6 caracteres es error de uso");
+        assert!(matches!(error, Error::Uso(_)), "{error:?}");
+        assert_eq!(error.codigo_de_salida(), 2);
+        assert!(error.to_string().contains("--commit-binario"), "{error}");
     }
 
     #[test]

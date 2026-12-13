@@ -51,6 +51,10 @@ pub struct StatModelo {
     /// Filas válidas sin veredicto (infraestructura). No cuentan en `n` ni en `exitos`.
     #[serde(default)]
     pub sin_veredicto: u32,
+    /// Filas no invalidadas por commit del binario (cortado a 8 caracteres). Sin commit: `sin-commit`.
+    /// Cuenta todas las filas no invalidadas, también las sin veredicto.
+    #[serde(default)]
+    pub commits_binario: BTreeMap<String, u32>,
 }
 
 /// Resultado de comparar dos configuraciones en una tarea.
@@ -162,6 +166,12 @@ fn stat_de(etiqueta: &str, filas: &[&Fila]) -> StatModelo {
         .copied()
         .filter(|fila| !fila.resumen.invalida)
         .collect();
+    let mut commits_binario: BTreeMap<String, u32> = BTreeMap::new();
+    for fila in &validas {
+        *commits_binario
+            .entry(clave_commit(&fila.commit_binario))
+            .or_insert(0) += 1;
+    }
     let (sin_veredicto, medibles): (Vec<&Fila>, Vec<&Fila>) =
         validas.into_iter().partition(|fila| es_sin_veredicto(fila));
     let n = u32::try_from(medibles.len()).unwrap_or(u32::MAX);
@@ -188,7 +198,46 @@ fn stat_de(etiqueta: &str, filas: &[&Fila]) -> StatModelo {
         wilson_inf: stats::wilson_inferior(exitos, n),
         usd_medio,
         sin_veredicto: u32::try_from(sin_veredicto.len()).unwrap_or(u32::MAX),
+        commits_binario,
     }
+}
+
+/// Clave de `commits_binario` de una fila: su commit cortado a 8 caracteres, o `sin-commit`.
+fn clave_commit(commit: &str) -> String {
+    if commit.is_empty() {
+        "sin-commit".into()
+    } else {
+        commit.chars().take(8).collect()
+    }
+}
+
+/// Valida los prefijos de `--commit-binario`: al menos 7 caracteres, todos hexadecimales en minúscula.
+pub fn validar_prefijos(prefijos: &[String]) -> Result<(), String> {
+    for prefijo in prefijos {
+        if prefijo.chars().count() < 7 {
+            return Err(format!(
+                "--commit-binario: el prefijo {prefijo:?} tiene menos de 7 caracteres"
+            ));
+        }
+        if let Some(caracter) = prefijo
+            .chars()
+            .find(|c| !matches!(c, '0'..='9' | 'a'..='f'))
+        {
+            return Err(format!(
+                "--commit-binario: el prefijo {prefijo:?} tiene {caracter:?}, que no es hexadecimal en minúscula"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Con prefijos, una fila entra solo si su commit empieza con alguno. Sin prefijos entran todas.
+fn admite_commit(fila: &Fila, prefijos: &[String]) -> bool {
+    prefijos.is_empty()
+        || (!fila.commit_binario.is_empty()
+            && prefijos
+                .iter()
+                .any(|prefijo| fila.commit_binario.starts_with(prefijo.as_str())))
 }
 
 /// Compara dos configuraciones de `tarea` en `runs.jsonl` de `ROOT_HOME`.
@@ -196,13 +245,38 @@ pub fn comparar(a: &str, b: &str, tarea: &str) -> Result<Comparacion, ErrorTrack
     comparar_en(&ruta_runs(), a, b, tarea)
 }
 
+/// Compara dos configuraciones de `tarea` en `runs.jsonl` de `ROOT_HOME`, solo las filas de los `prefijos` de commit.
+pub fn comparar_con_commits(
+    a: &str,
+    b: &str,
+    tarea: &str,
+    prefijos: &[String],
+) -> Result<Comparacion, ErrorTrack> {
+    comparar_con_commits_en(&ruta_runs(), a, b, tarea, prefijos)
+}
+
 /// Compara dos configuraciones de `tarea` en el archivo indicado.
 pub fn comparar_en(ruta: &Path, a: &str, b: &str, tarea: &str) -> Result<Comparacion, ErrorTrack> {
+    comparar_con_commits_en(ruta, a, b, tarea, &[])
+}
+
+/// Compara dos configuraciones de `tarea` en el archivo indicado, solo las filas cuyo commit empieza
+/// con alguno de `prefijos` (sin prefijos, todas). El filtro va antes del chequeo de rúbricas.
+pub fn comparar_con_commits_en(
+    ruta: &Path,
+    a: &str,
+    b: &str,
+    tarea: &str,
+    prefijos: &[String],
+) -> Result<Comparacion, ErrorTrack> {
     let filtro = Filtro {
         tarea: Some(tarea.into()),
         config: None,
     };
-    let todas = filas_de(ruta, &filtro)?;
+    let todas: Vec<Fila> = filas_de(ruta, &filtro)?
+        .into_iter()
+        .filter(|fila| admite_commit(fila, prefijos))
+        .collect();
     // Dos configuraciones con filas y rúbricas distintas no se comparan (Tarea 8b).
     // Una config sin filas tiene n = 0 y no es error.
     let del =
@@ -589,5 +663,173 @@ mod tests {
             assert_eq!(despues[0].n, 2);
             assert_eq!(despues[0].exitos, 1);
         }
+    }
+
+    const COMMIT_B: &str = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3";
+    const COMMIT_A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+    const COMMIT_C: &str = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2";
+
+    fn con_commit(mut f: Fila, commit: &str) -> Fila {
+        f.commit_binario = commit.into();
+        f
+    }
+
+    fn prefijos(lista: &[&str]) -> Vec<String> {
+        lista.iter().map(|p| (*p).to_string()).collect()
+    }
+
+    /// Tres filas con `COMMIT_B` y una con `COMMIT_A`, todas en la config `p`.
+    fn siembra_commits(ruta: &Path) {
+        for _ in 0..3 {
+            agregar_en(
+                ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), COMMIT_B),
+            )
+            .expect("b");
+        }
+        agregar_en(
+            ruta,
+            &con_commit(fila("memora", "p", Estado::Rojo), COMMIT_A),
+        )
+        .expect("a");
+    }
+
+    #[test]
+    fn track_comparar_sin_flag_cuenta_todas_y_separa_por_commit() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        siembra_commits(&ruta);
+        let cmp = comparar_con_commits_en(&ruta, "p", "q", "memora", &[]).expect("compara");
+        assert_eq!(cmp.a.n, 4);
+        assert_eq!(cmp.a.commits_binario.len(), 2);
+        assert_eq!(cmp.a.commits_binario.get("b3b3b3b3"), Some(&3));
+        assert_eq!(cmp.a.commits_binario.get("a1a1a1a1"), Some(&1));
+    }
+
+    #[test]
+    fn track_comparar_con_prefijo_filtra_por_commit() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        siembra_commits(&ruta);
+        let cmp = comparar_con_commits_en(&ruta, "p", "q", "memora", &prefijos(&["b3b3b3b3"]))
+            .expect("compara");
+        assert_eq!(cmp.a.n, 3);
+        assert_eq!(cmp.a.exitos, 3);
+        assert_eq!(cmp.a.commits_binario.len(), 1);
+        assert_eq!(cmp.a.commits_binario.get("b3b3b3b3"), Some(&3));
+    }
+
+    #[test]
+    fn track_comparar_dos_prefijos_repetidos_entran_los_dos_commits() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        siembra_commits(&ruta);
+        agregar_en(
+            &ruta,
+            &con_commit(fila("memora", "p", Estado::Verde), COMMIT_C),
+        )
+        .expect("c");
+        let cmp = comparar_con_commits_en(
+            &ruta,
+            "p",
+            "q",
+            "memora",
+            &prefijos(&["b3b3b3b3", "a1a1a1a1"]),
+        )
+        .expect("compara");
+        assert_eq!(cmp.a.n, 4);
+        assert_eq!(cmp.a.commits_binario.get("b3b3b3b3"), Some(&3));
+        assert_eq!(cmp.a.commits_binario.get("a1a1a1a1"), Some(&1));
+        assert_eq!(cmp.a.commits_binario.get("c2c2c2c2"), None);
+    }
+
+    #[test]
+    fn track_comparar_commit_vacio_no_entra_con_flag_y_cuenta_sin_commit_sin_flag() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        agregar_en(
+            &ruta,
+            &con_commit(fila("memora", "p", Estado::Verde), COMMIT_B),
+        )
+        .expect("b");
+        agregar_en(&ruta, &fila("memora", "p", Estado::Verde)).expect("vacio");
+
+        let con_flag = comparar_con_commits_en(&ruta, "p", "q", "memora", &prefijos(&["b3b3b3b3"]))
+            .expect("compara");
+        assert_eq!(con_flag.a.n, 1);
+        assert_eq!(con_flag.a.commits_binario.get("sin-commit"), None);
+
+        let sin_flag = comparar_con_commits_en(&ruta, "p", "q", "memora", &[]).expect("compara");
+        assert_eq!(sin_flag.a.n, 2);
+        assert_eq!(sin_flag.a.commits_binario.get("sin-commit"), Some(&1));
+        assert_eq!(sin_flag.a.commits_binario.get("b3b3b3b3"), Some(&1));
+    }
+
+    #[test]
+    fn track_comparar_commits_cuenta_filas_sin_veredicto_y_no_invalidadas() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        agregar_en(&ruta, &con_commit(sin_veredicto("p"), COMMIT_B)).expect("sin veredicto");
+        agregar_en(
+            &ruta,
+            &con_commit(invalida(fila("memora", "p", Estado::Verde)), COMMIT_B),
+        )
+        .expect("invalidada");
+        let cmp = comparar_con_commits_en(&ruta, "p", "q", "memora", &[]).expect("compara");
+        assert_eq!(cmp.a.n, 0);
+        assert_eq!(cmp.a.sin_veredicto, 1);
+        assert_eq!(cmp.a.commits_binario.get("b3b3b3b3"), Some(&1));
+    }
+
+    #[test]
+    fn track_comparar_filtro_de_commit_va_antes_del_chequeo_de_rubricas() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "p", Estado::Verde), &["diseno@aaaa"]),
+                COMMIT_B,
+            ),
+        )
+        .expect("p bueno");
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "p", Estado::Rojo), &["diseno@bbbb"]),
+                COMMIT_A,
+            ),
+        )
+        .expect("p otra rubrica");
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "q", Estado::Verde), &["diseno@aaaa"]),
+                COMMIT_B,
+            ),
+        )
+        .expect("q");
+        // Sin filtro las rúbricas de `p` son dos hashes: error.
+        assert!(matches!(
+            comparar_con_commits_en(&ruta, "p", "q", "memora", &[]),
+            Err(ErrorTrack::RubricasDistintas { .. })
+        ));
+        // Con el prefijo de B, el commit A sale antes del chequeo y la comparación pasa.
+        let cmp = comparar_con_commits_en(&ruta, "p", "q", "memora", &prefijos(&["b3b3b3b3"]))
+            .expect("compara");
+        assert_eq!(cmp.a.n, 1);
+        assert_eq!(cmp.b.n, 1);
+    }
+
+    #[test]
+    fn track_validar_prefijos_exige_siete_hex_minusculas() {
+        assert!(validar_prefijos(&[]).is_ok());
+        assert!(validar_prefijos(&prefijos(&["b3b3b3b"])).is_ok());
+        assert!(validar_prefijos(&prefijos(&["b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"])).is_ok());
+        assert!(validar_prefijos(&prefijos(&["b3b3b3"])).is_err());
+        assert!(validar_prefijos(&prefijos(&[""])).is_err());
+        assert!(validar_prefijos(&prefijos(&["B3B3B3B3"])).is_err());
+        assert!(validar_prefijos(&prefijos(&["b3b3b3g"])).is_err());
+        assert!(validar_prefijos(&prefijos(&["b3b3b3b3", "a1a1"])).is_err());
     }
 }
