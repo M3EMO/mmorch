@@ -22215,3 +22215,223 @@ Las tandas de D4 sin correcciones costaron de 0,10 a 0,15 USD de lista por Ficha
    - Con Z13, `entra_d5.py` y `verificar_d5.py` corren igual. El orden de podman de la vuelta 147 no cambia.
 8. **Antes de cada cola nueva,** `repartir_d5.py`, el conteo del paso 6.1 y `armar_d5.py`. Una cola sin Fichas no se arma.
 9. **Las Fichas de un par nuevo de reserva** siguen el mismo camino: un lote más del builder y `fuga_d5.py`.
+
+## Vuelta 149 (2026-12-12): Z13b, B3 y el reparto de D5
+
+Fuentes: las vueltas 146 a 148, las últimas 70 líneas de `registro.md`, y los informes de las Tareas 195, 196 y 196b. Leí también `mineria-d5/informe-fichas-d5-1.md` a `-5.md`, con sus correcciones.
+Leí el código de `repartir_d5.py`, `fuga_d5.py`, `armar_d4.py`, y de Root en Z13b: `src/ficha.rs` y `src/oracle/revisor.rs`.
+Un guion contó Fichas por celda sobre `pares.json`, `d5/verif.jsonl` y `d5/descartados.jsonl`. Imprimió solo conteos.
+No corrí podman, r00t, Colab ni una API. No abrí `home-d5/oraculos/`, `fichas-marcadas.sellado.txt` ni otro archivo sellado.
+
+### 1. Estado
+
+- **Z13 = `df5f3c23` y Z13b = `e327dd11`.** `revisar-lectura` de Z13b da 0/0/0 sobre los transcripts viejos de B3.
+- **B3 (Tarea 16) cumple la gate.** Tres filas con `invalida = false`, sin juez. Las medianas son 3,35 min, 0,677 USD de cupo y global 0,856.
+- **G28 de Graft corre ahora en podman.**
+- **La 195 está mezclada sobre Z13b en `laptop/cadena-195` (`b5df2bef`).** Falta su suite con podman. Va a ser Z14.
+- **La 192 sigue sin lanzar.** Su Sección 0 espera la lista de R5 y el `validar` de chrono. Ninguno corrió todavía.
+- **D5 tiene 133 candidatos, 102 con Ficha y 31 sin Ficha.** De 2 pares verificados, uno da f2p 0 y uno pasa.
+
+### 2. Las preguntas pendientes
+
+#### 2.1. Las 8 preguntas del informe de la 195
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | Qué cuenta como fallo del modelo | Se acepta. Un prompt que no se arma es un límite del empaquetado, no un fallo del modelo. |
+| 2 | `es_huella_de_cupo` prueba una lista de alias | Se acepta, con una regla: el orquestador usa solo `haiku`, `sonnet` u `opus` con `--revisor-cupo-modelo`. Un campo `via` en claro dentro de `validez.json` entra con prioridad 3. |
+| 3 | "1 lados" en singular | Sin cambio ahora. Entra la próxima vez que una tarea toque ese motivo. Prioridad 3. |
+| 4 | La cita corta exige igualdad con `trim` | Se acepta. El código de los pares pasa por rustfmt, así que los blancos internos coinciden. Si el ajuste muestra citas cortas rechazadas, vuelve. |
+| 5 | `--revisor-cupo` sin `--solo-revisor` da error de uso | Se acepta. Sin el guard, los pendientes se perderían en silencio. |
+| 6 | `validar` con pendientes sale con 4 | Se acepta. El código 4 es la señal del ciclo del paso 8 de la vuelta 146. |
+| 7 | `is_error: true` es un fallo del intento | Se acepta. |
+| 8 | `cuatro` cuesta cuatro veces en trozos medios | Se acepta. El ajuste corre por cupo. Ante un empate, la regla del paso 9 de la vuelta 146 elige el brazo más barato. |
+
+Tres puntos de "sin probar" de la 195 quedan así:
+- **`claude` real por cupo:** lo prueba el primer ciclo del ajuste, en el paso 11 de la sección 9.
+- **Los tests con podman:** los corre la suite de la cadena de la 195.
+- **`shellcheck`:** sin cambio. `bash -n` y los 7 tests del guion alcanzan.
+
+#### 2.2. Las 4 preguntas del informe de la 196
+
+La 196b borró el analizador de `Bash`. Por eso las preguntas 1, 2 y 4 ya no tienen objeto.
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | `cat X > /tmp/X` cuenta como lectura | Sin objeto. La regla de la 196b manda: la primera aparición de un nombre de archivo en una entrada lo introduce. |
+| 2 | `> /dev/stderr` cuenta como escritura | Sin objeto, por la misma razón. |
+| 3 | `commit-inicial` exige un hash de 40 o 64 hex | Se acepta. Evita que un contenido hostil llegue a git como opción. |
+| 4 | Reconocer `cp`, `mv` y `sed -i` | Sin objeto. La regla de la 196b no mira la forma del comando. |
+
+Dos puntos de "sin probar" de la 196 quedan así:
+- **El toolchain de `root-builder:2`:** el orquestador ya verificó rustfmt y clippy como `builder` el 2026-12-12 a las 11:42.
+- **`root-builder:1` en `ejecutor.rs:1047`, en `tests/builder_real.rs` y en `docs/interfaces.md:85`:** queda anotado. Entra la próxima vez que una tarea toque esos archivos. Prioridad 3.
+
+#### 2.3. Las 2 preguntas del informe de la 196b
+
+| # | Tema | Decisión |
+|---|---|---|
+| 1 | Pérdida de cobertura del detector `nombre` | **Se acepta, como límite escrito.** Un nombre de archivo adivinado y confirmado en la misma llamada no da `nombre`. Tres cosas cubren ese hueco: el oráculo no está montado en el contenedor, `ruta` vigila las rutas del oráculo y `huella` vigila el contenido. Un nombre `test_*` sigue contando en una entrada, por el ajuste del orquestador. |
+| 2 | El borrado del analizador de `Bash` | Se acepta. El código vuelve desde `df5f3c23` si una regla futura lo necesita. |
+
+#### 2.4. Las preguntas de los informes de Fichas, lotes 1 a 5
+
+Agrupo las preguntas repetidas por tema. La columna "Lotes" dice dónde salió cada una.
+
+| Tema | Lotes | Decisión |
+|---|---|---|
+| `ficha revisar` sale con 3 sin juez | 2, 3, 4, 5 | **El criterio es `--solo-deterministas` y código 0.** El flag existe en Z13b (`src/lib.rs:1156`). El registro de las 11:27 se equivocó al decir que no existe. Sin el flag, el código 3 junto con "sin hallazgos" vale lo mismo. Las Fichas instaladas no se repiten. |
+| `--instalar` copia y conserva el borrador | 1 | Se acepta. La sección 3 necesita esos borradores. |
+| Un token de 1 carácter dentro de un span largo | 1 | Se acepta. |
+| Fichas sin "## Interfaz" | 1, 2, 4 | **Se acepta.** En D5 corre solo el revisor. Ningún builder implementa la Ficha, así que nadie adivina un nombre de API. |
+| `runner` con `cargo test` o con `nextest` | 1, 3, 5 | **Sin efecto en D5.** `armar_d4.py` escribe su propio comando nextest. El `runner` de la Ficha no llega a la tarea. `borrador_tarea` rechazaría `cargo test`, pero D5 no lo llama. |
+| Etiquetas inventadas en `capas` | 5 | **Sin efecto en D5.** La línea `capas` de la tarea sale de `r00t oraculo capas`, no de la Ficha. |
+| Ejemplos verificados solo por lectura | 1, 5 | Se acepta. F2P es el chequeo por ejecución del par. El revisor no corre los ejemplos. |
+| Discrepancias entre mensaje, PR y código | 2, 3, 4, 5 | Se acepta. El código manda, y la Ficha omite el caso dudoso. |
+| Cambios sin conducta nueva: refactor, versiones, `CHANGELOG.md` | 2, 3, 4 | **Sin acción manual.** F2P descarta un minado sin test que falle. En un inyectado, la Ficha describe la conducta que se conserva, y eso es lo que el revisor necesita. |
+| Un `cfg` de macOS | 2 | Sin acción. F2P corre en Linux y decide. |
+| `metodo-fichas.md` contra el brief | 2 | El brief de D5 manda. |
+| La regla 3 del método contra el brief, sobre identificadores | 4 | El brief manda. Un identificador que existe en B o en C vale. En un inyectado vale todo identificador de C. |
+| `SPEC.md` con solo el título | 3, 4 | Se acepta. Son 23 pares. La intención sale del diff, y cada valor sale del código. |
+| Ejemplos que dependen de un crate externo o del asignador | 3 | Se acepta. |
+| Alcance parcial frente a la PR | 5 | Se acepta. La Ficha cubre solo lo que hace el diff. |
+| Código que el diff no conecta | 4 | Se acepta. |
+| Un bloque de tests dentro de un fuente del padre | 2, 5 | Se acepta. `fuga_d5.py` juzga la Ficha. Ese bloque es visible para todo lector del padre. |
+| Secuencias de escape exactas | 2 | Se acepta. |
+| `env -i` rompe `r00t` | 2 | Se acepta el arreglo: `HOME` y `ROOT_HOME` absolutos en un temporal. |
+| Las correcciones cambian todos los valores por valores inventados | 1, 2, 3 | **Se corrige en la sección 3.** Una corrección puede quitar un valor o pasarlo a prosa. Nunca lo reemplaza con un valor inventado. |
+| Un `SPEC.md` vacío con valores inventados | 3 | Se corrige en la sección 3. |
+| El orquestador no pasó las clases de 7 pares del ajuste | 4c | **Error del orquestador.** Esos 7 pares nunca tuvieron corrección. Van al lote 6 de la sección 3. |
+| Si un par vuelve marcado, queda sin Ficha | 1, 5c | Se acepta para una Ficha escrita con las reglas de hoy. La sección 3 abre una sola excepción. |
+| El clasificador negó acciones | 1, 2, 3 | Sin acción. Ninguna negación se sorteó. |
+| Temporales en `/tmp` | 3, 4, 5 | El orquestador borra `/tmp/r00t-h2`, `/tmp/r00t-h4`, `/tmp/r00t-h5` y los dos archivos de un padre del lote 3. |
+
+### 3. Los 31 pares sin Ficha y el par de `SPEC.md` vacío
+
+#### 3.1. La causa de casi todas las marcas
+
+**`fuga_d5.py` trata distinto a minados e inyectados.** En un minado, un literal de los tests que vive en el código de B no marca. D4 aceptó esa regla.
+En un inyectado, `marcas_inyectado` marca todo literal de `tests-c.sellado.diff`, aunque viva en el código de C.
+Un literal del código de C es visible para todo lector del lado con bug. Solo cambia la línea inyectada.
+Esa línea ya tiene sus propias clases: `token-cambiado`, `linea-inyectada` y `archivo-y-linea`.
+Por eso la marca `literal-test` sobra en los inyectados. Esa marca explica la mayoría de los 31 pares.
+
+**La marca de más produjo valores inventados.** Las correcciones no saben qué literal marcó el guion. Por eso cambiaron todos los valores de ejemplo.
+El revisor lee el enunciado y los requisitos de la Ficha. Un valor inventado puede hacer que el revisor marque un control correcto.
+Ese error baja la precisión medida en el final. No la sube, pero ensucia la cifra.
+
+#### 3.2. La decisión
+
+1. **`fuga_d5.py` exime en un inyectado el literal que vive en el código de C sin tests.** Usa `_sin_tests(clon, c_padre, c)`, igual que el minado usa B. Las otras tres clases no cambian.
+2. **La autoprueba suma tres casos.**
+   - Un literal que vive en C no marca.
+   - Un literal que vive solo en los tests de C marca.
+   - Un literal de C que la inyección cambió sigue marcando `token-cambiado`.
+3. **El lote 6 escribe Fichas nuevas, desde cero, para 37 pares.** Son los 31 pares sin Ficha más las 6 Fichas instaladas que salieron de una corrección.
+   - Las 6 corregidas salen de los lotes 1, 2 y 3. Una de ellas es la del par de `SPEC.md` vacío.
+   - El orquestador las aparta antes: `SPEC-ficha.md` pasa a `SPEC-ficha.corregida.md`. Así ningún armado las toma.
+   - Una Ficha del lote 6 es de primera vuelta. Tiene derecho a una corrección.
+4. **El pedido de corrección cambia.** Dice: "Quitá el valor marcado o describilo en prosa. Nunca lo reemplaces con un valor que no esté en el código."
+5. **Un par del lote 6 marcado dos veces queda sin Ficha.** Ahí termina la excepción. No hay una tercera vuelta.
+
+**El par de `SPEC.md` vacío tiene un chequeo previo.** El orquestador mira si el commit de B o C trae mensaje. Imprime solo el largo.
+- **Con mensaje,** `spec_d5.py` falló en ese par. El orquestador repite `spec_d5.py` para ese par antes del lote 6.
+- **Sin mensaje,** la Ficha describe solo lo que hace el diff. Cada valor sale del código.
+
+**El costo es 0 USD y 0 unidades de Colab.** El lote 6 corre por cupo, con unos 37 pares. Tarda cerca de 30 minutos, más una corrección.
+
+### 4. Cómo encolar D5: un cambio de código en `repartir_d5.py`
+
+**Una regla del orquestador no alcanza.** `repartir` reparte los pendientes en orden de semilla y llena el cupo de cada celda.
+Un pendiente sin Ficha ocupa un lugar en su celda. Un par con Ficha más atrás no entra, aunque la celda esté corta.
+Si el orquestador saca después a los pares sin Ficha, la cola sale corta. La próxima corrida elige otra vez a los mismos pares.
+
+**El cambio tiene dos partes:**
+1. **`repartir` recibe el conjunto de pares con `SPEC-ficha.md`.** Un pendiente sin Ficha no es candidato y no ocupa cupo. Un aprobado sigue contando aunque no tenga Ficha.
+   - `main` arma el conjunto desde `RAIZ/pares/<par>/SPEC-ficha.md`.
+   - La salida suma una línea por celda: "sin ficha: N". Imprime solo conteos.
+   - La autoprueba suma dos casos. Un pendiente sin Ficha no entra. Un pendiente con Ficha detrás de él sí entra.
+2. **`--split ajuste|final` filtra la cola, sin cambiar el reparto.** Las celdas y los conteos siguen calculándose sobre los dos splits.
+   - Así el ajuste se verifica primero. El ajuste por cupo arranca sin esperar al final.
+   - La autoprueba suma un caso: con `--split ajuste`, la cola no trae pares del final.
+
+**El mismo builder hace los dos guiones.** Es un Haiku por cupo, con `correr-ecc-rol.sh`, como el de `fuga_d5.py`. Trabaja en `mineria-d5/`, que no es código de Root.
+El guardia de la vuelta 148 sigue: antes de `armar_d5.py`, el orquestador cuenta los pares de la cola sin Ficha. Con el cambio, ese conteo debe dar 0.
+
+### 5. ¿Llega D5 a las cuotas?
+
+La cuota es de 20 por fuente y split, en tres estratos. El tope es de 6 pares por repo.
+
+| Celda | Candidatos | Con Ficha | Con Ficha y tope de 6 | Válidos esperados | Cuota |
+|---|---|---|---|---|---|
+| ajuste, minado | 23 | 22 | 22 | cerca de 9 | 20 |
+| ajuste, inyectado | 38 | 23 | 18 | cerca de 9 | 20 |
+| final, minado | 25 | 23 | 19 | cerca de 8 | 20 |
+| final, inyectado | 47 | 34 | 29 | cerca de 14 | 20 |
+| **Total** | 133 | 102 | 88 | **cerca de 40** | 80 |
+
+**Las tasas F2P de la estimación:**
+- **Minados, 0,4.** D4 dio 13 pares válidos sobre unos 30 intentos, con el arreglo de `[alcance]`.
+- **Inyectados, 0,5.** D5 dio 1 de 2. La vuelta 145 estimó 0,5. El intervalo real es ancho, de 0,3 a 0,7.
+
+**Ninguna celda llega a 20, ni con F2P perfecta.** Dos celdas quedan cortas aun así: el final minado tiene 19 y el ajuste inyectado tiene 18.
+Los estratos también quedan cortos. El ajuste chico tiene 9 Fichas para un cupo de 13. El final grande tiene 12 para 13.
+
+**El lote 6 recupera poco en los minados.** De los 31 pares, 28 son inyectados. Si recupera dos tercios, el final sube a unos 25 válidos.
+Sigue debajo de 30, el umbral de la vuelta 146. Por eso esta vuelta trae P154.
+
+**El tiempo de podman.** La cola de Fichas verificó 2 pares en unos 23 minutos. Estimo de 10 a 15 minutos por par.
+Los 102 pares más el lote 6 piden de 22 a 33 horas. Son tres o cuatro noches.
+
+### 6. Pregunta para el usuario: P154
+
+**P154. D5 no llega a la cuota de 20 por fuente y split. ¿Cómo sigue el final?**
+
+- **a) Ampliar hasta la cuota.** Se suman minados de 2 o 3 repos nuevos de la reserva del final, y más inyecciones. Cuesta 0 USD de API y Fichas por cupo. Pide unas 15 horas más de podman, cerca de una semana más, y disco para cada `vendor/`.
+- **b) Bajar la cuota a un piso, sin sumar pares.** El final vale con 24 pares válidos o más, y 8 o más por fuente. El ajuste vale con 15 o más. Cuesta 0. Con 25 pares, un recall de 0,8 tiene un intervalo del 95 % de más o menos 0,16.
+- **c) El piso de b, más inyecciones nuevas en el final hasta llegar a 30 válidos.** *(recomendada)* Las inyecciones nuevas van primero al estrato grande, y después al medio. Cuestan 0 USD de API, Fichas por cupo y unas 4 a 6 horas de podman. Los minados del final quedan en lo que den, cerca de 8. El informe da el recall por fuente.
+
+**Por qué recomiendo c.** Con 30 pares, el intervalo se angosta poco frente a 40, y cuesta una fracción del tiempo de a.
+Las inyecciones son baratas: `inyectar_d5.py` no necesita SZZ ni repos nuevos.
+La decisión se toma con datos: las inyecciones nuevas se piden después de verificar los 102 pares, con la tasa F2P real.
+
+**Ningún otro paso de esta vuelta gasta dinero.** El lote 6 y el builder de los guiones corren por cupo. El final sigue cerca de 1 USD de API, dentro del tope de 5 de P152 a.
+
+### 7. El orden de podman
+
+1. G28 de Graft, que corre ahora.
+2. La suite de la cadena de la 195, para Z14.
+3. La lista de mutantes de R5. Tarda minutos.
+4. La verificación F2P de D5: primero el ajuste con `--split ajuste`, después el final. Corre de noche, de a uno.
+5. El `validar` de chrono con Z12, sin juez, en un hueco de día. Destraba la 192.
+
+**El binario de F2P de D5 es Z13b (`congelado-e327dd1`).** Z13 y Z13b difieren solo en `transcript.rs`, que no toca un veredicto de `evaluar`.
+Los 2 pares verificados con Z13 quedan como están. El orquestador anota esa equivalencia en el registro.
+Antes de cada noche, el orquestador mira `df` y frena con menos de 20 GB libres.
+
+### 8. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Qué falta |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Sin cambio desde la vuelta 146. El revisor no calibró: falta Z14, la F2P de D5 y el ajuste. La 192 sigue sin lanzar. |
+| 2. Graft | **En medición** | B3 cumple la gate con Z13b: tres filas válidas. G28 corre ahora. El criterio se decide con la comparación de Graft. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 2026-12-07. El orquestador lo repite después de mezclar la 195 como Z14. |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | P154 fija el tamaño del final de D5. La pérdida del ruteo sigue medida en D4. |
+
+### 9. Pasos del orquestador
+
+1. Commitear esta vuelta. Borrar los temporales de `/tmp` que listan los informes de Fichas.
+2. Cuando termine G28, correr la suite de `laptop/cadena-195`. Si sale verde, mezclar como Z14, congelar el binario y anotar su sha. Repetir `sin_mmorch.py`.
+3. Lanzar el builder de los guiones de D5 con las secciones 3.2 y 4. Verificar las dos autopruebas: `fuga_d5.py --autoprueba` y `repartir_d5.py --autoprueba` salen con 0.
+4. Apartar las 6 Fichas corregidas como `SPEC-ficha.corregida.md`. Hacer el chequeo del par de `SPEC.md` vacío de la sección 3.2.
+5. Armar el lote 6 con los 31 pares sin Ficha y los 6 apartados. Lanzar el builder de Fichas con el pedido de corrección nuevo.
+6. Correr `fuga_d5.py --lote d5/fichas-lote-6.txt --instalar`. Lanzar una corrección. Repetir `fuga_d5.py` una vez. Anotar solo conteos.
+7. Correr la lista de mutantes de R5.
+8. Correr `repartir_d5.py --split ajuste`, el conteo de pares sin Ficha y `armar_d5.py`. Verificar la cola con Z13b, de noche. Repetir hasta que el ajuste no tenga pendientes.
+9. Hacer lo mismo con `--split final`.
+10. Esperar la respuesta de P154. Con c, y con menos de 30 válidos en el final, correr `inyectar_d5.py` sobre C del final, con prioridad al estrato grande. Seguir con `spec_d5.py`, un lote de Fichas, `fuga_d5.py` y F2P.
+11. Con el ajuste verificado y Z14, seguir los pasos 7 a 9 de la vuelta 146: el ruteo en `home-d5`, el ajuste por cupo con tres brazos y la elección del brazo.
+12. Correr el `validar` de chrono con Z12 en un hueco de día. Completar la Sección 0 de la 192 y lanzarla. Mezclarla como Z15.
+13. Seguir los pasos 10 a 12 de la vuelta 146: el sellado del final, la calibración por API y el `validar` de D4.
+
+**Respuesta del usuario a P154, textual (2026-12-12):** "c) Piso + inyecciones (Recommended)".
