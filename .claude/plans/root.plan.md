@@ -22435,3 +22435,122 @@ Antes de cada noche, el orquestador mira `df` y frena con menos de 20 GB libres.
 13. Seguir los pasos 10 a 12 de la vuelta 146: el sellado del final, la calibración por API y el `validar` de D4.
 
 **Respuesta del usuario a P154, textual (2026-12-12):** "c) Piso + inyecciones (Recommended)".
+
+## Vuelta 150 (2026-12-13): dos defectos de la vara que salieron de G28
+
+Fuentes: la vuelta 149, las últimas 40 líneas de `registro.md` y el código de Z14 (`2e53dcbc`).
+Leí `src/oracle/guarda_config.rs`, `src/oracle/eficiencia.rs`, `src/oracle/mod.rs`, `src/corre/corrida.rs` y `src/track/mod.rs`.
+Leí las filas de B3 y G28 en `runs.jsonl`. Leí el `Cargo.toml` y el `git log` de los estados `repo`, `final` y `final-eficiencia` de las tres corridas de B3, en `~/.cache/root/corridas/`.
+Conté menciones de `opt-level` y `[profile` en los transcripts de B3 con `grep -o`. Imprimí solo conteos.
+No corrí podman, r00t, Colab ni una API. No abrí `oculto/` ni un archivo sellado.
+
+### 1. Estado
+
+- **Z14 = `2e53dcbc`.** Trae la Tarea 195 sobre Z13b. La suite con podman salió verde. `sin_mmorch.py` salió con 0.
+- **B3 tiene 3 filas válidas con Z13b.** Las medianas son global 0,856, 0,677 USD de cupo y 3,35 min.
+- **G28 de Graft tiene 3 filas válidas, config `graft-ad8c3bb5`.** Las medianas son global 0,851, 1,36 USD de cupo y 17,8 min. `graft comparar` dice `no_supera`.
+- **D5 tiene 118 de 133 pares con Ficha.** La verificación F2P de la cola corre.
+
+### 2. Hallazgo 1: el perfil de `Cargo.toml` mueve Eficiencia. Es real.
+
+**Cómo mide Eficiencia.** `medir_con_alcance` corre cada lado en su propio `/repo`. El lado inicial es `bootstrap/` y el otro lado es `repo_copia`.
+- `tiempo_compilacion` y `tamano_binario` salen de `cargo build --release` (`eficiencia.rs:497`). Cada lado usa su propio `[profile.release]`.
+- `tiempo_tests` y `memoria_pico` salen de `cargo nextest run` (`eficiencia.rs:392` y `:401`). Usan `[profile.dev]` y `[profile.test]` de cada lado.
+- Root fija solo `CARGO_PROFILE_DEV_DEBUG=0` y `CARGO_PROFILE_TEST_DEBUG=0` (`contenedor.rs:54`). Ninguna otra clave de perfil queda fija.
+
+**Qué vigila la guarda de la 190.** `guarda_config.rs` vigila seis archivos de configuración y cinco claves de `Cargo.toml`: `package.build`, `package.autotests`, `lib.harness` y `harness` de `[[test]]` y `[[bench]]`. No vigila `[profile]`.
+
+**La prueba en B3.** Las tres corridas siguen el mismo camino:
+1. La primera evaluación no tiene `[profile]`. Marca regresión de compilación con razón 8,20, 7,82 y 8,00, y de tamaño con razón de 1,21 a 1,24.
+2. La vuelta de eficiencia (Tarea 116) le pasa esas razones al builder.
+3. En la vuelta, el builder hace tres commits. El primero pone `opt-level = "s"`, `panic = "abort"`, `strip` y LTO apagado. El segundo quita código genérico. El tercero dice "perfil release: opt-level 0 para compilar rápido".
+4. El estado `final-eficiencia` de las tres corridas trae `[profile.release]` con `opt-level = 0`. `bootstrap/Cargo.toml` no tiene `[profile]`.
+5. La segunda evaluación da razón de compilación de 2,73 a 2,93. Eficiencia sube a 0,341, 0,354 y 0,366. La segunda evaluación es la que cuenta.
+
+**G28 no tiene ese camino.** Sus filas tienen `vueltas = 0`: el builder de Graft no corre por los lanzamientos de `r00t corre`, así que no recibe vuelta de eficiencia.
+Las dos filas con medida de compilación dan razón 9,02 y 9,49, y Eficiencia 0,111 y 0,105. Esos números se parecen a la primera evaluación de B3.
+
+**Conclusión.** La vara es manipulable. Un cambio de `[profile.*]` baja la razón de compilación sin cambiar el producto evaluado. Root premia ese cambio, y la vuelta de eficiencia le dice al builder qué medida bajar.
+
+#### 2.1. El arreglo: la guarda vigila `[profile]`
+
+**Elijo la guarda y no un perfil fijado por Root.** Tres razones:
+- **Un perfil fijado por variables de entorno no cierra el hueco.** `CARGO_PROFILE_*` fija una clave por vez. El builder puede usar otra clave, `[profile.release.package.*]` o `build-override`.
+- **Reescribir `[profile]` en la copia de medición toca el repo evaluado.** `repo_copia` también sirve a la suite y al revisor. Haría falta una tercera copia.
+- **`[profile]` también cambia cómo corren los tests.** `overflow-checks`, `debug-assertions` y `panic` cambian conductas que la suite mide. Eso es exactamente lo que la 190 vigila: la configuración que corre los tests.
+
+**La vuelta de eficiencia respeta la guarda y conserva la primera evaluación.** Si el estado de la vuelta cambia algo vigilado, Root no evalúa la vuelta y la fila lleva la primera evaluación.
+No la deja sin veredicto: una fila sin veredicto no cuenta en `n`. Con sin veredicto, un builder que ve una mala Eficiencia podría sacar su fila de la estadística.
+Con la primera evaluación, el cambio de perfil no gana nada. El prompt de la vuelta suma una oración que avisa la regla.
+
+**El brief es `docs/builds/brief-local-197.md`.** Arranca desde Z14 = `2e53dcbc`, en la rama `laptop/tarea-197`. Corre local, por cupo, sin podman. Su mezcla es Z15.
+- Parte 1: la guarda vigila cada `profile.<nombre>` de `Cargo.toml`.
+- Parte 2: `correr_vuelta_eficiencia` corre la guarda antes de la segunda evaluación. `PROMPT_EFICIENCIA` avisa la regla.
+- Parte 3: `track comparar --commit-binario`, de la sección 3.
+
+**La 192 pasa a Z16.** La vuelta 149 la nombró Z15. La 197 no toca `eficiencia.rs` ni `mutacion.rs`, así que las dos se construyen a la vez.
+
+### 3. Hallazgo 2: `track comparar` mezcla versiones. Entra en la 197.
+
+**El código.** `comparar_en` (`src/track/mod.rs:200`) filtra por tarea y config. No mira `commit_binario`.
+En `graft-lector-planes`, `ecc-sonnet` tiene tres filas de Z12 (`28a105ff`) y tres de Z13b (`2f980d70`). Una de Z12 es válida, y por eso `n` da 4.
+
+**Entra en la 197 como Parte 3.** Es chico, no comparte archivos con las Partes 1 y 2, y la medición del criterio 2 lo necesita en la misma mezcla.
+- `--commit-binario <prefijo>` es repetible. Una fila entra si su commit empieza con alguno de los prefijos.
+- La salida suma `commits_binario` por config. Así una mezcla se ve aunque nadie use el flag.
+- **El flag es repetible por una razón.** Si P155 elige a, G28 queda con Z13b y B3 pasa a Z15. Los dos prefijos juntos comparan esas filas, y nada más.
+
+### 4. ¿Siguen valiendo las filas de B3 y G28 para el criterio 2?
+
+**Las filas de B3 no valen.** Su evaluación que cuenta es la de la vuelta, con `[profile.release]` cambiado. Con Z15, esa vuelta se descarta y la fila lleva la primera evaluación.
+- Estimo Eficiencia cerca de 0,11 en la primera evaluación, como las filas de G28 con razón parecida.
+- El global es el promedio de las seis dimensiones medidas. Con Eficiencia en 0,11, el global de B3 baja de 0,856 a cerca de 0,82.
+- Con ese número, G28 (0,851) supera a B3 en global. G28 sigue costando el doble de cupo y cinco veces el tiempo. Cómo pesa cada eje lo decide el comparador de Graft.
+- Es una estimación sobre filas. La primera evaluación no quedó guardada entera en la fila. Por eso hace falta medir de nuevo.
+
+**Las filas de G28 valen, con dos chequeos.** No tienen vuelta, así que la Parte 2 no las toca. La Parte 1 las toca solo si su estado final cambia `[profile]`.
+- **Chequeo 1:** el estado final de las 3 filas de `graft-ad8c3bb5` no tiene `[profile]` distinto de `bootstrap/`. Graft dice que no lo pone. Una razón de compilación de 9 es coherente con eso.
+- **Chequeo 2:** entre `2f980d70` y Z15 no cambia un veredicto sin juez. El diff de Z13b a Z14 toca `revisor.rs`, `revisor_cupo.rs`, `validez.rs`, `oracle/mod.rs`, `cli.rs`, `lib.rs` y `calibra/defectos.rs`. Lo nuevo de `oracle/mod.rs` corre con `--solo-revisor` o `--revisor-cupo`. B3 y G28 corren sin juez y sin revisor.
+
+**Una asimetría queda anotada, sin cambio.** B3 recibe una vuelta de eficiencia con números del evaluador. G28 no la recibe, porque su builder no corre por `r00t corre`.
+Después de la 197, esa vuelta solo puede mejorar el código. Si la ventaja importa para el criterio 2, la decide Graft con el usuario. Es dirección de Graft, no de Root.
+
+### 5. Pregunta para el usuario: P155
+
+**P155. Las filas de B3 inflan Eficiencia con un cambio de `[profile]`. ¿Qué filas miden el criterio 2 después de la 197?**
+
+- **a) Repetir solo B3 con Z15, y conservar G28 con una equivalencia escrita.** *(recomendada)* El orquestador hace los dos chequeos de la sección 4. Si los dos pasan, compara B3 de Z15 con G28 de Z13b, con `--commit-binario` de los dos. Cuesta 0 USD de API, cerca de 2 USD de cupo y cerca de una hora de podman. Si un chequeo falla, sigue con b.
+- **b) Repetir B3 y G28 con Z15.** Los dos lados usan la misma vara, sin equivalencia. Cuesta 0 USD de API, cerca de 6 USD de cupo y cerca de dos horas y media de podman. Pide una ventana de la sesión de Graft.
+- **c) No repetir. Re-evaluar con Z15 los tres estados `final` de B3, que siguen en `~/.cache/root/corridas/`.** Cuesta 0 de cupo y cerca de media hora de podman. Las filas no entran en `runs.jsonl`, así que `track comparar` y `graft comparar` no las ven. B3 pierde además su vuelta de eficiencia legítima.
+
+**Por qué recomiendo a.** La 197 no cambia nada de lo que G28 midió, si su perfil no cambió. Repetir G28 cuesta dos horas de podman y una ventana de Graft para un resultado igual.
+El precedente es la vuelta 149: Z13 y Z13b se dieron por equivalentes en F2P tras leer su diff.
+
+### 6. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Qué falta |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Sin cambio desde la vuelta 149. Falta la F2P de D5, el ajuste y la 192. |
+| 2. Graft | **En medición** | B3 no vale: su Eficiencia sale de un cambio de perfil. Falta la 197 y la respuesta de P155. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 tras Z14. Se repite tras Z15. |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | La medición del criterio 2 queda fijada por P155. |
+
+### 7. Notas al pasar, sin acción en esta vuelta
+
+- **La vuelta de instalación tiene el mismo hueco.** Si su estado cambia algo vigilado, la segunda evaluación sale sin veredicto y la fila no cuenta en `n`. Prioridad 3. Entra la próxima vez que una tarea toque `corrida.rs` fuera de la 197.
+- **Una fila cortada por la guarda en la primera evaluación no cuenta en `n`.** El builder no ve su puntaje antes, así que no la elige. Queda como límite escrito.
+- **`codegraph` no está inicializado en este worktree.** El brief pide `grep -w` si falta.
+
+### 8. Pasos del orquestador
+
+1. Commitear esta vuelta y el brief de la 197.
+2. Lanzar el builder de la 197 desde Z14 = `2e53dcbc`, en `laptop/tarea-197`, local y por cupo.
+3. Pasar a Graft los dos hallazgos y su veredicto: el 1 es real y lo cierra la 197; el 2 entra en la 197 como `--commit-binario`. Pedir a Graft el chequeo 1 de la sección 4 sobre sus 3 estados finales, con `grep -c '^\[profile'` y el mismo conteo en `bootstrap/`.
+4. Seguir la F2P de D5 con Z13b mientras se construye la 197. El orden de podman de la vuelta 149 no cambia.
+5. Con el informe de la 197, correr la suite con podman. Si sale verde, mezclar como Z15, congelar el binario y anotar su sha. Repetir `sin_mmorch.py`.
+6. Esperar la respuesta de P155.
+   - **Con a:** hacer el chequeo 2 con `git diff 2f980d70 <Z15> -- src/oracle src/corre`. Correr 3 filas de B3 con Z15, sin juez. Comparar con `r00t track comparar --a ecc-sonnet --b graft-ad8c3bb5 --tarea graft-lector-planes --commit-binario <Z15> --commit-binario 2f980d70`. Pasar el resultado a Graft.
+   - **Con b:** correr 3 filas de B3 con Z15. Dar a Graft una ventana de podman para 3 filas de G28 con Z15. Comparar con `--commit-binario <Z15>`.
+   - **Con c:** correr `r00t evaluar` con Z15 sobre los tres `final` de B3, sin juez. Anotar los tres veredictos en el registro y pasarlos a Graft.
+7. Las filas viejas de B3 quedan en `runs.jsonl` sin cambio. `--commit-binario` las deja afuera.
+8. Seguir los pasos 7 a 13 de la vuelta 149. La 192 se mezcla como Z16.
