@@ -591,7 +591,7 @@ pub enum TrackAccion {
         #[arg(long)]
         tarea: Option<String>,
     },
-    /// Compara dos corridas de una tarea.
+    /// Compara dos corridas de una tarea. Con `--commit-binario` solo cuentan las filas de esos commits.
     Comparar {
         #[arg(long)]
         a: String,
@@ -599,6 +599,9 @@ pub enum TrackAccion {
         b: String,
         #[arg(long)]
         tarea: String,
+        /// Prefijo hexadecimal (minúscula, 7 caracteres o más) del commit del binario. Repetible.
+        #[arg(long = "commit-binario")]
+        commit_binario: Vec<String>,
     },
 }
 

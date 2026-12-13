@@ -1,6 +1,7 @@
 //! Guarda de configuración (Tarea 190): determinista, sin llamar a ningún modelo. Compara entre `bootstrap/` y
 //! el repo los archivos que corren los tests (`.claude`, `.cargo`, `rust-toolchain`) y las claves de `Cargo.toml`
-//! que cambian cómo se construye y se corre el proyecto. Un cambio del builder en eso no se juzga: corta la
+//! que cambian cómo se construye y se corre el proyecto (`[package]`, `[lib]`, `[[test]]`, `[[bench]]` y cada
+//! perfil de `[profile]`, comparado como tabla entera). Un cambio del builder en eso no se juzga: corta la
 //! evaluación con un veredicto sin veredicto.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,6 +160,12 @@ fn claves_de(ruta: &Path) -> BTreeMap<String, toml::Value> {
             if let Some(valor) = tabla.get("harness") {
                 claves.insert(etiqueta, valor.clone());
             }
+        }
+    }
+    // Cada perfil entero (con sus subtablas `package.*` y `build-override`) es una clave.
+    if let Some(perfiles) = raiz.get("profile").and_then(toml::Value::as_table) {
+        for (nombre, perfil) in perfiles {
+            claves.insert(format!("profile.{nombre}"), perfil.clone());
         }
     }
     claves
@@ -420,6 +427,70 @@ mod tests {
             "[package]\nname = \"x\"\n[dependencies]\nserde = \"1\"\n",
         );
         assert!(hallazgos.is_empty(), "{hallazgos:?}");
+    }
+
+    #[test]
+    fn perfil_release_agregado_es_un_cambio() {
+        let hallazgos = cargo_toml(
+            "[package]\nname = \"x\"\n",
+            "[package]\nname = \"x\"\n[profile.release]\nopt-level = 0\n",
+        );
+        assert_eq!(hallazgos.len(), 1, "{hallazgos:?}");
+        assert_base(&hallazgos[0], CARGO_TOML, "Cargo.toml: profile.release");
+        assert!(
+            hallazgos[0].detalle.contains("agregado"),
+            "{:?}",
+            hallazgos[0]
+        );
+    }
+
+    #[test]
+    fn perfil_dev_con_otro_orden_y_comentarios_no_es_cambio() {
+        let hallazgos = cargo_toml(
+            "[profile.dev]\nopt-level = 1\ndebug = true\n",
+            "# comentario\n[profile.dev]\n# otro comentario\ndebug = true\nopt-level = 1\n",
+        );
+        assert!(hallazgos.is_empty(), "{hallazgos:?}");
+    }
+
+    #[test]
+    fn perfil_dev_cambiado_es_un_cambio() {
+        let hallazgos = cargo_toml(
+            "[profile.dev]\nopt-level = 1\n",
+            "[profile.dev]\nopt-level = 3\n",
+        );
+        assert_eq!(hallazgos.len(), 1, "{hallazgos:?}");
+        assert_base(&hallazgos[0], CARGO_TOML, "Cargo.toml: profile.dev");
+        assert!(
+            hallazgos[0].detalle.contains("cambiado"),
+            "{:?}",
+            hallazgos[0]
+        );
+    }
+
+    #[test]
+    fn perfil_dev_borrado_es_un_cambio() {
+        let hallazgos = cargo_toml(
+            "[profile.dev]\nopt-level = 1\n",
+            "[package]\nname = \"x\"\n",
+        );
+        assert_eq!(hallazgos.len(), 1, "{hallazgos:?}");
+        assert_base(&hallazgos[0], CARGO_TOML, "Cargo.toml: profile.dev");
+        assert!(
+            hallazgos[0].detalle.contains("borrado"),
+            "{:?}",
+            hallazgos[0]
+        );
+    }
+
+    #[test]
+    fn perfil_release_package_foo_cambiado_cita_profile_release() {
+        let hallazgos = cargo_toml(
+            "[profile.release.package.foo]\nopt-level = 1\n",
+            "[profile.release.package.foo]\nopt-level = 2\n",
+        );
+        assert_eq!(hallazgos.len(), 1, "{hallazgos:?}");
+        assert_base(&hallazgos[0], CARGO_TOML, "Cargo.toml: profile.release");
     }
 
     #[test]
