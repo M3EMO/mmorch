@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
+
+use crate::oracle::revisor::FocosRevisor;
 
 /// Root: evalúa el valor de un proyecto y rutea trabajo entre modelos.
 #[derive(Debug, Parser)]
@@ -312,6 +314,21 @@ pub enum OraculoAccion {
         /// Revisa también los trozos que el ruteo normal saltaría. Implica `--revisor`.
         #[arg(long)]
         revisor_todo: bool,
+        /// Corre solo el revisor de código sobre los trozos de impacto medio y alto. No corre tests, mutación,
+        /// sondas, juez de rúbricas ni contenedores. Sus dimensiones quedan sin veredicto.
+        #[arg(long)]
+        solo_revisor: bool,
+        /// Focos de cada trozo de impacto medio y alto: `ruteo` (el de siempre), `general` (un foco) o `cuatro`
+        /// (los cuatro focos). Exige `--solo-revisor`.
+        #[arg(long, value_enum, default_value_t = FocosRevisorArg::Ruteo, requires = "solo_revisor")]
+        revisor_focos: FocosRevisorArg,
+        /// Revisor por cupo: lee las respuestas de `<dir>/respuestas/` y deja los pedidos sin respuesta en
+        /// `<dir>/pedidos/`. Con pedidos pendientes, sale con 4. Exige `--solo-revisor`.
+        #[arg(long, requires = "solo_revisor")]
+        revisor_cupo: Option<PathBuf>,
+        /// Alias del modelo que va en cada pedido del cupo. Exige `--revisor-cupo`.
+        #[arg(long, default_value = "haiku", requires = "revisor_cupo")]
+        revisor_cupo_modelo: String,
     },
     /// Arma el informe del PM: la decisión, su regla, lo que falta y qué arreglar primero.
     Informe {
@@ -366,6 +383,11 @@ pub enum OraculoAccion {
     },
     /// Mide si el juicio de Root coincide con resultados conocidos (Tarea 12b). Con `--preparar-ciego`,
     /// arma los paquetes a ciegas de `--fuentes` en `casos/ciego/`.
+    #[command(group(
+        ArgGroup::new("revisor_de_calibracion")
+            .args(["revisor", "revisor_todo", "solo_revisor"])
+            .multiple(true)
+    ))]
     Validar {
         /// Carpeta de casos: `orden.toml`, `defectos.toml` y `ciego/`.
         #[arg(long)]
@@ -389,8 +411,26 @@ pub enum OraculoAccion {
         #[arg(long)]
         revisor_todo: bool,
         /// Mide el revisor y escribe `calibracion-revisor.json` en `ROOT_HOME`. Sin `--preparar-ciego`.
-        #[arg(long, conflicts_with = "preparar_ciego")]
+        #[arg(
+            long,
+            conflicts_with = "preparar_ciego",
+            requires = "revisor_de_calibracion"
+        )]
         calibrar_revisor: bool,
+        /// Mide solo el revisor de código: las evaluaciones corren con `--solo-revisor` y el orden, el recall
+        /// general, el acuerdo y los kappas salen sin medir. No lee los paquetes a ciegas.
+        #[arg(long)]
+        solo_revisor: bool,
+        /// Focos de cada trozo de impacto medio y alto: `ruteo`, `general` o `cuatro`. Exige `--solo-revisor`.
+        #[arg(long, value_enum, default_value_t = FocosRevisorArg::Ruteo, requires = "solo_revisor")]
+        revisor_focos: FocosRevisorArg,
+        /// Revisor por cupo: lee las respuestas de `<dir>/respuestas/` y deja los pedidos sin respuesta en
+        /// `<dir>/pedidos/`. Con pedidos pendientes, sale con 4. Exige `--solo-revisor`.
+        #[arg(long, requires = "solo_revisor")]
+        revisor_cupo: Option<PathBuf>,
+        /// Alias del modelo que va en cada pedido del cupo. Exige `--revisor-cupo`.
+        #[arg(long, default_value = "haiku", requires = "revisor_cupo")]
+        revisor_cupo_modelo: String,
     },
     /// Audita un repo con el juez de Root y el reporte de gitleaks. Escribe la auditoría en `--salida`.
     Auditar {
@@ -454,6 +494,24 @@ pub enum OraculoAccion {
 pub enum DefectoInyectable {
     Comportamiento,
     Literal,
+}
+
+/// Focos del revisor que acepta `--revisor-focos`. Espejo de `oracle::revisor::FocosRevisor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FocosRevisorArg {
+    Ruteo,
+    General,
+    Cuatro,
+}
+
+impl From<FocosRevisorArg> for FocosRevisor {
+    fn from(arg: FocosRevisorArg) -> Self {
+        match arg {
+            FocosRevisorArg::Ruteo => FocosRevisor::Ruteo,
+            FocosRevisorArg::General => FocosRevisor::General,
+            FocosRevisorArg::Cuatro => FocosRevisor::Cuatro,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1357,6 +1415,171 @@ mod tests {
     }
 
     #[test]
+    fn oraculo_evaluar_solo_revisor_parsea_en_falso_por_defecto() {
+        let cli =
+            Cli::try_parse_from(["r00t", "oraculo", "evaluar", "--tarea", "t", "--repo", "r"])
+                .expect("oraculo evaluar parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { solo_revisor, .. },
+            } => assert!(!solo_revisor),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_evaluar_solo_revisor_parsea() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+        ])
+        .expect("oraculo evaluar --solo-revisor parsea");
+        match cli.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { solo_revisor, .. },
+            } => assert!(solo_revisor),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_validar_solo_revisor_parsea_en_falso_por_defecto_y_con_la_opcion() {
+        let por_defecto = Cli::try_parse_from(["r00t", "oraculo", "validar", "--casos", "c"])
+            .expect("oraculo validar parsea");
+        match por_defecto.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { solo_revisor, .. },
+            } => assert!(!solo_revisor),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+        let con = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+        ])
+        .expect("oraculo validar --solo-revisor parsea");
+        match con.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { solo_revisor, .. },
+            } => assert!(solo_revisor),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_revisor_focos_general_parsea_con_solo_revisor() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+            "--revisor-focos",
+            "general",
+        ])
+        .expect("evaluar --solo-revisor --revisor-focos general parsea");
+        match evaluar.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { revisor_focos, .. },
+            } => assert_eq!(revisor_focos, FocosRevisorArg::General),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+            "--revisor-focos",
+            "general",
+        ])
+        .expect("validar --solo-revisor --revisor-focos general parsea");
+        match validar.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { revisor_focos, .. },
+            } => assert_eq!(revisor_focos, FocosRevisorArg::General),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_revisor_focos_sin_solo_revisor_clap_lo_rechaza() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--revisor-focos",
+            "general",
+        ])
+        .expect_err("--revisor-focos exige --solo-revisor en evaluar");
+        assert_eq!(evaluar.kind(), ErrorKind::MissingRequiredArgument);
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--revisor-focos",
+            "cuatro",
+        ])
+        .expect_err("--revisor-focos exige --solo-revisor en validar");
+        assert_eq!(validar.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn oraculo_revisor_focos_por_defecto_es_ruteo() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+        ])
+        .expect("evaluar --solo-revisor parsea");
+        match evaluar.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { revisor_focos, .. },
+            } => assert_eq!(revisor_focos, FocosRevisorArg::Ruteo),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+        ])
+        .expect("validar --solo-revisor parsea");
+        match validar.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { revisor_focos, .. },
+            } => assert_eq!(revisor_focos, FocosRevisorArg::Ruteo),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
     fn oraculo_evaluar_revisor_parsea_en_falso_por_defecto() {
         let cli =
             Cli::try_parse_from(["r00t", "oraculo", "evaluar", "--tarea", "t", "--repo", "r"])
@@ -1474,12 +1697,53 @@ mod tests {
             "--casos",
             "x",
             "--calibrar-revisor",
+            "--revisor",
             "--preparar-ciego",
             "--fuentes",
             "fuentes.toml",
         ])
         .expect_err("--calibrar-revisor y --preparar-ciego no conviven");
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_sin_ningun_revisor_clap_lo_rechaza() {
+        let error = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "x",
+            "--calibrar-revisor",
+        ])
+        .expect_err("--calibrar-revisor exige un revisor");
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn oraculo_validar_calibrar_revisor_parsea_con_cada_revisor() {
+        for revisor in ["--revisor", "--revisor-todo", "--solo-revisor"] {
+            let cli = Cli::try_parse_from([
+                "r00t",
+                "oraculo",
+                "validar",
+                "--casos",
+                "x",
+                "--calibrar-revisor",
+                revisor,
+            ])
+            .unwrap_or_else(|e| panic!("{revisor} debe bastar con --calibrar-revisor: {e}"));
+            match cli.comando {
+                Comando::Oraculo {
+                    accion:
+                        OraculoAccion::Validar {
+                            calibrar_revisor, ..
+                        },
+                } => assert!(calibrar_revisor, "{revisor}"),
+                otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1548,5 +1812,153 @@ mod tests {
             } => assert!(!reusar_veredictos),
             otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
         }
+    }
+
+    // --- Tarea 195, parte 3: `--revisor-cupo` y `--revisor-cupo-modelo` ---
+
+    #[test]
+    fn oraculo_revisor_cupo_sin_solo_revisor_clap_lo_rechaza() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--revisor-cupo",
+            "d",
+        ])
+        .expect_err("--revisor-cupo exige --solo-revisor en evaluar");
+        assert_eq!(evaluar.kind(), ErrorKind::MissingRequiredArgument);
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--revisor-cupo",
+            "d",
+        ])
+        .expect_err("--revisor-cupo exige --solo-revisor en validar");
+        assert_eq!(validar.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn oraculo_revisor_cupo_con_solo_revisor_parsea_en_evaluar_y_validar() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+            "--revisor-cupo",
+            "d",
+        ])
+        .expect("evaluar --solo-revisor --revisor-cupo parsea");
+        match evaluar.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Evaluar { revisor_cupo, .. },
+            } => assert_eq!(revisor_cupo, Some(PathBuf::from("d"))),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+            "--revisor-cupo",
+            "d",
+        ])
+        .expect("validar --solo-revisor --revisor-cupo parsea");
+        match validar.comando {
+            Comando::Oraculo {
+                accion: OraculoAccion::Validar { revisor_cupo, .. },
+            } => assert_eq!(revisor_cupo, Some(PathBuf::from("d"))),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_revisor_cupo_modelo_por_defecto_es_haiku() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+            "--revisor-cupo",
+            "d",
+        ])
+        .expect("parsea");
+        match evaluar.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Evaluar {
+                        revisor_cupo_modelo,
+                        ..
+                    },
+            } => assert_eq!(revisor_cupo_modelo, "haiku"),
+            otro => panic!("se esperaba oraculo evaluar, llegó {otro:?}"),
+        }
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+            "--revisor-cupo",
+            "d",
+        ])
+        .expect("parsea");
+        match validar.comando {
+            Comando::Oraculo {
+                accion:
+                    OraculoAccion::Validar {
+                        revisor_cupo_modelo,
+                        ..
+                    },
+            } => assert_eq!(revisor_cupo_modelo, "haiku"),
+            otro => panic!("se esperaba oraculo validar, llegó {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn oraculo_revisor_cupo_modelo_sin_revisor_cupo_clap_lo_rechaza() {
+        let evaluar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "evaluar",
+            "--tarea",
+            "t",
+            "--repo",
+            "r",
+            "--solo-revisor",
+            "--revisor-cupo-modelo",
+            "sonnet",
+        ])
+        .expect_err("--revisor-cupo-modelo exige --revisor-cupo en evaluar");
+        assert_eq!(evaluar.kind(), ErrorKind::MissingRequiredArgument);
+        let validar = Cli::try_parse_from([
+            "r00t",
+            "oraculo",
+            "validar",
+            "--casos",
+            "c",
+            "--solo-revisor",
+            "--revisor-cupo-modelo",
+            "sonnet",
+        ])
+        .expect_err("--revisor-cupo-modelo exige --revisor-cupo en validar");
+        assert_eq!(validar.kind(), ErrorKind::MissingRequiredArgument);
     }
 }

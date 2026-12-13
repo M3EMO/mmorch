@@ -2982,7 +2982,8 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "revisado",
         "saltado_por_impacto",
         "saltado_por_mutacion",
-        "saltado_por_tope"
+        "saltado_por_tope",
+        "saltado_por_fallo"
       ]
     },
     "ExtractoGuardado": {
@@ -7208,7 +7209,8 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "revisado",
         "saltado_por_impacto",
         "saltado_por_mutacion",
-        "saltado_por_tope"
+        "saltado_por_tope",
+        "saltado_por_fallo"
       ]
     },
     "ExtractoGuardado": {

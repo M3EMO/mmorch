@@ -113,6 +113,9 @@ fn oraculo_home_evaluar_y_llamadas_escriben_solo_en_su_home() {
         target: Target::Ninguno,
         revisor: false,
         revisor_todo: false,
+        solo_revisor: false,
+        revisor_focos: root::oracle::revisor::FocosRevisor::Ruteo,
+        revisor_cupo: None,
     };
     let _ = evaluar(repo.path(), &tarea, &opciones);
     let despues = gates(b.path());
