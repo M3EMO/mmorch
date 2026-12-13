@@ -30,7 +30,7 @@ Base Z14 = `2e53dcb`, rama `laptop/tarea-197`. Sin push.
 
 `ROOT_SIN_PODMAN=1 tools/test-seguro.sh`: 4755 passed, 0 failed. La corrida con podman queda para el orquestador.
 
-El hook de commit no falló por tiempo en ninguna parte, así que no hubo reintento.
+El hook falló una vez en el commit del informe, en `--test red_builder`. Pasó al reintentar sin cambios. Es el reintento único que pide el pedido; no lo investigué.
 
 ## 5. Qué quedó sin probar
 
