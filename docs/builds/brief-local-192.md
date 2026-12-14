@@ -10,20 +10,20 @@ El contrato del proyecto vive en `GOAL.md`. Sus invariantes mandan sobre todo lo
 
 ## Sección 0. Datos que el orquestador completa antes de lanzar
 
-El orquestador junta estos datos a 0 USD, con el `r00t` de Z12. Sin ellos, esta tarea no arranca.
+El orquestador junta estos datos a 0 USD, con el `r00t` de Z15 (`6c79f33c`). Sin ellos, esta tarea no arranca.
 
 | Dato | Cómo | Valor |
 |---|---|---|
-| Base | `laptop/base-192` = Z12 (`752794bc`) más un commit con los fixtures de abajo | *(sha)* |
-| R4: fixture de chrono | `listado.json` y `outcomes-<n>.json` de la evidencia de `validar` sobre chrono-557bcd5f44, lado bug. Van a `tests/fixtures/mutacion/chrono-557b/`. Traen nombres de mutantes, no nombres de tests | *(sí o no)* |
-| R4: el mutante pedido | El nombre que Root pidió y el texto más parecido del reporte | *(dos líneas)* |
-| R5: lista de mutantes | `cargo mutants --list --json` en el lado bug de toml-9aacd69aa2, tracing-5cd4b57142, clap-58b0c504d8 y clap-e962ad8ce6 | *(pares con un mutante de cuerpo cuyo span cubre la línea del defecto)* |
-| R5: entra | Sí, si la fila anterior da 2 pares o más. Si da menos, la Parte 2 no se construye | *(sí o no)* |
-| R5: fixture | Las entradas de esos mutantes, con su `span` completo, en `tests/fixtures/mutacion/cuerpo/` | *(sí o no)* |
+| Base | `laptop/base-192` = Z15 (`6c79f33c`) más un commit con los fixtures de abajo | `3fbade08` |
+| R4: fixture de chrono | `listado.json` y `outcomes-<n>.json` de la evidencia de `validar` sobre chrono-557bcd5f44, lado bug. Van a `tests/fixtures/mutacion/chrono-557b/`. Traen nombres de mutantes, no nombres de tests | Sí. Son `listado.json` (4770 mutantes) y `outcomes-1.json` (28 resultados). Los 343 nombres de función de los diffs existen en el repo visible |
+| R4: el mutante pedido | Pedido: `src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with Some(Default::default())`. Más parecido en el reporte: `src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with None`. El listado trae los dos nombres exactos. El reporte trae 15 mutantes fuera de la muestra. El lado control falla igual con un mutante de `tz_info` |
+| R5: lista de mutantes | `cargo mutants --list --json` en el lado bug de toml-9aacd69aa2, tracing-5cd4b57142, clap-58b0c504d8 y clap-e962ad8ce6 | *toml-9aacd69aa2 y clap-e962ad8ce6. tracing-5cd4b57142 y clap-58b0c504d8 no tienen ese mutante |
+| R5: entra | Sí, si la fila anterior da 2 pares o más. Si da menos, la Parte 2 no se construye | Sí |
+| R5: fixture | Las entradas de esos mutantes, con su `span` completo, en `tests/fixtures/mutacion/cuerpo/` | Sí: `toml-9aacd69aa2.json` y `clap-e962ad8ce6.json` |
 
 ## Base, rama y roles
 
-- **Arrancá desde `laptop/base-192`.** Es Z12 más el commit de fixtures del orquestador.
+- **Arrancá desde `laptop/base-192`.** Es Z15 más el commit de fixtures del orquestador.
 - Trabajá en una rama nueva: `laptop/tarea-192`.
 - **Esta tarea se construye en Colab,** en un runtime high-mem, como el usuario `builder`, sin uid 0. El hook de pre-commit corre la suite entera.
 - **La Tarea 195 puede construirse a la vez.** Toca el revisor, `validez.rs` y la CLI. Esta tarea no toca esos archivos.
@@ -42,7 +42,7 @@ El orquestador junta estos datos a 0 USD, con el `r00t` de Z12. Sin ellos, esta 
 
 Root mide su validez sobre 13 pares de D4. Z9 encuentra 5 de 13 pares sin juez.
 Dos pares más pueden caer con arreglos de la mutación, sin gastar API:
-- **chrono-557bcd5f44:** Pruebas sale sin veredicto con "el reporte no trae el mutante pedido". El mutante pedido es `delete !` en la línea 368, la línea del defecto.
+- **chrono-557bcd5f44:** Pruebas sale sin veredicto con "el reporte no trae el mutante pedido". Con Z12, el mutante pedido era `delete !` en la línea 368. Con Z15, el pedido es otro mutante de `unix.rs:108`. La Sección 0 trae los dos nombres.
 - **toml-9aacd69aa2 y tracing-5cd4b57142:** Pruebas da "el cambio no tiene código que mutar". cargo-mutants pone el mutante "reemplazar el cuerpo" en la línea de la firma. `dentro_del_cambio` mira solo esa línea, y el defecto está una o dos líneas abajo.
 Aparte, una suspensión de la laptop entró en una corrida de Eficiencia. La mediana la absorbió, pero Root no la vio.
 
@@ -114,8 +114,8 @@ Aparte, una suspensión de la laptop entró en una corrida de Eficiencia. La med
 ## Invariantes
 
 - **Ninguna huella de calibración cambia.** No subas `version_de_sondas`. Si una huella sube, detenete y anotalo.
-- **La Parte 2 actúa solo en el caso "el cambio no tiene código que mutar".** Toda otra muestra sale igual que en Z12.
-- **La Parte 3 no cambia nada sin suspensión.** Sin salto de relojes, Eficiencia sale igual que en Z12.
+- **La Parte 2 actúa solo en el caso "el cambio no tiene código que mutar".** Toda otra muestra sale igual que en Z15.
+- **La Parte 3 no cambia nada sin suspensión.** Sin salto de relojes, Eficiencia sale igual que en Z15.
 - **El esquema del veredicto no cambia.** Los avisos y los motivos son texto.
 - **El revisor de la Tarea 193 no cambia.** Un mutante de cuerpo no cuenta como "la mutación alcanza" una línea cambiada, porque su línea es la de la firma. Si tu cambio altera ese cálculo, detenete y anotalo.
 - **Sin dependencias nuevas.**
