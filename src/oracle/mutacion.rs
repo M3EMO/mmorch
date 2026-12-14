@@ -775,17 +775,63 @@ pub fn mutantes_muertos(
         .collect()
 }
 
-/// Mutantes del listado, en orden de ejecución. Cada entrada trae el `name` que muestra `--list`.
+/// Mutantes del listado, en orden de ejecución. Cada entrada trae el `name` que muestra `--list` y, si
+/// el listado lo trae, su archivo, su género y su span.
 #[derive(Deserialize)]
 struct ItemListado {
     name: String,
+    #[serde(default)]
+    file: String,
+    #[serde(default)]
+    genre: String,
+    #[serde(default)]
+    span: Option<SpanListado>,
 }
 
-/// Nombres de los mutantes del listado JSON de `cargo mutants --list --json`, en orden.
-fn leer_listado(stdout: &str) -> Result<Vec<String>, String> {
-    let items: Vec<ItemListado> = serde_json::from_str(stdout)
-        .map_err(|e| format!("listado ilegible: {}", motivo_json(&e)))?;
-    Ok(items.into_iter().map(|i| i.name).collect())
+/// Span de un mutante del listado. `end` puede faltar: sin él no se supone el fin del mutante.
+#[derive(Deserialize)]
+struct SpanListado {
+    #[serde(default)]
+    start: Option<LineaListado>,
+    #[serde(default)]
+    end: Option<LineaListado>,
+}
+
+/// Línea de un extremo del span del listado.
+#[derive(Deserialize)]
+struct LineaListado {
+    line: u32,
+}
+
+/// Mutantes del listado JSON de `cargo mutants --list --json`, en orden de ejecución, con sus campos.
+fn leer_listado_completo(stdout: &str) -> Result<Vec<ItemListado>, String> {
+    serde_json::from_str(stdout).map_err(|e| format!("listado ilegible: {}", motivo_json(&e)))
+}
+
+/// Mutantes de cuerpo ("reemplaza el cuerpo entero", género `FnValue`) del listado cuyo span cubre alguna
+/// línea cambiada. Devuelve el nombre y la primera línea cambiada que cubre su span, en orden del listado.
+/// Un mutante sin `span.end` no entra: no se supone el fin.
+fn mutantes_de_cuerpo(
+    items: &[ItemListado],
+    cambios: &BTreeMap<String, Vec<(u32, u32)>>,
+) -> Vec<(String, u32)> {
+    items
+        .iter()
+        .filter(|item| item.genre == "FnValue")
+        .filter_map(|item| {
+            let span = item.span.as_ref()?;
+            let inicio = span.start.as_ref()?.line;
+            let fin = span.end.as_ref()?.line;
+            let rangos = cambios.get(&item.file)?;
+            // Primera línea cambiada del span: el mínimo de `max(desde, inicio)` sobre los rangos que se solapan.
+            let primera = rangos
+                .iter()
+                .filter(|&&(desde, hasta)| desde <= fin && inicio <= hasta)
+                .map(|&(desde, _)| desde.max(inicio))
+                .min()?;
+            Some((item.name.clone(), primera))
+        })
+        .collect()
 }
 
 thread_local! {
@@ -1190,10 +1236,11 @@ fn medir_mutantes(
         return desde_sonda(sin_veredicto(DIMENSION, base));
     };
     guardar_en_evidencia(json, |_| ARCHIVO_LISTADO.to_string());
-    let nombres = match leer_listado(json) {
-        Ok(nombres) => nombres,
+    let items = match leer_listado_completo(json) {
+        Ok(items) => items,
         Err(motivo) => return desde_sonda(sin_veredicto(DIMENSION, motivo)),
     };
+    let nombres: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
     if nombres.is_empty() {
         return desde_sonda(ResultadoSonda {
             dimension: DIMENSION,
@@ -1202,16 +1249,24 @@ fn medir_mutantes(
             hallazgos: Vec::new(),
         });
     }
+    // Mutantes de cuerpo elegidos (nombre y primera línea cambiada). Solo entran si ningún mutante cae por línea.
+    let mut cuerpo: Vec<(String, u32)> = Vec::new();
     let nombres = match cambios {
         Some(c) => {
             let dentro: Vec<String> = nombres
-                .into_iter()
+                .iter()
                 .filter(|n| dentro_del_cambio(n, c))
+                .cloned()
                 .collect();
             if dentro.is_empty() {
-                return desde_sonda(sin_veredicto(DIMENSION, MOTIVO_SIN_CODIGO_CAMBIO));
+                cuerpo = mutantes_de_cuerpo(&items, c);
+                if cuerpo.is_empty() {
+                    return desde_sonda(sin_veredicto(DIMENSION, MOTIVO_SIN_CODIGO_CAMBIO));
+                }
+                cuerpo.iter().map(|(n, _)| n.clone()).collect()
+            } else {
+                dentro
             }
-            dentro
         }
         None => nombres,
     };
@@ -1271,6 +1326,15 @@ fn medir_mutantes(
     if resultado.sonda.valor.is_some() && total > max {
         resultado.truncado = true;
         resultado.total_conocido = Some(total);
+    }
+    // Un vivo de cuerpo se ubica en la primera línea cambiada que cubre su span, no en la del nombre.
+    for hallazgo in resultado.sonda.hallazgos.iter_mut() {
+        if let Some((_, linea)) = cuerpo.iter().find(|(n, _)| *n == hallazgo.cita) {
+            hallazgo.linea = *linea;
+            hallazgo.detalle = format!(
+                "{DETALLE_VIVO} (mutante de cuerpo: reemplaza el cuerpo entero de la función)"
+            );
+        }
     }
     resultado
 }
@@ -3430,5 +3494,154 @@ mod tests {
         );
         assert_eq!(archivo_y_linea("sin_formato"), ("sin_formato", 0));
         assert_eq!(archivo_y_linea("src/a.rs:x:1: replace"), ("src/a.rs", 0));
+    }
+
+    /// Listado de `cargo mutants --list --json` de un mutante de cuerpo de toml_edit (span 18..21).
+    const LISTADO_TOML: &str =
+        include_str!("../../tests/fixtures/mutacion/cuerpo/toml-9aacd69aa2.json");
+    /// Listado de un mutante de cuerpo de clap (span 2808..2918).
+    const LISTADO_CLAP: &str =
+        include_str!("../../tests/fixtures/mutacion/cuerpo/clap-e962ad8ce6.json");
+    const NOMBRE_TOML: &str = "src/ser/pretty.rs:18:9: replace <impl crate::visit_mut::VisitMut for Pretty>::visit_table_mut with ()";
+    const NOMBRE_CLAP: &str =
+        "src/build/app/mod.rs:2808:9: replace App<'help>::_check_help_and_version with ()";
+
+    fn cuerpo_de(listado: &str) -> Vec<ItemListado> {
+        leer_listado_completo(listado).expect("el listado es legible")
+    }
+
+    /// Entrada de listado como la de `cargo mutants --list --json`. Sin `fin`, el span no trae `end`.
+    fn entrada_listado(
+        nombre: &str,
+        archivo: &str,
+        genero: &str,
+        inicio: u32,
+        fin: Option<u32>,
+    ) -> serde_json::Value {
+        let mut span = serde_json::json!({"start": {"line": inicio, "column": 1}});
+        if let Some(f) = fin {
+            span["end"] = serde_json::json!({"line": f, "column": 1});
+        }
+        serde_json::json!({"name": nombre, "file": archivo, "genre": genero, "span": span})
+    }
+
+    #[test]
+    fn mutacion_cuerpo_toml_entra_con_una_linea_de_su_span() {
+        let items = cuerpo_de(LISTADO_TOML);
+        let r = mutantes_de_cuerpo(&items, &cambio_en("src/ser/pretty.rs", 19, 19));
+        assert_eq!(r, vec![(NOMBRE_TOML.to_string(), 19)]);
+    }
+
+    #[test]
+    fn mutacion_cuerpo_toml_toma_la_primera_linea_cambiada_del_span() {
+        let items = cuerpo_de(LISTADO_TOML);
+        let r = mutantes_de_cuerpo(&items, &cambio_en("src/ser/pretty.rs", 18, 21));
+        assert_eq!(r, vec![(NOMBRE_TOML.to_string(), 18)]);
+    }
+
+    #[test]
+    fn mutacion_cuerpo_toml_fuera_del_span_o_de_otro_archivo_no_entra() {
+        let items = cuerpo_de(LISTADO_TOML);
+        assert!(mutantes_de_cuerpo(&items, &cambio_en("src/ser/pretty.rs", 17, 17)).is_empty());
+        assert!(mutantes_de_cuerpo(&items, &cambio_en("src/ser/pretty.rs", 22, 22)).is_empty());
+        assert!(mutantes_de_cuerpo(&items, &cambio_en("src/otro.rs", 19, 19)).is_empty());
+    }
+
+    #[test]
+    fn mutacion_cuerpo_clap_usa_el_span_largo_con_fin_inclusivo() {
+        let items = cuerpo_de(LISTADO_CLAP);
+        let dentro = mutantes_de_cuerpo(&items, &cambio_en("src/build/app/mod.rs", 2900, 2900));
+        assert_eq!(dentro, vec![(NOMBRE_CLAP.to_string(), 2900)]);
+        let en_el_fin = mutantes_de_cuerpo(&items, &cambio_en("src/build/app/mod.rs", 2918, 2918));
+        assert_eq!(en_el_fin, vec![(NOMBRE_CLAP.to_string(), 2918)]);
+        let fuera = mutantes_de_cuerpo(&items, &cambio_en("src/build/app/mod.rs", 2919, 2919));
+        assert!(fuera.is_empty(), "{fuera:?}");
+    }
+
+    #[test]
+    fn mutacion_cuerpo_no_suma_mutantes_si_hay_mutante_por_linea_dentro_del_cambio() {
+        let por_linea = "src/a.rs:9:5: replace x -> u8 with 0";
+        let cuerpo = "src/a.rs:5:1: replace f -> u8 with 0";
+        let listado = listado_completo(vec![
+            entrada_listado(por_linea, "src/a.rs", "BinaryOperator", 9, Some(9)),
+            entrada_listado(cuerpo, "src/a.rs", "FnValue", 5, Some(20)),
+        ]);
+        let ej = con_listado_y_corrida(listado, corrida_de(&[por_linea]));
+        let cambios = cambio_en("src/a.rs", 9, 9);
+        let r = sonda_mutacion_en(&ej, &tarea_pruebas(10), Some(&cambios));
+        assert_eq!(r.muestra, 1, "{:?}", r.sonda.motivo);
+        let cmds = corridas(&ej);
+        assert_eq!(cmds.len(), 1, "{cmds:?}");
+        assert!(
+            cmds[0].contains(&filtro_de(&[por_linea.to_string()])),
+            "{}",
+            cmds[0]
+        );
+        assert!(!cmds[0].contains("src/a.rs:5:1"), "{}", cmds[0]);
+    }
+
+    #[test]
+    fn mutacion_cuerpo_sin_span_end_o_de_otro_genero_no_entra() {
+        let sin_fin = listado_completo(vec![entrada_listado(
+            NOMBRE_TOML,
+            "src/ser/pretty.rs",
+            "FnValue",
+            18,
+            None,
+        )]);
+        let otro_genero = listado_completo(vec![entrada_listado(
+            NOMBRE_TOML,
+            "src/ser/pretty.rs",
+            "BinaryOperator",
+            18,
+            Some(21),
+        )]);
+        for listado in [sin_fin, otro_genero] {
+            let items = cuerpo_de(&listado);
+            let cambios = cambio_en("src/ser/pretty.rs", 19, 19);
+            assert!(mutantes_de_cuerpo(&items, &cambios).is_empty(), "{listado}");
+        }
+    }
+
+    #[test]
+    fn mutacion_cuerpo_integracion_da_hallazgo_en_la_linea_cambiada() {
+        let corrida = serde_json::json!({"total_mutants": 1, "outcomes": [
+            {"scenario": "Baseline", "summary": "Success"},
+            {"scenario": {"Mutant": {"name": NOMBRE_TOML, "file": "src/ser/pretty.rs",
+                "span": {"start": {"line": 18}}}},
+             "summary": "MissedMutant"}
+        ]})
+        .to_string();
+        let ej = con_listado_y_corrida(LISTADO_TOML.to_string(), corrida);
+        let cambios = cambio_en("src/ser/pretty.rs", 19, 19);
+        let r = sonda_mutacion_en(&ej, &tarea_pruebas(10), Some(&cambios));
+        let cmds = corridas(&ej);
+        assert_eq!(cmds.len(), 1, "{cmds:?}");
+        assert!(
+            cmds[0].contains(&filtro_de(&[NOMBRE_TOML.to_string()])),
+            "{}",
+            cmds[0]
+        );
+        assert_eq!(r.sonda.valor, Some(0.0), "{:?}", r.sonda.motivo);
+        assert_eq!(r.sonda.hallazgos.len(), 1);
+        let h = &r.sonda.hallazgos[0];
+        assert_eq!(h.cita, NOMBRE_TOML);
+        assert_eq!(h.linea, 19);
+        assert!(h.detalle.contains("mutante de cuerpo"), "{}", h.detalle);
+    }
+
+    #[test]
+    fn mutacion_cuerpo_integracion_sin_cuerpo_que_cubra_da_el_motivo_de_siempre() {
+        let ej = con_listado_y_corrida(LISTADO_TOML.to_string(), corrida_de(&[]));
+        let cambios = cambio_en("src/ser/pretty.rs", 17, 17);
+        let r = sonda_mutacion_en(&ej, &tarea_pruebas(10), Some(&cambios));
+        assert_eq!(r.sonda.valor, None);
+        assert_eq!(r.sonda.motivo.as_deref(), Some(MOTIVO_SIN_CODIGO_CAMBIO));
+        assert!(corridas(&ej).is_empty());
+    }
+
+    /// Listado JSON con estas entradas, en orden.
+    fn listado_completo(entradas: Vec<serde_json::Value>) -> String {
+        serde_json::Value::Array(entradas).to_string()
     }
 }
