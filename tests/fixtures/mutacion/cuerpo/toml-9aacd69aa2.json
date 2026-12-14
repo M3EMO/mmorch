@@ -1,0 +1,34 @@
+[
+ {
+  "diff": "--- src/ser/pretty.rs\n+++ replace <impl crate::visit_mut::VisitMut for Pretty>::visit_table_mut with ()\n@@ -10,20 +10,17 @@\n \n     fn visit_item_mut(&mut self, node: &mut crate::Item) {\n         node.make_item();\n \n         crate::visit_mut::visit_item_mut(self, node);\n     }\n \n     fn visit_table_mut(&mut self, node: &mut crate::Table) {\n-        node.decor_mut().clear();\n-        node.set_implicit(true);\n-\n-        crate::visit_mut::visit_table_mut(self, node);\n+        () /* ~ changed by cargo-mutants ~ */\n     }\n \n     fn visit_value_mut(&mut self, node: &mut crate::Value) {\n         node.decor_mut().clear();\n \n         crate::visit_mut::visit_value_mut(self, node);\n     }\n \n",
+  "file": "src/ser/pretty.rs",
+  "function": {
+   "function_name": "<impl crate::visit_mut::VisitMut for Pretty>::visit_table_mut",
+   "return_type": "",
+   "span": {
+    "end": {
+     "column": 6,
+     "line": 22
+    },
+    "start": {
+     "column": 5,
+     "line": 17
+    }
+   }
+  },
+  "genre": "FnValue",
+  "name": "src/ser/pretty.rs:18:9: replace <impl crate::visit_mut::VisitMut for Pretty>::visit_table_mut with ()",
+  "package": "toml_edit",
+  "replacement": "()",
+  "span": {
+   "end": {
+    "column": 55,
+    "line": 21
+   },
+   "start": {
+    "column": 9,
+    "line": 18
+   }
+  }
+ }
+]
