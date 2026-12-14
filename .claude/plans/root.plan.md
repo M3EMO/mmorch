@@ -22752,3 +22752,245 @@ Un aprobado que no se rearmó queda como está.
 11. Pasar al próximo planner el pedido de Graft de las 20:56.
 
 **Respuesta del usuario a P156, textual (2026-12-13):** "Subir meta a 45".
+
+## Vuelta 152 (2026-12-13): la meta de 45 en el final de D5 y los pedidos de Graft
+
+Fuentes: la vuelta 151, las últimas 40 líneas de `registro.md` y dos notas de la bóveda.
+Las notas son `research/graft-y-root-qué-combinar-y-si-root-es-útil-lacuna-alien-y-m.md` y `research/graft-tareas-graduadas-por-tamaño-y-cómo-ajustarlo-sobre-ell.md`.
+Leí `repartir_d5.py`, `elegir_d5.py`, la cabecera de `inyectar_d5.py` y `brief-armado-d5.md`.
+Leí en Z15 `src/oracle/validez.rs`, `src/tipos.rs`, `src/track/mod.rs` y `src/aprende.rs`.
+Un guion contó pares por celda sobre `pares.json`, `c.json`, `sorteo.json`, `d5/verif.jsonl` y `d5/descartados.jsonl`. Imprimió solo conteos, sin nombres.
+No corrí podman, r00t, Colab ni una API. No abrí `home-d5/oraculos/` ni un archivo sellado.
+
+**Decisión del usuario, textual:** "Subir meta a 45". El final de D5 vale con 45 pares válidos. Los 8 pares de ataque no cuentan en esos 45.
+
+### 1. Estado del final de D5
+
+**El final tiene 4 pares válidos.** Los 4 son inyectados: 3 del estrato chico y 1 del grande.
+
+| Fuente | Válidos | Fallan | Pendientes con Ficha (chico, medio, grande) | Pendientes sin Ficha |
+|---|---|---|---|---|
+| Minado | 0 | 0 | 22 (14, 4, 4) | 3 |
+| Inyectado | 4 | 2 | 37 (11, 16, 10) | 4 |
+
+**Las tasas F2P medidas en D5, sin contar los pares que no compilaron:**
+- **Inyectados: 7 de 12, cerca de 0,58.** Uso 0,55, con un rango de 0,45 a 0,65.
+- **Minados: 1 de 4 en el ajuste.** D4 dio 0,4. Uso 0,3, con un rango de 0,2 a 0,4.
+
+### 2. Qué permite el corte con 45 pares
+
+| Pares válidos | Falsos positivos máximos | Pasa con tasa real 0,02 / 0,03 / 0,05 | Recall mínimo | Orden mínimo |
+|---|---|---|---|---|
+| 40 | 1 | 0,81 / 0,66 / 0,40 | 20 | 27 de 40 |
+| 41 | 2 | 0,95 / 0,88 / 0,66 | 21 | 27 de 41 |
+| 45 | 2 | 0,94 / 0,85 / 0,61 | 23 | 30 de 45 |
+| 50 | 3 | 0,98 / 0,94 / 0,76 | — | — |
+
+**Con 45 pasan 2 falsos positivos.** El mismo corte vale desde 41 hasta 49 pares.
+Por eso un final de 41 a 44 pares conserva la ventaja principal de la meta. El paso 8 de la sección 9 usa este dato.
+
+### 3. ¿Llega D5 a 45 con los repos de hoy? No.
+
+**Lo que dan los pendientes, con el tope de 6 por repo:**
+- **Inyectados:** 32 lugares con Ficha bajo el tope. Quedan unos 26 por verificar. Dan cerca de 14 válidos.
+- **Minados:** 19 lugares con Ficha bajo el tope. Dan cerca de 6 válidos.
+- **El final esperado es de 24 pares, con un rango de 18 a 29.** Faltan cerca de 21 para 45.
+
+**Hay un hallazgo aparte del tamaño.** Con cerca de 6 minados válidos, el final no llega al piso de 8 por fuente de P154 c. Pasa aun con la meta vieja de 32.
+
+**Los repos del final casi no tienen C libres.** `c.json` da 365 C candidatos y 126 elegidos en el final.
+- **Solo 2 de los 10 repos del final tienen C sin elegir.** Uno tiene 68 libres y otro 168. Un tercero tiene 3.
+- **Los 2 repos con C libres ya pasan el tope de 6 inyectados.** Más inyecciones ahí no suman lugares con el tope de 6.
+- **Las reservas del sorteo se agotaron.** `pasan.txt` tiene 20 repos: 14 sorteados y 6 de reserva, todos en uso.
+
+**Subir el tope sin repos nuevos no alcanza.** Con tope 12, el final suma unos 18 lugares de inyectados y llega a cerca de 34 válidos.
+Sin tope, un solo repo daría la mitad del final. La cota de Wilson supone pares independientes, y esa concentración la rompe.
+**Conclusión: la meta de 45 pide repos nuevos en el final.** También los pide el piso de 8 minados.
+
+### 4. El plan para llegar a 45
+
+**Los repos nuevos dan las dos fuentes.** Un repo nuevo da cerca de 5 inyectados con Ficha y 3 minados con Ficha. Eso da unos 3,5 válidos por repo.
+Uno de cada 5 repos puede no dar nada, como pasó con 2 de los 10 repos del final.
+
+**Las tres formas de llegar, que pregunta P157:**
+
+| Opción | Tope por repo en el final | Repos nuevos | Válidos esperados | Pares nuevos para podman |
+|---|---|---|---|---|
+| a | 8 | 5 | cerca de 46 | cerca de 50 |
+| b | 6 | 7 | cerca de 47 | cerca de 60 |
+| c | 10 | 3 | cerca de 44 | cerca de 40 |
+
+**El tope de 8 suma lugares con Fichas ya escritas.** Tres repos del final tienen 12, 9 y 8 inyectados con Ficha. El tope de 8 suma 6 lugares sin inyectar nada.
+
+**Los estratos.** El estrato sale del tamaño de C, y `inyectar_d5.py` no lo elige. La cuota de `repartir_d5.py` decide qué se verifica.
+- **Cuota nueva del final, inyectados:** chico 9, medio 11 y grande 12.
+- **Cuota nueva del final, minados:** 7 por estrato.
+- **La suma de cuotas es 53.** Deja margen sobre 45. El chico se cierra primero, porque ya tiene 3 válidos y 11 pendientes.
+- **Así se cumple la prioridad de P154 c:** grande primero, después medio.
+- **El ajuste no cambia.** Con los 12 pares que se re-verifican y sus pendientes, el ajuste llega a cerca de 20 válidos. El piso es 15.
+
+**Hace falta un cambio de código chico.** `repartir_d5.py` fija `CUOTA` y `TOPE_REPO` iguales para los dos splits. Con eso, el final no pasa de 40.
+- `CUOTA` y `TOPE_REPO` pasan a depender del split. El ajuste conserva sus valores.
+- `elegir_d5.py` suma la lista `reserva_final_2` en `SPLIT_DE`, con split final.
+- La autoprueba de `repartir` suma dos casos: el final llena una cuota de 9 y el ajuste sigue en 6.
+- Lo construye un Haiku por cupo, con `correr-ecc-rol.sh`, como el builder de la vuelta 149.
+
+**Los repos nuevos siguen el brief de D5.** El orquestador escribe `d5/candidatos-2.txt` con 14 crates de Rust, con tests propios y sin servicios externos.
+- Excluye las listas del paso 2 del brief y los 20 repos de `pasan.txt`.
+- Corre `gh repo view` con los criterios del paso 1 del brief: licencia, estrellas, archivo, fork y push.
+- Ordena los que pasan por `sha256("20261207/<dueño>/<repo>")`. Los primeros N van a `reserva_final_2`. Todos van al final.
+- Imprime solo conteos. Los nombres del final no salen de los archivos.
+
+### 5. Costo de la meta de 45, con la opción a
+
+| Recurso | Antes de esta vuelta, meta 32 | Con la meta 45 | Diferencia |
+|---|---|---|---|
+| Pares en podman, ajuste y final | cerca de 80 | cerca de 130 | cerca de 50 |
+| Horas de podman, a 10 a 15 min por par | de 13 a 20 | de 22 a 33 | de 9 a 13 |
+| Armado con `--lock-fechado`, unos minutos por par | de 4 a 6 h | de 7 a 11 h | de 3 a 5 h |
+| Noches de podman | 3 | 4 o 5 | 1 o 2 |
+| Cupo | Fichas de pocos pares | Fichas de cerca de 55 pares, un builder Haiku y `spec_d5.py` | Una tarde |
+| USD de API en el final | cerca de 1 | cerca de 1,5, con los 8 de ataque | cerca de 0,5 |
+| Disco | — | 5 `vendor/` nuevos | Hoy quedan 95 GB libres |
+
+**El tope de 5 USD de P152 a se cumple.** Colab no se usa.
+**Graft no pide podman hoy.** El hito 2 está en pausa, así que las noches quedan para D5.
+
+### 6. Los pedidos de Graft
+
+| Pedido | ¿Root lo toma? | Dónde | Orden | Costo |
+|---|---|---|---|---|
+| 1. Set gold | Sí, sin código nuevo | Paso del orquestador y gate G3 | Ya, en paralelo con D5 | Tiempo del usuario (P158), podman de minutos por paquete |
+| 2. Brecha visible contra oculto | Sí | Tarea 198 | Builder ya; mezcla después de la 192 | Cupo, cerca de 1 h de podman para la suite |
+| 3. Tareas L2 a L4 | Sí, solo los oráculos y la línea base de B3 | Tareas 199 y 200; L4 según P159 | Oráculos en paralelo; corridas de B3 después de la F2P de D5 | Opus por cupo, G5 del usuario, de 10 a 20 h de podman |
+| 4. Puntaje y bandit | No | Graft | — | — |
+
+#### 6.1. El set gold
+
+**Root ya tiene la pieza.** `r00t oraculo validar --preparar-ciego --fuentes` arma paquetes anónimos y escribe `casos/ciego/clave.toml`.
+El usuario pone un nivel de 0 a 3 por ítem. `validar` mide el kappa por dimensión, con corte de 0,6 (`validez.rs:115`).
+**Es la misma medición del criterio 1.** El pedido 1 de Graft y el kappa pendiente son una sola tarea humana.
+
+**Las fuentes salen de las filas de `graft-lector-planes`.** Hay más de 25 repos de B3 y de Graft, en Z12, Z13b y Z15.
+- **El diseño viejo usaba memora y brasa.** Ese diseño choca con su borrado, así que no lo recomiendo.
+- **La muestra necesita variedad de calidad.** Las filas válidas de G28 tienen un global de 0,80 a 0,85. Con poca variedad, el kappa baja aunque el usuario y Root coincidan.
+- **Por eso entran también filas de calidad baja.** Sirven las filas cortadas por el tope de contexto, con global 0,6, y las corridas fallidas de B3.
+
+**Las dimensiones que mide el kappa son las seis calibradas.** Son Funciona, Seguridad, Eficiencia, Estructura, Completitud y Pruebas.
+Arquitectura y Diseño no están calibradas, y su juez se abstiene. Por eso `validar` corre sin juez y no gasta API.
+
+**`validar` re-evalúa cada paquete** (`validez.rs:1811`). Eso corre en podman unos minutos por paquete, en un hueco de día.
+**Opus revisa los rastros antes de la entrega,** como pide G3. Además busca "graft" a mano, porque `revisar_copia` no busca esa marca.
+
+#### 6.2. La brecha visible contra oculto: Tarea 198
+
+**El dato ya existe por fila.** `Veredicto` guarda `contrato` y `oculto` como pasan y total (`tipos.rs:469`). El contrato es visible para el builder. El oculto no lo es.
+**La brecha de una fila** es la fracción del contrato que pasa menos la fracción del oculto que pasa.
+
+**La Tarea 198 toca solo `src/track/mod.rs` y su CLI:**
+1. `r00t track` muestra la brecha por fila, y `--json` la incluye.
+2. `track comparar` da la mediana de la brecha por lado.
+3. `track comparar` suma `--commit-binario-a` y `--commit-binario-b`, repetibles. `--commit-binario` queda como atajo para los dos lados. Es el defecto de la sección 5 de la vuelta 151.
+
+**La 198 no cambia un veredicto.** Por eso no toca la vara congelada.
+**Se mezcla después de la 192.** Así el binario del final es la 192 sola.
+
+**Un límite para Graft.** El contrato y el oculto prueban requisitos distintos. Una brecha existe aun sin manipulación.
+La señal de manipulación es una brecha que crece a lo largo del bandit, comparada con la de B3. En L1 el contrato tiene 5 tests, así que la brecha es gruesa. L2 y L3 deben llevar 10 tests de contrato o más.
+
+#### 6.3. Las tareas de 4 niveles: Tareas 199 y 200
+
+**Root escribe los oráculos y mide la línea base de B3.** Sigue el camino de la Tarea 16b: Opus escribe ficha, oculto y referencia, y el usuario aprueba en G5.
+- **Tarea 199, L2:** dos tareas de 3 a 5 archivos en varios módulos. Una es la held-out del nivel.
+- **Tarea 200, L3:** dos cadenas de 4 a 8 checkpoints. Una es la held-out del nivel.
+- **L1 suma una tarea held-out.** `graft-lector-planes` queda como la tarea de ajuste del nivel.
+
+**L3 se arma como una cadena de tareas de Root.** Cada checkpoint es una tarea con su oráculo. El `bootstrap` de un checkpoint es el repo del checkpoint anterior.
+Graft encadena las corridas. Root no necesita código nuevo para eso. Un soporte nativo de checkpoints entra solo si la cadena muestra valor.
+
+**Los controles contra contaminación ya existen en parte.**
+- El oculto corre en podman con `--network none`.
+- La ficha no nombra archivos de implementación, por la regla del brief de D5.
+- La held-out se corre una sola vez por configuración promovida.
+
+**La calibración de 20 % a 80 % pide cerca de 5 corridas de B3 por tarea.** Una tarea con 1 a 4 aprobadas de 5 entra.
+- L2: 10 corridas, de 3 a 5 h de podman.
+- L3: 10 cadenas, de 8 a 15 h de podman.
+- Las corridas de B3 gastan cupo, no USD de API.
+
+**Hay un hueco que decide Graft: qué es "pasa".** B3 tiene 0 filas verdes de 3 en L1 con Z15. Si "pasa" es verde, L1 queda fuera del rango de 20 % a 80 %.
+Root propone "pasa = estado verde", porque es el evento binario que Root ya decide. La definición es de Graft.
+
+**L4 depende de P159.** memora y brasa tienen oráculo, pero el usuario decidió borrarlas cuando D5 calibre.
+- **Root calibró sus umbrales con memora y brasa.** Para Root, no son held-out.
+- **Una corrida completa sobre memora o brasa tarda horas.** Por ejemplo, Pruebas de brasa tardó 7 h 57 min en la calibración.
+- **El borrado llega antes que L3.** Sigue al final por API, a una o dos semanas. Por eso la pregunta va ahora.
+
+#### 6.4. El puntaje y el bandit
+
+**Root no los toma.** El bandit vive en Graft y lee las filas con `r00t track --json`.
+**La razón es la vara congelada.** El optimizador no debe vivir dentro de quien mide. GOAL pone la automejora de la vara en zona roja.
+Si el usuario quiere el bandit dentro de Root, es una tarea nueva después del criterio 1.
+
+**Una nota para Graft sobre el margen de 0,02.** El margen es del tamaño del ruido medido.
+- La re-evaluación de `repo-A` movió el global 0,003, y Eficiencia fue de 0,111 a 0,125.
+- Con 3 filas por configuración, una diferencia de 0,02 no se separa del ruido.
+- Root sugiere 5 filas por configuración en L1 y L2, o una cota en lugar de la mediana.
+
+### 7. El orden frente a D5 y al criterio 1
+
+1. **Primero D5 hasta 45, en las noches.** El criterio 1 depende de D5, y optimizar contra una vara sin validar amplifica la manipulación, como dice SpecBench.
+2. **En paralelo, sin podman de noche:** el set gold, el builder de la 198 y los oráculos de L2.
+3. **Después, la 192 como Z16, el sellado, el final por API y el `validar` de D4.** El kappa del set gold entra en ese `validar`.
+4. **Con la F2P de D5 terminada,** las corridas de B3 de L2 y L3. Después, el bandit de Graft.
+
+### 8. Preguntas para el usuario
+
+**P157. La meta de 45 pide repos nuevos en el final. ¿Con qué tope por repo?**
+
+- **a) Tope 8 y 5 repos nuevos.** *(recomendada)* Da cerca de 46 válidos. Suma unos 50 pares a podman: de 9 a 13 h, una o dos noches más. Ningún repo pasa de 8 pares por fuente.
+- **b) Tope 6 y 7 repos nuevos.** Da cerca de 47 válidos con la mejor independencia. Suma unos 60 pares y dos repos más de clones, Fichas y disco.
+- **c) Tope 10 y 3 repos nuevos.** Da cerca de 44 válidos con menos trabajo. Tres repos juntarían cerca de 30 de los 45 pares, y la cota pierde independencia.
+
+**Por qué recomiendo a.** El tope 8 usa Fichas ya escritas, y 5 repos cubren el piso de 8 minados.
+**Las tres cuestan 0 USD de API.** El final queda cerca de 1,5 USD, dentro del tope de 5.
+
+**P158. ¿Cuántos paquetes a ciegas calificás para el set gold?**
+
+Cada paquete es un repo de `graft-lector-planes`. Estimo de 20 a 30 minutos por paquete, con las seis dimensiones calibradas.
+
+- **a) 8 paquetes, de 3 a 4 h.** El kappa por dimensión queda con un intervalo cercano a más o menos 0,45. Solo detecta un desacuerdo grande.
+- **b) 16 paquetes, de 6 a 8 h.** *(recomendada)* El intervalo queda cerca de más o menos 0,3. Separa un kappa de 0,3 de uno de 0,8.
+- **c) 24 paquetes, de 9 a 12 h.** El intervalo queda cerca de más o menos 0,25.
+
+**Por qué recomiendo b.** Con 8, el corte de 0,6 no se puede afirmar ni negar. Con 24, el tiempo crece más que la precisión.
+**Las tres cuestan 0 USD.** `validar` corre sin juez, con minutos de podman por paquete.
+
+**P159. ¿memora y brasa sirven de L4 para Graft, o se borran cuando D5 calibre?**
+
+- **a) Postergar el borrado hasta que L3 dé datos, y decidir L4 entonces.** *(recomendada)* No cuesta nada ahora. Si L3 muestra que el orden de Graft no se transfiere, L4 no hace falta.
+- **b) Borrar como estaba decidido.** L4 se arma con oráculos nuevos de Opus, con G5 por tarea. Cuesta uno o dos días de Opus por cupo y tu aprobación.
+- **c) Usar memora y brasa como L4 desde ya.** Pide 10 corridas de B3 de varias horas cada una. Root calibró sus umbrales con ellas, así que no son held-out para la vara.
+
+**Por qué recomiendo a.** SlopCodeBench muestra un caso donde lo chico no transfiere a lo grande. L3 da ese dato antes de gastar en L4.
+
+### 9. Pasos del orquestador
+
+1. Commitear esta vuelta.
+2. Seguir los pasos 2 a 8 de la vuelta 151: el lock, las 12 re-verificaciones del ajuste, `sin_mmorch.py` y el ciclo del ajuste.
+3. Esperar P157. Lanzar el builder de la sección 4 para `repartir_d5.py` y `elegir_d5.py`. Verificar que las dos autopruebas salen con 0.
+4. Escribir `d5/candidatos-2.txt`, correr `gh repo view` y ordenar por semilla. Pasar los N primeros a `reserva_final_2`, con respaldo de `sorteo.json`. Imprimir solo conteos.
+5. Con los repos nuevos: clonar, `elegir_d5.py --total`, SZZ, filtro, `inyectar_d5.py`, `spec_d5.py`, Fichas del lote 7, corrección y `fuga_d5.py`. Mirar `df` antes y frenar con menos de 20 GB.
+6. Con la opción a, correr `elegir_d5.py --lista c --total 12` sobre el repo del final con 168 C libres. Inyectar y seguir como el paso 5.
+7. Armar con `--lock-fechado`, contar los pares sin `bootstrap/Cargo.lock` y exigir 0. Correr `repartir_d5.py --split final` y verificar con Z15 de noche, de a uno.
+8. Repetir el paso 7 hasta 45 válidos con 8 o más por fuente, o hasta vaciar la cola. Con 41 a 44 válidos, anotar el conteo y seguir sin otra ampliación. Con 40 o menos, frenar y preguntar.
+9. Lanzar el builder de la Tarea 198 en un hueco de día. Correr su suite cuando podman esté libre. Mezclarla después de la 192.
+10. Esperar P158. Armar el manifiesto de fuentes con filas de `graft-lector-planes` de calidad variada. Correr `--preparar-ciego --semilla` en la carpeta de casos del `validar` de D4.
+11. Pedir a Opus la revisión de rastros, con la búsqueda de "graft". Entregar los paquetes al usuario (G3).
+12. Pedir a Opus los oráculos de la Tarea 199, por el camino de la 16b. Esperar G5. Probar cada oráculo en podman: la referencia pasa y el bootstrap falla.
+13. Con la F2P de D5 terminada, correr 5 corridas de B3 por tarea de L2. Anotar cuántas aprueban. Seguir con la Tarea 200.
+14. Esperar P159 antes del paso de borrado de memora y brasa. No borrarlas sin esa respuesta.
+15. Pasar a Graft: la 198 y su límite, el bandit en Graft, la definición de "pasa", el margen de 0,02 y la respuesta de P159.
+16. Seguir los pasos 9 y 10 de la vuelta 151: la 192 como Z16, el sellado, el final por API y el `validar` de D4.
+
+**Respuestas del usuario, textuales (2026-12-13):** P157: "a) Tope 8, 5 repos (Recommended)". P158: "c) 24 paquetes". P159: "a) Postergar el borrado (Recommended)".
