@@ -586,14 +586,19 @@ pub fn parsear_outcomes(
             (viables, base_segundos, del_reporte)
         }
     };
-    let fuera_de_la_muestra = fuera_de(&del_reporte, pedidos);
-    if let Some(faltante) = primer_faltante(pedidos, &del_reporte) {
-        let motivo = format!("el reporte no trae el mutante pedido {faltante}");
+    let mut fuera_de_la_muestra = fuera_de(&del_reporte, pedidos);
+    if faltan_todos(pedidos, &del_reporte) {
+        // Ningún pedido llegó al reporte: no hay nada que medir.
+        let motivo = format!("el reporte no trae el mutante pedido {}", pedidos[0]);
         return Ok(ResultadoMutacion {
             fuera_de_la_muestra,
             ..desde_sonda(sin_veredicto(DIMENSION, motivo))
         });
     }
+    // cargo-mutants puede no correr un pedido por razón propia (chrono-557b: está en el listado y en el
+    // `-F`, pero no en el reporte). Eso no invalida el resto de la muestra: se mide lo que sí vino, y
+    // el faltante queda al final de `fuera_de_la_muestra`, sin contar como medido.
+    fuera_de_la_muestra.extend(faltantes(pedidos, &del_reporte));
     let viables = de_la_muestra(viables, pedidos);
     if viables.is_empty() {
         // Sin mutantes en el reporte es un caso distinto de "todos no compilan".
@@ -683,9 +688,18 @@ pub(crate) fn aviso_de_mas(fuera: &[String]) -> Option<String> {
     })
 }
 
-/// Primer nombre de `pedidos`, en su orden, que el reporte no trae. Un `Unviable` sí cuenta como traído.
-fn primer_faltante<'a>(pedidos: &'a [String], del_reporte: &[String]) -> Option<&'a String> {
-    pedidos.iter().find(|p| !del_reporte.contains(p))
+/// Pedidos que el reporte no trae, en el orden de `pedidos`. Un `Unviable` sí cuenta como traído.
+fn faltantes(pedidos: &[String], del_reporte: &[String]) -> Vec<String> {
+    pedidos
+        .iter()
+        .filter(|p| !del_reporte.contains(p))
+        .cloned()
+        .collect()
+}
+
+/// Verdadero si el reporte no trae ninguno de `pedidos`. Sin pedidos, no: eso es otro caso.
+fn faltan_todos(pedidos: &[String], del_reporte: &[String]) -> bool {
+    !pedidos.is_empty() && pedidos.iter().all(|p| !del_reporte.contains(p))
 }
 
 /// Viables que están en `pedidos`, en su orden. Los demás no forman la muestra.
@@ -743,7 +757,8 @@ pub fn mutantes_muertos(
     let Ok(Lectura::Medible(viables, _, del_reporte)) = leer_viables(json) else {
         return Vec::new();
     };
-    if primer_faltante(pedidos, &del_reporte).is_some() {
+    // Misma regla que `parsear_outcomes`: solo sin muestra si faltan todos los pedidos.
+    if faltan_todos(pedidos, &del_reporte) {
         return Vec::new();
     }
     let viables = de_la_muestra(viables, pedidos);
@@ -1238,7 +1253,18 @@ fn medir_mutantes(
             } else {
                 correr_pedidos(ej, tarea, &pedidos, max, rojos, filtro)
             };
-            mezclar_con_base(corrida, &muestra, &base, &tarea.requisito)
+            // Los pedidos que cargo-mutants no corrió no entran a la muestra mezclada con la base: su
+            // estado no lo midió la corrida. `fuera_de_la_muestra` de la corrida se conserva.
+            let no_corridos: Vec<&String> = pedidos
+                .iter()
+                .filter(|p| corrida.fuera_de_la_muestra.contains(p))
+                .collect();
+            let medidos: Vec<String> = muestra
+                .iter()
+                .filter(|n| !no_corridos.contains(n))
+                .cloned()
+                .collect();
+            mezclar_con_base(corrida, &medidos, &base, &tarea.requisito)
         }
     };
     // El reporte solo trae la muestra: el total real sale del listado.
@@ -2929,15 +2955,23 @@ mod tests {
     }
 
     #[test]
-    fn mutacion_pedido_que_falta_en_el_reporte_da_sin_veredicto() {
+    fn mutacion_pedido_que_falta_en_el_reporte_va_fuera_de_la_muestra() {
+        // `a` se mide. `falta1` y `falta2` no llegaron al reporte: quedan al final de lo que no se midió.
         let json = reporte_con(&[("a", "CaughtMutant"), ("u", "Unviable")]);
         let r =
             parsear_outcomes(&json, 60, &[], &strs(&["a", "falta1", "falta2"])).expect("parsea");
+        assert_eq!(r.sonda.valor, Some(1.0));
+        assert_eq!(r.sonda.motivo, None);
+        assert_eq!((r.muestra, r.muertos, r.vivos), (1, 1, 0));
+        assert_eq!(r.fuera_de_la_muestra, strs(&["u", "falta1", "falta2"]));
+        // Si faltan todos los pedidos, no hay nada que medir: sin veredicto con el motivo de siempre.
+        let r = parsear_outcomes(&json, 60, &[], &strs(&["falta1", "falta2"])).expect("parsea");
         assert_eq!(r.sonda.valor, None);
         assert_eq!(
             r.sonda.motivo.as_deref(),
             Some("el reporte no trae el mutante pedido falta1")
         );
+        assert_eq!(r.fuera_de_la_muestra, strs(&["a", "u"]));
         // Un `Unviable` cuenta como presente: no falta, aunque no entre en la muestra.
         let r = parsear_outcomes(&json, 60, &[], &strs(&["a", "u"])).expect("parsea");
         assert_eq!(r.sonda.valor, Some(1.0));
@@ -2954,8 +2988,50 @@ mod tests {
         let muertos = mutantes_muertos(&json, &strs(&["a", "b"]), 60, "");
         let nombres: Vec<&str> = muertos.iter().map(|m| m.nombre.as_str()).collect();
         assert_eq!(nombres, vec!["a", "b"]);
-        // Con un pedido que el reporte no trae, el reporte no tiene veredicto: no hay muertos.
-        assert!(mutantes_muertos(&json, &strs(&["a", "falta"]), 60, "").is_empty());
+        // Un pedido que el reporte no trae queda fuera: los demás se miden igual.
+        let muertos = mutantes_muertos(&json, &strs(&["a", "falta"]), 60, "");
+        let nombres: Vec<&str> = muertos.iter().map(|m| m.nombre.as_str()).collect();
+        assert_eq!(nombres, vec!["a"]);
+        // Si faltan todos los pedidos, no hay muestra: lista vacía.
+        assert!(mutantes_muertos(&json, &strs(&["falta1", "falta2"]), 60, "").is_empty());
+    }
+
+    /// Reporte real de chrono-557b. No se incluye `listado.json` (pesa 8 MB).
+    const CHRONO_557B: &str =
+        include_str!("../../tests/fixtures/mutacion/chrono-557b/outcomes-1.json");
+
+    #[test]
+    fn mutacion_chrono_pedido_que_cargo_mutants_no_corre_va_fuera_de_la_muestra() {
+        // Está en el listado y en el `-F`, pero cargo-mutants no lo corrió: no está en el reporte.
+        let sin_correr = "src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with Some(Default::default())";
+        let pedidos = strs(&[
+            sin_correr,
+            "src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with None",
+            "src/format/mod.rs:532:59: delete ! in format_inner",
+            "src/format/scan.rs:51:12: delete ! in number",
+            "src/format/parsed.rs:235:12: delete ! in Parsed::set_hour12",
+        ]);
+        let r = parsear_outcomes(CHRONO_557B, 60, &[], &pedidos).expect("parsea");
+        let valor = r.sonda.valor.expect("valor");
+        assert!((valor - 0.75).abs() < 1e-6, "valor {valor}");
+        assert_eq!((r.muestra, r.muertos, r.vivos), (4, 3, 1));
+        assert_eq!(r.sonda.motivo, None);
+        // 27 mutantes del reporte, menos los 4 pedidos que sí trae, más el faltante al final.
+        assert_eq!(r.fuera_de_la_muestra.len(), 24);
+        assert_eq!(
+            r.fuera_de_la_muestra.last().map(String::as_str),
+            Some(sin_correr)
+        );
+    }
+
+    #[test]
+    fn mutacion_chrono_filtro_del_pedido_hace_ida_y_vuelta() {
+        let pedido = "src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with Some(Default::default())".to_string();
+        let cmd = comando_de_corrida(
+            &tarea_pruebas(60),
+            &filtro_de(std::slice::from_ref(&pedido)),
+        );
+        assert_eq!(pedidos_del_comando(&cmd), Some(vec![pedido]));
     }
 
     #[test]
@@ -3290,23 +3366,25 @@ mod tests {
     }
 
     #[test]
-    fn mutacion_con_muestra_de_base_pedido_que_falta_da_el_error_de_hoy() {
+    fn mutacion_con_muestra_de_base_pedido_que_falta_va_fuera_de_la_muestra() {
         let nombres = catorce();
         let base = base_de_catorce(&nombres);
+        // Se piden 2, 6 y 9 (el vencido). El reporte solo trae 2 y 6: el 9 no llegó.
         let reporte = reporte_con(&[
             (nombres[2].as_str(), "CaughtMutant"),
             (nombres[6].as_str(), "CaughtMutant"),
         ]);
         let ej = con_listado_y_corrida(listado_de(&nombres), reporte);
         let r = con_muestra_de_base(&base, || sonda_mutacion(&ej, &tarea_con("rust", "")));
-        assert_eq!(r.sonda.valor, None);
-        assert_eq!(
-            r.sonda.motivo,
-            Some(format!(
-                "el reporte no trae el mutante pedido {}",
-                nombres[9]
-            ))
-        );
+        // Mide el resto: 13 de la muestra, sin el 9. Muertos: 2 y 6. Vivos: los 11 de la base.
+        assert_eq!(r.sonda.motivo, None);
+        assert_eq!((r.muestra, r.muertos, r.vivos), (13, 2, 11));
+        let valor = r.sonda.valor.expect("valor");
+        assert!((valor - 2.0 / 13.0).abs() < 1e-6, "valor {valor}");
+        assert_eq!(r.sonda.hallazgos.len(), 11);
+        // El faltante no está entre los medidos, y sí al final de lo que no se midió.
+        assert!(r.mutantes.iter().all(|m| m.nombre != nombres[9]));
+        assert_eq!(r.fuera_de_la_muestra, vec![nombres[9].clone()]);
     }
 
     #[test]
