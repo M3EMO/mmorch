@@ -22554,3 +22554,201 @@ El precedente es la vuelta 149: Z13 y Z13b se dieron por equivalentes en F2P tra
    - **Con c:** correr `r00t evaluar` con Z15 sobre los tres `final` de B3, sin juez. Anotar los tres veredictos en el registro y pasarlos a Graft.
 7. Las filas viejas de B3 quedan en `runs.jsonl` sin cambio. `--commit-binario` las deja afuera.
 8. Seguir los pasos 7 a 13 de la vuelta 149. La 192 se mezcla como Z16.
+
+**Respuesta del usuario a P155, textual (2026-12-13):** "a) Repetir solo B3 (Recommended)".
+
+## Vuelta 151 (2026-12-13): las ideas de calibración de alien y la cola de D5
+
+Fuentes: la vuelta 150, las últimas 60 líneas de `registro.md` y la nota `research/consulta-a-alien-sobre-la-calidad-de-root-2026-12-13.md` de la bóveda.
+Leí el código de Z15 (`6c79f33c`): `src/oracle/validez.rs`, `src/oracle/calibra.rs`, `src/oracle/informe.rs` y `src/oracle/revisor.rs`.
+Leí `repartir_d5.py` y la cabecera de `armar_d5.py`. Un guion resumió `d5/verif.jsonl` y `d5/descartados.jsonl` por par, con split y fuente. Imprimió solo conteos, sin nombres.
+No corrí podman, r00t, Colab ni una API. No abrí `home-d5/oraculos/`, `informe-lock-d5.md` ni un archivo sellado.
+
+**Decisión del usuario, textual:** "Sí, al planner". Esa frase pasa al planner las ideas de alien sobre calibración conforme y ECE.
+
+### 1. Estado
+
+- **Z15 = `6c79f33c`.** Trae la Tarea 197. Las filas de Z15 llevan `commit_binario` `8327d481`.
+- **B3 con Z15 tiene 3 filas válidas.** La mediana global es 0,840.
+- **Graft no supera a B3 en 4 versiones medidas con Z15.** El usuario eligió "Rethink Graft", y el hito 2 de Graft está en pausa.
+- **D5 tiene 118 de 133 pares con Ficha y 8 aprobados.** Son 4 de ajuste y 4 del final.
+- **La primera vuelta del ciclo de ajuste falló en 8 de 10 pares.** El bootstrap no traía `Cargo.lock`, y el producto no compiló. Un builder extiende `--lock-fechado` a los inyectados.
+
+### 2. Un hallazgo previo: con 30 pares, el corte de falsos positivos exige 0
+
+**El código fija la cota, no el conteo.** `CORTE_FP_CONTROL_SUPERIOR` vale 0,165 (`validez.rs:204`). `cota_superior` usa Wilson al 95 % con z = 1,96.
+La vuelta 143 tradujo ese corte como "2 de 40 o menos". El código da 0,16504 para 2 de 40, así que 2 de 40 no pasa.
+**El código manda.** Con 40 pares pasa 1 falso positivo, no 2. La diferencia es de 0,00004.
+
+**El conteo que pasa cada corte, según el tamaño del final:**
+
+| Pares válidos del final | Falsos positivos máximos | Recall mínimo, severidad 2 o más | Orden: pares bien mínimos, sin empates |
+|---|---|---|---|
+| 24 (piso de P154 c) | 0 | 13 | 17 de 24 |
+| 30 (meta de P154 c) | 0 | 16 | 21 de 30 |
+| 31 | 1 | 17 | 21 de 31 |
+| 32 | 1 | 17 | 22 de 32 |
+| 40 | 1 | 20 | 27 de 40 |
+| 41 | 2 | 21 | 27 de 41 |
+
+La columna del orden supone que ningún par empata. Un empate sale del denominador, así que el orden real pide menos pares.
+
+**La probabilidad de pasar el corte de falsos positivos, según la tasa real del revisor:**
+
+| Tasa real | 30 pares, 0 permitidos | 32 pares, 1 permitido |
+|---|---|---|
+| 0,02 | 0,55 | 0,87 |
+| 0,03 | 0,40 | 0,75 |
+| 0,05 | 0,21 | 0,52 |
+
+**Lectura.** Con 30 pares, un revisor con 3 % de falsos positivos reprueba 6 veces de cada 10. Con 32 pares, reprueba 1 de cada 4.
+Dos pares más cuestan poco: unas 2 a 4 inyecciones, cerca de una hora de podman y centavos de API. Por eso esta vuelta trae P156.
+
+### 3. Las dos ideas de alien para el criterio 1
+
+#### 3.1. Idea a: predicción conforme o control de riesgo
+
+**Lo que propone alien.** El ajuste de D5 sirve de set de calibración. Un umbral sale de ese set y garantiza una tasa de falsos positivos.
+
+**Lo que tiene Root hoy.** El revisor no da un puntaje continuo. Da hallazgos con severidad entera de 1 a 3 (`revisor.rs:967`).
+Solo la severidad 3 decide `NoListo` (`informe.rs:43`). El umbral posible es entonces 2 o 3, y nada más.
+Además, "sin decisión" en Root es una falla de infraestructura (`tipos.rs:138`). No es una abstención por umbral.
+
+**El diseño actual ya es control de riesgo.** El umbral se fija antes de abrir el final. El final está sellado y se abre una vez.
+La cota de Wilson sobre el final es una prueba binomial con una sola hipótesis. Es la forma de "Learn then Test" con un umbral fijado de antemano.
+Esa forma da una garantía con alta probabilidad. La predicción conforme simple da solo una garantía en promedio sobre el set de calibración.
+
+**Los datos que pide la idea.**
+- **Garantía en promedio con α = 0,05:** 19 controles en ajuste como mínimo. El piso del ajuste es 15.
+- **Garantía con alta probabilidad con α = 0,165:** 20 controles en ajuste con 0 falsos positivos. Es el mismo cálculo de Wilson que ya corre en el final.
+- **La independencia no se cumple por par.** Un repo va entero a un split, y comparte estilo entre sus pares. El tamaño efectivo es menor que el número de pares.
+
+**Decisión: no entra.** No suma garantía frente al final sellado, y el ajuste no tiene datos para calibrar.
+- **No necesita tarea.**
+- **No cambia la vara congelada.** Reemplazar los cortes de Wilson sí la cambiaría. Solo podría pasar antes de abrir el final, y no lo recomiendo.
+- **Vuelve con una de dos condiciones.** El revisor suma un puntaje continuo, o el final reprueba el corte de falsos positivos. Las dos piden un final nuevo, porque el actual se abre una sola vez.
+
+#### 3.2. Idea b: ECE del global de Root
+
+**Lo que propone alien.** Medir si el global predice la presencia del defecto, además del orden.
+
+**Tres razones en contra, hoy.**
+1. **D5 no produce un global.** P153 a corre en D5 solo el revisor, sin podman, sin tests ni mutación. El global sale solo de una evaluación entera.
+2. **El global no es una probabilidad.** Es el promedio de las dimensiones medidas. Un defecto en una dimensión mueve el global poco. Para leerlo como probabilidad hace falta un mapeo ajustado, como regresión isotónica, sobre otro set.
+3. **La decisión del revisor es binaria.** Para un predictor binario, el ECE sale de la tabla de 2 por 2. Esa tabla ya está medida: falsos positivos del control y recall.
+
+**Los datos que pide la idea.** Un ECE de 10 tramos con error cercano a 0,05 pide unos 100 lados con global. D4 tiene 26 lados.
+Correr D5 entero con podman cuesta unas 2 a 3 horas por lado. Con 50 pares, son de 2 a 3 semanas de podman.
+
+**Decisión: no entra.**
+- **No necesita tarea.** El orden ya mide si el global separa el lado con bug del control, que es lo que Root afirma.
+- **No cambia la vara congelada.** Un ECE informativo no decide nada.
+- **Vuelve si Root expone un riesgo de defecto como probabilidad.** Ese número no existe hoy.
+
+#### 3.3. Las ideas 3 a 6 de la nota
+
+Esta vuelta no las evalúa. La idea 3 ya está en el plan: el testigo ejecutable de la vuelta 143, fuera de la 193.
+
+### 4. Cómo cierra el criterio 1 con lo que D5 puede dar
+
+**El criterio 1 pide tres mediciones.** La exactitud de orden de 1,0 y el recall de 0,8 o más, sobre D4. Además, kappa por dimensión con `casos/ciego/clave.toml`.
+**D5 da una sola pieza: la compuerta del revisor.** Si el revisor calibra en el final, `revisor_defecto` decide y cuenta en el recall de D4.
+
+**Lo que D5 puede dar con el piso de P154 c.**
+- **El ajuste necesita 15 pares válidos o más.** Hoy tiene 4. La re-verificación con lock de la sección 6 puede sumar hasta 12 intentos.
+- **El final necesita 24 pares válidos, con 8 o más por fuente.** La meta es 30, o 32 con P156 a. Hoy tiene 4 aprobados.
+- **Con el piso de 24, el revisor calibra con 0 falsos positivos, 13 de 24 en recall y el orden de la sección 2.**
+
+**Lo que falta medir, en orden.**
+1. La F2P del ajuste hasta 15 válidos o más, con lock.
+2. El ajuste por cupo con tres brazos y la elección del brazo, pasos 8 y 9 de la vuelta 146.
+3. La F2P del final y las inyecciones hasta la meta de P156.
+4. La Sección 0 de la 192: `cargo mutants --list` y el `validar` de chrono, los dos con podman. Después, la 192 como Z16.
+5. El final por API, una sola vez, con `--calibrar-revisor`.
+6. `validar` en D4 sin juez, con juez y con `--revisor-todo`.
+7. Kappa por dimensión con `clave.toml`. Necesita paquetes a ciegas con etiqueta del usuario. Ninguna tarea lo empezó.
+
+**Una lectura honesta del techo.** D4 tiene 13 pares, y el recall de 0,8 pide 11. Hoy Root encuentra 5.
+La vuelta 146 dio techos de 3 pares más por la 192 y 5 más por el revisor. Con un recall del revisor cercano a 0,5, D4 llega a 9 o 10.
+**Entonces el criterio 1 probablemente no cierra con D5 sola.** No propongo bajar la vara. La decisión se toma con el `validar` de D4, con datos.
+
+### 5. El filtro por lado de `track comparar`
+
+**El defecto es real.** `--commit-binario` filtra igual los dos lados. Con dos prefijos, `ecc-sonnet` suma filas viejas de Z13b, y `n` da 6.
+
+**No entra en una tarea ahora.** Ninguna comparación de hoy lo necesita.
+- Las filas nuevas de B3 y de Graft corren con Z15. Un solo prefijo, `8327d481`, las separa bien.
+- El caso de dos prefijos era G28 con Z13b contra B3 con Z15. Graft ya midió con Z15.
+- El hito 2 de Graft está en pausa.
+
+**Queda anotado con prioridad 3.** Entra en la próxima tarea que toque `src/track/mod.rs`. La forma es `--commit-binario-a` y `--commit-binario-b`, repetibles, con `--commit-binario` como atajo para los dos lados.
+Si la vuelta 152 suma el ajuste de configuraciones de Graft, ese brief lo incluye.
+
+### 6. La primera cola de Fichas y la re-verificación
+
+**Qué reprueba la falta de lock.** `veredicto` aprueba un par solo si `contrato_compila` es verdadero en los dos lados, y `f2p` es 1 o más (`repartir_d5.py:54`).
+Un producto que no compila reprueba el par. La falta de lock da falsos rechazos, nunca falsas aprobaciones.
+
+**Los 7 pares de la primera cola, uno por uno, sin nombres:**
+
+| Par | Split | Compila | Resultado | ¿Re-verificar? |
+|---|---|---|---|---|
+| 1 | final | sí | f2p 0 | No. El rechazo es real. |
+| 2 a 5 | final | sí | aprobados | No. F2P corrió en los dos lados con las mismas dependencias. |
+| 6 | final | sí | sin veredicto | Sí, una vez, por la regla 8 de la vuelta 146. Es infraestructura, no lock. |
+| 7 | ajuste | no | reprobado | Sí, con lock. |
+
+**El problema es más grande que la primera cola.** El resumen da 12 pares reprobados con `contrato_compila` falso en los dos lados. Todos son de ajuste.
+- 1 en la primera cola.
+- 3 en la cola de ajuste 1. El registro de las 19:15 no los separó del resto.
+- 8 en la primera vuelta del ciclo.
+
+**Ningún par del final reprobó por compilar.** Los 6 pares del final compilaron. Los pendientes del final igual se arman con lock desde ahora.
+
+**`repartir` no vuelve a encolar estos pares.** Cada uno ya tiene registro de los dos lados, así que `veredicto` da "falla".
+El orquestador arma la lista a mano: los pares cuyo último registro tiene `contrato_compila` falso en los dos lados. La verificación nueva agrega registros, y `veredicto` lee el último.
+
+**Un riesgo del rearmado.** Si el rearmado de los minados de ajuste tocó un par aprobado, su oráculo cambió después de la F2P. Ese par se verifica otra vez.
+Un aprobado que no se rearmó queda como está.
+
+### 7. Pregunta para el usuario: P156
+
+**P156. Con 30 pares en el final, el corte de falsos positivos exige 0 de 30. ¿Cuál es la meta del final?**
+
+- **a) Subir la meta de 30 a 32 pares válidos.** *(recomendada)* Con 32 pasa 1 falso positivo. Un revisor con 3 % de falsos positivos pasa 3 de cada 4 veces. Cuesta 2 a 4 inyecciones más, cerca de una hora de podman y centavos de API. No cambia la vara.
+- **b) Dejar la meta en 30.** No cuesta nada. Un revisor con 3 % de falsos positivos pasa 4 de cada 10 veces. Con 2 %, pasa la mitad de las veces.
+- **c) Cambiar el corte a un conteo, como 1 de cada 20 controles.** Cambia la vara congelada antes de abrir el final. La cota pierde su garantía al 95 %. No la recomiendo.
+
+**Por qué recomiendo a.** El costo es chico, y el corte deja de castigar un solo error. La garantía del 95 % queda igual.
+**Ningún otro paso de esta vuelta gasta dinero.** El final sigue cerca de 1 USD de API, dentro del tope de 5 de P152 a.
+
+### 8. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Qué falta |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Falta la F2P del ajuste (4 de 15) y del final (4 de 24 a 32), con 12 re-verificaciones. Falta el ajuste, la 192, el final por API, el `validar` de D4 y `clave.toml`. Las ideas a y b de alien no cambian la medición. |
+| 2. Graft | **Medido, sin cierre** | Graft no supera a B3 en 4 versiones con Z15. El hito 2 está en pausa. La dirección nueva de Graft llega en la vuelta 152. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 tras Z14. El registro no muestra la corrida tras Z15. |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | P156 fija el tamaño del final. La sección 2 corrige el conteo de la vuelta 143. |
+
+### 9. Notas al pasar, sin acción en esta vuelta
+
+- **La vuelta 143 dice "2 de 40" y el código dice 1 de 40.** El código manda. La tabla de la sección 2 reemplaza esa línea.
+- **Graft pidió dos cosas a las 20:56:** un set gold con veredictos revisados por humano, y la brecha visible contra oculto por fila. Van a la vuelta 152.
+- **`armar_d5.py` cambió a las 20:27 y existe `informe-lock-d5.md`.** No leí el informe. El orquestador lo revisa en el paso 2.
+
+### 10. Pasos del orquestador
+
+1. Commitear esta vuelta.
+2. Leer `informe-lock-d5.md`. Verificar que `armar_d5.py --autoprueba` sale con 0, si el guion la tiene. Verificar que un inyectado armado con `--lock-fechado` trae `bootstrap/Cargo.lock`.
+3. Revisar si el rearmado de los minados de ajuste tocó un par aprobado. Si lo tocó, sumar ese par a la lista del paso 4.
+4. Armar la lista de re-verificación: los pares con `contrato_compila` falso en los dos lados de su último registro. Deben ser 12, todos de ajuste. Sumar el par del final sin veredicto. Imprimir solo conteos.
+5. Correr `armar_d5.py --lock-fechado --pares <lista>` y verificar con Z15. Un par que vuelve a fallar por compilar queda reprobado, sin otra vuelta.
+6. Desde ahora, todo armado de D5 usa `--lock-fechado`. Antes de verificar, contar los pares armados sin `bootstrap/Cargo.lock`. El conteo debe dar 0.
+7. Repetir `sin_mmorch.py` con Z15 y anotar la salida.
+8. Seguir el ciclo de ajuste hasta 15 válidos o más, o hasta que no queden pendientes.
+9. Esperar la respuesta de P156. Verificar el final. Con menos válidos que la meta, correr `inyectar_d5.py` sobre C del final, con prioridad al estrato grande.
+10. Seguir los pasos 11 a 13 de la vuelta 149: el ajuste por cupo con tres brazos, la 192 como Z16, el sellado, el final por API y el `validar` de D4.
+11. Pasar al próximo planner el pedido de Graft de las 20:56.
+
+**Respuesta del usuario a P156, textual (2026-12-13):** "Subir meta a 45".
