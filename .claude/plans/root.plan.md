@@ -22994,3 +22994,105 @@ Cada paquete es un repo de `graft-lector-planes`. Estimo de 20 a 30 minutos por 
 16. Seguir los pasos 9 y 10 de la vuelta 151: la 192 como Z16, el sellado, el final por API y el `validar` de D4.
 
 **Respuestas del usuario, textuales (2026-12-13):** P157: "a) Tope 8, 5 repos (Recommended)". P158: "c) 24 paquetes". P159: "a) Postergar el borrado (Recommended)".
+
+## Vuelta 153 (2026-12-14): el brief de la Tarea 198 y las preguntas de los informes 192 y 197
+
+Fuentes: la vuelta 152, las últimas 40 líneas de `registro.md`, `informe-local-192.md` de `laptop/tarea-192` e `informe-local-197.md`.
+Leí en `laptop/tarea-192` `src/track/mod.rs`, `track_accion` de `src/lib.rs`, `TrackAccion` de `src/cli.rs` y `Veredicto`, `Conteo` y `Fila` de `src/tipos.rs`.
+Leí también `mutacion_alcanza` de `src/oracle/revisor.rs`, el armado del aviso en `src/oracle/mod.rs` y el diff de la 192 en `mutacion.rs`.
+No corrí podman, r00t, Colab ni una API. No abrí `d5/` ni `home-d5/oraculos/`.
+
+### 1. Estado
+
+- **La Tarea 192 está construida** en `laptop/tarea-192`: `b9f6e068`, `05f02c32` y `0606656b`, con el informe en `e8db7832`.
+- La suite sin podman pasó con 4774 tests. Falta la suite con podman. Después la 192 se mezcla como Z16.
+- **D5 tiene 8 pares aprobados por F2P.** El rearmado con `--lock-fechado` de 49 pares de ajuste sin lock corre sin podman.
+- **Graft usa podman** para la ronda 1 del bandit, con 38 filas en L1.
+
+### 2. La Tarea 198
+
+**El brief es `docs/builds/brief-local-198.md`.** La base es Z16. Tiene tres partes:
+1. `track listar` suma la clave `brecha` por fila. `Fila` no cambia, y la brecha se calcula al listar.
+2. `track comparar` suma `brecha_mediana` y `n_brecha` por lado. Entran las mismas filas que cuentan en `n`.
+3. `track comparar` suma `--commit-binario-a` y `--commit-binario-b`, repetibles, y el campo `lado_mejor`.
+
+**Un conflicto entre la vuelta 152 y el código.** La vuelta pedía que `r00t track` mostrara la brecha y que `--json` la incluyera.
+`track listar` imprime JSON siempre, con `--json` o sin él. El brief conserva esa salida y suma la clave `brecha` a cada objeto.
+Una tabla de texto cambiaría la salida que Graft ya lee sin `--json`. Por eso no entra.
+
+**Tres decisiones del brief que la vuelta 152 no fijaba:**
+- **`Fila` no suma un campo.** `r00t esquema fila` publica `Fila`, y un campo nuevo cambiaría el esquema de `runs.jsonl`. La brecha se deriva de `contrato` y `oculto`, que ya están.
+- **`--commit-binario` junto con un flag por lado es error de uso.** Una unión de listas obliga al lector a recordar una regla más.
+- **`lado_mejor` es un campo nuevo.** Con la misma config en los dos lados, `mejor` da la misma etiqueta para cualquier ganador.
+
+**La 198 se construye en Colab high-mem, como la 192.** La laptop tiene el rearmado de locks, y Graft tiene podman.
+**El final por API y el sellado usan el binario de Z16.** La 198 no cambia veredictos, pero así el binario del final es la 192 sola, como pide la vuelta 152.
+
+### 3. Las preguntas del informe 192
+
+| # | Pregunta | ¿Queda la decisión? | ¿Tarea? |
+|---|---|---|---|
+| 1 | El aviso "corrió N mutantes" cuenta también los pedidos que no corrieron | Queda en Z16 | Sí: Tarea 201, después del final por API |
+| 2 | Eficiencia sin valor cuando todas las series de tiempo se suspenden | Queda | No |
+| 3 | Una corrida descartada por suspensión no suma carga ajena | Queda | No |
+| 4 | El mutante de cuerpo usa el `span` del mutante, no el de la función | Queda | No |
+| 5 | El revisor de la 193 frente al mutante de cuerpo | Queda; el invariante se cumple | No; una mejora posible queda anotada |
+
+**Pregunta 1. El texto del aviso queda inexacto en un caso raro.**
+- El aviso sale de `aviso_de_mas(&fuera_de_la_muestra)` en `src/oracle/mod.rs`. Con la 192, ese vector trae también los pedidos que no corrieron.
+- En chrono, el aviso dice 24 en lugar de 23. El puntaje no cambia, porque los dos grupos quedan fuera de la muestra.
+- **La Tarea 201 separa `sin_correr` de `fuera_de_la_muestra`** y le da su propio aviso. Toca `mutacion.rs` y `mod.rs`.
+- **No entra en la 198,** porque la 198 no toca `src/oracle/`. No entra antes del final, porque cambiaría el texto de los veredictos del final.
+
+**Pregunta 2. Queda.** Una suspensión total es rara, y el orquestador repite la medición. Medir memoria y tamaño solos daría una Eficiencia parcial con otro significado.
+**Pregunta 3. Queda.** La CPU propia contra un reloj que saltó da una carga falsa. Sumarla marcaría carga ajena donde no la hubo.
+**Pregunta 4. Queda.** El mutante reemplaza el cuerpo, no la firma. Un cambio solo en la firma no lo prueba ese mutante.
+
+**Pregunta 5. Revisé el código del revisor.**
+- `revisor::mutacion_alcanza` liga un mutante a la línea de su nombre (`<archivo>:<línea>:<col>`). No lee la línea del hallazgo.
+- La 192 cambia solo `hallazgo.linea` del vivo de cuerpo. `MutanteEstado.nombre` sigue igual.
+- **Por eso un mutante de cuerpo marca solo la primera línea de su `span`.** Un trozo en otra línea del cuerpo cuenta como "no alcanzado", y el revisor lo revisa.
+- **El error va hacia el lado seguro.** El revisor gasta más API y nunca revisa menos.
+- **Una mejora posible:** contar el mutante de cuerpo en todo su `span`. Cambia el ruteo y la huella `VERSION_RUTEO`. Solo vale si el costo del revisor importa después del final. No abro tarea ahora.
+
+### 4. Las preguntas del informe 197
+
+| # | Pregunta | ¿Queda la decisión? | ¿Tarea? |
+|---|---|---|---|
+| 1 | La oración nueva va antes de "Medidas:" en `PROMPT_EFICIENCIA` | Queda | No |
+| 2 | `validar_prefijos` se llama desde `lib.rs`, no desde `comparar_con_commits_en` | Queda | No; la 198 sigue la misma regla |
+| 3 | `commits_binario` cuenta también las filas sin veredicto | Queda | No |
+| 4 | `r00t esquema` no publica `Comparacion` ni `StatModelo` | Queda | No |
+
+- **Pregunta 1.** El modelo lee la regla junto a la instrucción de commit. Las medidas siguen al final, y el test con `starts_with` sigue verde.
+- **Pregunta 2.** Una sola validación en el borde de la CLI basta. La 198 valida ahí los prefijos de `-a` y `-b`.
+- **Pregunta 3.** El campo existe para mostrar la mezcla de versiones, y una fila sin veredicto también es de una versión. La mediana de la 198 usa las filas de `n`, no las de `commits_binario`.
+- **Pregunta 4.** `Comparacion` es una salida de CLI, no un archivo que otro proceso guarda. `docs/interfaces.md` la describe. La 198 actualiza esa descripción.
+
+### 5. Preguntas para el usuario
+
+**No hay P160.** Ninguna decisión de esta vuelta pide dirección, dinero ni claves.
+La 198 en Colab high-mem gasta pocas unidades, como la 192, dentro del tope de 50 unidades.
+
+### 6. Los cuatro criterios de "perfecto"
+
+Siguen como en la vuelta 152. Esta vuelta no mueve ninguno.
+La 198 ayuda al criterio 2: con `--commit-binario-a` y `--commit-binario-b`, una comparación entre versiones ya no mezcla filas.
+
+### 7. Notas al pasar, sin acción en esta vuelta
+
+- `track listar` ignora `--json`. Una salida de texto para humanos puede servir después. Hoy no la pide nadie.
+- La Tarea 201 espera al final por API.
+
+### 8. Pasos del orquestador
+
+1. Commitear esta vuelta y `docs/builds/brief-local-198.md`.
+2. Pedir a Graft un hueco de podman entre filas. Correr la suite con podman de `laptop/tarea-192`.
+3. Con la suite verde, mezclar la 192 como Z16. Anotar su commit en `registro.md`. Compilar el binario de Z16 en su propio worktree y guardarlo para el final por API.
+4. Crear `laptop/tarea-198` desde Z16. Lanzar el builder de la 198 en Colab high-mem con el brief, como `builder-192.service`.
+5. Leer `informe-local-198.md`. Si trae preguntas de producto, llevarlas al próximo planner.
+6. Correr la suite con podman de la 198 en otro hueco de Graft. Comparar `r00t esquema fila` de Z16 y de la 198, y exigir un diff vacío.
+7. Mezclar la 198 como Z17. Avisar a Graft el formato: la clave `brecha` en `track listar`, `brecha_mediana`, `n_brecha`, `lado_mejor` y los flags por lado.
+8. Pasar a Graft el límite de la sección 6.2 de la vuelta 152: una brecha existe sin manipulación, y la señal es su crecimiento frente a B3.
+9. Seguir los pasos 2 a 8 y 10 a 16 de la vuelta 152: D5 hasta 45, el set gold, los oráculos de L2 y P159. El sellado y el final por API usan el binario de Z16.
+10. Anotar la Tarea 201 en la cola, después del final por API. No lanzar su builder antes.
