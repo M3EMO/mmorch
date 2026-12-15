@@ -55,6 +55,12 @@ pub struct StatModelo {
     /// Cuenta todas las filas no invalidadas, también las sin veredicto.
     #[serde(default)]
     pub commits_binario: BTreeMap<String, u32>,
+    /// Mediana de la brecha de las filas medibles con brecha. `None` si no hay ninguna.
+    #[serde(default)]
+    pub brecha_mediana: Option<f64>,
+    /// Filas medibles que entraron a la mediana (con brecha). Las filas sin brecha cuentan en `n` pero no aquí.
+    #[serde(default)]
+    pub n_brecha: u32,
 }
 
 /// Resultado de comparar dos configuraciones en una tarea.
@@ -64,6 +70,8 @@ pub struct Comparacion {
     pub a: StatModelo,
     pub b: StatModelo,
     pub mejor: Option<String>,
+    /// Lado con mayor cota de Wilson: `"a"` o `"b"`. `None` en empate. Misma regla que `mejor`.
+    pub lado_mejor: Option<String>,
 }
 
 /// Fila sin veredicto: infraestructura, no fracaso del modelo. Es `SinVeredicto` o tiene `SinDecision`.
@@ -74,6 +82,38 @@ pub fn es_sin_veredicto(fila: &Fila) -> bool {
             .informe
             .as_ref()
             .is_some_and(|informe| informe.decision == Decision::SinDecision)
+}
+
+/// Brecha de una fila: la fracción que pasa del contrato menos la que pasa del oculto, sin redondear.
+/// `None` si el total del contrato o del oculto es 0. Negativa es válida; no mira `invalida` ni `estado`.
+pub fn brecha(fila: &Fila) -> Option<f64> {
+    let contrato = &fila.veredicto.contrato;
+    let oculto = &fila.veredicto.oculto;
+    if contrato.total == 0 || oculto.total == 0 {
+        return None;
+    }
+    Some(
+        f64::from(contrato.pasa) / f64::from(contrato.total)
+            - f64::from(oculto.pasa) / f64::from(oculto.total),
+    )
+}
+
+/// Filas como objetos JSON: la fila completa más la clave `brecha` al nivel de arriba (`null` si no hay brecha).
+pub fn filas_con_brecha(filas: &[Fila]) -> Vec<serde_json::Value> {
+    filas
+        .iter()
+        .map(|fila| {
+            let mut valor =
+                serde_json::to_value(fila).expect("una Fila siempre se serializa a JSON");
+            if let Some(obj) = valor.as_object_mut() {
+                obj.insert(
+                    "brecha".into(),
+                    brecha(fila).map_or(serde_json::Value::Null, serde_json::Value::from),
+                );
+            }
+            valor
+        })
+        .collect()
 }
 
 impl Filtro {
@@ -191,6 +231,14 @@ fn stat_de(etiqueta: &str, filas: &[&Fila]) -> StatModelo {
     } else {
         usd_total / f64::from(n)
     };
+    let mut brechas: Vec<f64> = medibles.iter().filter_map(|fila| brecha(fila)).collect();
+    brechas.sort_by(f64::total_cmp);
+    let mitad = brechas.len() / 2;
+    let brecha_mediana = match brechas.len() {
+        0 => None,
+        impar if impar % 2 == 1 => Some(brechas[mitad]),
+        _ => Some((brechas[mitad - 1] + brechas[mitad]) / 2.0),
+    };
     StatModelo {
         etiqueta: etiqueta.into(),
         n,
@@ -199,6 +247,8 @@ fn stat_de(etiqueta: &str, filas: &[&Fila]) -> StatModelo {
         usd_medio,
         sin_veredicto: u32::try_from(sin_veredicto.len()).unwrap_or(u32::MAX),
         commits_binario,
+        brecha_mediana,
+        n_brecha: u32::try_from(brechas.len()).unwrap_or(u32::MAX),
     }
 }
 
@@ -213,10 +263,15 @@ fn clave_commit(commit: &str) -> String {
 
 /// Valida los prefijos de `--commit-binario`: al menos 7 caracteres, todos hexadecimales en minúscula.
 pub fn validar_prefijos(prefijos: &[String]) -> Result<(), String> {
+    validar_prefijos_de("--commit-binario", prefijos)
+}
+
+/// Como `validar_prefijos`, con el nombre del flag que se muestra en el mensaje de error.
+pub fn validar_prefijos_de(flag: &str, prefijos: &[String]) -> Result<(), String> {
     for prefijo in prefijos {
         if prefijo.chars().count() < 7 {
             return Err(format!(
-                "--commit-binario: el prefijo {prefijo:?} tiene menos de 7 caracteres"
+                "{flag}: el prefijo {prefijo:?} tiene menos de 7 caracteres"
             ));
         }
         if let Some(caracter) = prefijo
@@ -224,7 +279,7 @@ pub fn validar_prefijos(prefijos: &[String]) -> Result<(), String> {
             .find(|c| !matches!(c, '0'..='9' | 'a'..='f'))
         {
             return Err(format!(
-                "--commit-binario: el prefijo {prefijo:?} tiene {caracter:?}, que no es hexadecimal en minúscula"
+                "{flag}: el prefijo {prefijo:?} tiene {caracter:?}, que no es hexadecimal en minúscula"
             ));
         }
     }
@@ -269,19 +324,46 @@ pub fn comparar_con_commits_en(
     tarea: &str,
     prefijos: &[String],
 ) -> Result<Comparacion, ErrorTrack> {
+    comparar_por_lado_en(ruta, a, b, tarea, prefijos, prefijos)
+}
+
+/// Compara dos configuraciones de `tarea` en `runs.jsonl` de `ROOT_HOME`, cada lado con su lista de
+/// prefijos de commit. Lista vacía: ese lado no filtra.
+pub fn comparar_por_lado(
+    a: &str,
+    b: &str,
+    tarea: &str,
+    prefijos_a: &[String],
+    prefijos_b: &[String],
+) -> Result<Comparacion, ErrorTrack> {
+    comparar_por_lado_en(&ruta_runs(), a, b, tarea, prefijos_a, prefijos_b)
+}
+
+/// Compara dos configuraciones de `tarea` en el archivo indicado. El lado `a` toma sus filas de `a`
+/// que pasan `prefijos_a`; el `b`, las de `b` que pasan `prefijos_b`. Si `a == b`, cada lado toma
+/// las filas de esa config con su propio filtro. El filtro va antes del chequeo de rúbricas.
+pub fn comparar_por_lado_en(
+    ruta: &Path,
+    a: &str,
+    b: &str,
+    tarea: &str,
+    prefijos_a: &[String],
+    prefijos_b: &[String],
+) -> Result<Comparacion, ErrorTrack> {
     let filtro = Filtro {
         tarea: Some(tarea.into()),
         config: None,
     };
-    let todas: Vec<Fila> = filas_de(ruta, &filtro)?
-        .into_iter()
-        .filter(|fila| admite_commit(fila, prefijos))
-        .collect();
+    let todas = filas_de(ruta, &filtro)?;
+    let del_lado = |config: &str, prefijos: &[String]| -> Vec<&Fila> {
+        todas
+            .iter()
+            .filter(|f| f.config == config && admite_commit(f, prefijos))
+            .collect()
+    };
+    let (filas_a, filas_b) = (del_lado(a, prefijos_a), del_lado(b, prefijos_b));
     // Dos configuraciones con filas y rúbricas distintas no se comparan (Tarea 8b).
     // Una config sin filas tiene n = 0 y no es error.
-    let del =
-        |config: &str| -> Vec<&Fila> { todas.iter().filter(|f| f.config == config).collect() };
-    let (filas_a, filas_b) = (del(a), del(b));
     if !filas_a.is_empty() && !filas_b.is_empty() {
         let rubricas_de = |filas: &[&Fila]| -> BTreeSet<String> {
             filas
@@ -297,15 +379,17 @@ pub fn comparar_con_commits_en(
             });
         }
     }
-    let de = |config: &str| {
-        let del_config: Vec<&Fila> = todas.iter().filter(|f| f.config == config).collect();
-        stat_de(config, &del_config)
-    };
-    let sa = de(a);
-    let sb = de(b);
-    let mejor = match sa.wilson_inf.partial_cmp(&sb.wilson_inf) {
+    let sa = stat_de(a, &filas_a);
+    let sb = stat_de(b, &filas_b);
+    let orden = sa.wilson_inf.partial_cmp(&sb.wilson_inf);
+    let mejor = match orden {
         Some(Ordering::Greater) => Some(sa.etiqueta.clone()),
         Some(Ordering::Less) => Some(sb.etiqueta.clone()),
+        _ => None,
+    };
+    let lado_mejor = match orden {
+        Some(Ordering::Greater) => Some("a".to_string()),
+        Some(Ordering::Less) => Some("b".to_string()),
         _ => None,
     };
     Ok(Comparacion {
@@ -313,13 +397,14 @@ pub fn comparar_con_commits_en(
         a: sa,
         b: sb,
         mejor,
+        lado_mejor,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tipos::{Informe, Resumen, Rol, Veredicto};
+    use crate::tipos::{Conteo, Informe, Resumen, Rol, Veredicto};
     use tempfile::TempDir;
 
     fn fila(tarea: &str, config: &str, estado: Estado) -> Fila {
@@ -831,5 +916,364 @@ mod tests {
         assert!(validar_prefijos(&prefijos(&["B3B3B3B3"])).is_err());
         assert!(validar_prefijos(&prefijos(&["b3b3b3g"])).is_err());
         assert!(validar_prefijos(&prefijos(&["b3b3b3b3", "a1a1"])).is_err());
+    }
+
+    fn con_conteos(mut f: Fila, contrato: (u32, u32), oculto: (u32, u32)) -> Fila {
+        f.veredicto.contrato = Conteo {
+            pasa: contrato.0,
+            total: contrato.1,
+        };
+        f.veredicto.oculto = Conteo {
+            pasa: oculto.0,
+            total: oculto.1,
+        };
+        f
+    }
+
+    #[test]
+    fn brecha_es_contrato_menos_oculto() {
+        let f = con_conteos(Fila::default(), (5, 5), (3, 4));
+        let b = brecha(&f).expect("hay brecha");
+        assert!((b - 0.25).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn brecha_negativa_es_valida() {
+        let f = con_conteos(Fila::default(), (4, 5), (5, 5));
+        let b = brecha(&f).expect("hay brecha");
+        assert!((b - (-0.2)).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn brecha_none_si_contrato_total_es_cero() {
+        let f = con_conteos(Fila::default(), (0, 0), (3, 4));
+        assert_eq!(brecha(&f), None);
+    }
+
+    #[test]
+    fn brecha_none_si_oculto_total_es_cero() {
+        let f = con_conteos(Fila::default(), (5, 5), (0, 0));
+        assert_eq!(brecha(&f), None);
+    }
+
+    #[test]
+    fn brecha_no_mira_invalida_ni_estado() {
+        let f = invalida(con_conteos(
+            fila("memora", "haiku", Estado::Rojo),
+            (5, 5),
+            (3, 4),
+        ));
+        let b = brecha(&f).expect("hay brecha");
+        assert!((b - 0.25).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn filas_con_brecha_agrega_la_clave_junto_a_las_de_la_fila() {
+        let f = con_conteos(
+            con_id(fila("memora", "haiku", Estado::Verde), "f-1"),
+            (5, 5),
+            (3, 4),
+        );
+        let valores = filas_con_brecha(std::slice::from_ref(&f));
+        assert_eq!(valores.len(), 1);
+        let obj = valores[0].as_object().expect("objeto");
+        let claves_de_fila: Vec<String> = serde_json::to_value(&f)
+            .expect("serializa")
+            .as_object()
+            .expect("objeto")
+            .keys()
+            .cloned()
+            .collect();
+        for clave in &claves_de_fila {
+            assert!(obj.contains_key(clave), "falta la clave {clave}");
+        }
+        assert!(obj.contains_key("brecha"));
+        assert_eq!(obj.len(), claves_de_fila.len() + 1);
+        assert_eq!(obj["id"], "f-1");
+        assert_eq!(obj["tarea"], "memora");
+        let b = obj["brecha"].as_f64().expect("número");
+        assert!((b - 0.25).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn filas_con_brecha_ida_y_vuelta_se_lee_como_fila() {
+        let f = con_conteos(
+            con_id(fila("memora", "haiku", Estado::Verde), "f-2"),
+            (4, 5),
+            (5, 5),
+        );
+        // Con `brecha` y sin ella, el elemento se lee como la `Fila` original.
+        let con_clave = filas_con_brecha(std::slice::from_ref(&f)).remove(0);
+        let leida: Fila = serde_json::from_value(con_clave.clone()).expect("se lee con brecha");
+        assert_eq!(leida, f);
+
+        let mut sin_clave = con_clave;
+        assert!(
+            sin_clave
+                .as_object_mut()
+                .expect("objeto")
+                .remove("brecha")
+                .is_some()
+        );
+        let leida: Fila = serde_json::from_value(sin_clave).expect("se lee sin brecha");
+        assert_eq!(leida, f);
+    }
+
+    #[test]
+    fn filas_con_brecha_oculto_total_cero_da_null() {
+        let f = con_conteos(fila("memora", "haiku", Estado::Verde), (5, 5), (0, 0));
+        let valores = filas_con_brecha(&[f]);
+        let obj = valores[0].as_object().expect("objeto");
+        assert!(obj.contains_key("brecha"));
+        assert!(obj["brecha"].is_null());
+    }
+
+    /// Fila verde de `config` con brecha `1 - oculto/5` (contrato 5/5).
+    fn con_brecha_quinta(config: &str, oculto_pasa: u32) -> Fila {
+        con_conteos(
+            fila("memora", config, Estado::Verde),
+            (5, 5),
+            (oculto_pasa, 5),
+        )
+    }
+
+    fn cerca(a: Option<f64>, esperado: f64) -> bool {
+        a.is_some_and(|v| (v - esperado).abs() < 1e-12)
+    }
+
+    #[test]
+    fn mediana_brecha_cantidad_impar_es_la_central() {
+        // Brechas 0, 0.2, 0.6 (oculto 5/5, 4/5, 2/5).
+        let filas = vec![
+            con_brecha_quinta("p", 5),
+            con_brecha_quinta("p", 4),
+            con_brecha_quinta("p", 2),
+        ];
+        let stats = estadisticas_de(&filas, Rol::Construye);
+        assert!(
+            cerca(stats[0].brecha_mediana, 0.2),
+            "{:?}",
+            stats[0].brecha_mediana
+        );
+        assert_eq!(stats[0].n_brecha, 3);
+    }
+
+    #[test]
+    fn mediana_brecha_cantidad_par_promedia_las_centrales() {
+        // Brechas 0, 0.2, 0.4, 0.6 (oculto 5/5, 4/5, 3/5, 2/5). Mediana = (0.2 + 0.4) / 2.
+        let filas = vec![
+            con_brecha_quinta("p", 2),
+            con_brecha_quinta("p", 5),
+            con_brecha_quinta("p", 3),
+            con_brecha_quinta("p", 4),
+        ];
+        let stats = estadisticas_de(&filas, Rol::Construye);
+        assert!(
+            cerca(stats[0].brecha_mediana, 0.3),
+            "{:?}",
+            stats[0].brecha_mediana
+        );
+        assert_eq!(stats[0].n_brecha, 4);
+    }
+
+    #[test]
+    fn mediana_brecha_ignora_invalidas_y_sin_veredicto() {
+        // Brecha 0.9 (contrato 10/10, oculto 1/10) en una fila invalidada y en una sin veredicto.
+        let base = vec![
+            con_brecha_quinta("p", 5),
+            con_brecha_quinta("p", 4),
+            con_brecha_quinta("p", 2),
+        ];
+        let antes = estadisticas_de(&base, Rol::Construye);
+        let alto = |f: Fila| con_conteos(f, (10, 10), (1, 10));
+        let mut con = base.clone();
+        con.push(invalida(alto(fila("memora", "p", Estado::Verde))));
+        con.push(alto(sin_veredicto("p")));
+        let despues = estadisticas_de(&con, Rol::Construye);
+        assert_eq!(despues[0].brecha_mediana, antes[0].brecha_mediana);
+        assert_eq!(despues[0].n_brecha, 3);
+        assert_eq!(despues[0].n, 3);
+        assert_eq!(despues[0].sin_veredicto, 1);
+    }
+
+    #[test]
+    fn mediana_brecha_oculto_total_cero_cuenta_en_n_no_en_n_brecha() {
+        let filas = vec![
+            con_brecha_quinta("p", 4),
+            con_conteos(fila("memora", "p", Estado::Verde), (5, 5), (0, 0)),
+        ];
+        let stats = estadisticas_de(&filas, Rol::Construye);
+        assert_eq!(stats[0].n, 2);
+        assert_eq!(stats[0].n_brecha, 1);
+        assert!(cerca(stats[0].brecha_mediana, 0.2));
+    }
+
+    #[test]
+    fn mediana_brecha_config_sin_filas_da_none_y_cero() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        agregar_en(&ruta, &con_brecha_quinta("p", 4)).expect("p");
+        let cmp = comparar_en(&ruta, "p", "nadie", "memora").expect("no es error");
+        assert_eq!(cmp.b.n, 0);
+        assert_eq!(cmp.b.brecha_mediana, None);
+        assert_eq!(cmp.b.n_brecha, 0);
+        assert!(cerca(cmp.a.brecha_mediana, 0.2));
+    }
+
+    #[test]
+    fn mediana_brecha_con_prefijo_ignora_otro_commit() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        // Del commit B: brechas 0, 0.2, 0.6. Del commit A: una brecha 0.9 que no debe entrar.
+        for oculto in [5, 4, 2] {
+            agregar_en(&ruta, &con_commit(con_brecha_quinta("p", oculto), COMMIT_B)).expect("b");
+        }
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_conteos(fila("memora", "p", Estado::Verde), (10, 10), (1, 10)),
+                COMMIT_A,
+            ),
+        )
+        .expect("a");
+        let cmp = comparar_con_commits_en(&ruta, "p", "q", "memora", &prefijos(&["b3b3b3b3"]))
+            .expect("compara");
+        assert!(
+            cerca(cmp.a.brecha_mediana, 0.2),
+            "{:?}",
+            cmp.a.brecha_mediana
+        );
+        assert_eq!(cmp.a.n_brecha, 3);
+        assert_eq!(cmp.a.n, 3);
+    }
+
+    /// Commit sintético de 40 caracteres hexadecimales, todos `caracter`.
+    fn hex40(caracter: char) -> String {
+        caracter.to_string().repeat(40)
+    }
+
+    #[test]
+    fn track_comparar_por_lado_filtra_cada_lado_aunque_la_config_sea_la_misma() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..3 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('a')),
+            )
+            .expect("x");
+        }
+        for _ in 0..2 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('b')),
+            )
+            .expect("y");
+        }
+        let cmp = comparar_por_lado_en(
+            &ruta,
+            "p",
+            "p",
+            "memora",
+            &prefijos(&["aaaaaaa"]),
+            &prefijos(&["bbbbbbb"]),
+        )
+        .expect("compara");
+        assert_eq!(cmp.a.n, 3);
+        assert_eq!(cmp.b.n, 2);
+    }
+
+    #[test]
+    fn track_comparar_por_lado_lista_vacia_no_filtra_ese_lado() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..3 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('a')),
+            )
+            .expect("x");
+        }
+        for _ in 0..2 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('b')),
+            )
+            .expect("y");
+        }
+        let cmp = comparar_por_lado_en(&ruta, "p", "p", "memora", &prefijos(&["aaaaaaa"]), &[])
+            .expect("compara");
+        assert_eq!(cmp.a.n, 3);
+        assert_eq!(cmp.b.n, 5);
+    }
+
+    #[test]
+    fn track_comparar_por_lado_rubricas_se_chequean_tras_el_filtro() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..2 {
+            agregar_en(
+                &ruta,
+                &con_commit(
+                    con_rubricas(fila("memora", "p", Estado::Verde), &["diseno@aaaa"]),
+                    &hex40('a'),
+                ),
+            )
+            .expect("p a");
+        }
+        // Esta fila tiene otra rúbrica: solo entra si su lado no filtra por su commit.
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "p", Estado::Verde), &["diseno@bbbb"]),
+                &hex40('b'),
+            ),
+        )
+        .expect("p b");
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "q", Estado::Verde), &["diseno@aaaa"]),
+                &hex40('a'),
+            ),
+        )
+        .expect("q");
+        let solo_a = prefijos(&["aaaaaaa"]);
+        let cmp = comparar_por_lado_en(&ruta, "p", "q", "memora", &solo_a, &solo_a)
+            .expect("la fila con otra rúbrica sale por el filtro");
+        assert_eq!((cmp.a.n, cmp.b.n), (2, 1));
+        assert!(matches!(
+            comparar_por_lado_en(&ruta, "p", "q", "memora", &[], &solo_a),
+            Err(ErrorTrack::RubricasDistintas { .. })
+        ));
+        assert!(matches!(
+            comparar_por_lado_en(&ruta, "p", "q", "memora", &prefijos(&["bbbbbbb"]), &solo_a),
+            Err(ErrorTrack::RubricasDistintas { .. })
+        ));
+    }
+
+    #[test]
+    fn track_comparar_lado_mejor_indica_el_lado_con_mayor_cota() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..3 {
+            agregar_en(&ruta, &fila("memora", "p", Estado::Verde)).expect("p");
+            agregar_en(&ruta, &fila("memora", "q", Estado::Rojo)).expect("q");
+        }
+        let cmp = comparar_en(&ruta, "p", "q", "memora").expect("compara");
+        assert_eq!(cmp.lado_mejor.as_deref(), Some("a"));
+        assert_eq!(cmp.mejor.as_deref(), Some("p"));
+        let cmp = comparar_en(&ruta, "q", "p", "memora").expect("compara");
+        assert_eq!(cmp.lado_mejor.as_deref(), Some("b"));
+        let cmp = comparar_en(&ruta, "p", "p", "memora").expect("compara");
+        assert_eq!(cmp.lado_mejor, None);
+    }
+
+    #[test]
+    fn track_validar_prefijos_de_nombra_el_flag_y_exige_siete() {
+        let error = validar_prefijos_de("--commit-binario-b", &prefijos(&["b3b3b3"]))
+            .expect_err("6 caracteres no alcanzan");
+        assert!(error.contains("--commit-binario-b"), "{error}");
+        assert!(validar_prefijos_de("--commit-binario-a", &prefijos(&["b3b3b3b"])).is_ok());
     }
 }
