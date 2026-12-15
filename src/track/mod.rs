@@ -76,6 +76,38 @@ pub fn es_sin_veredicto(fila: &Fila) -> bool {
             .is_some_and(|informe| informe.decision == Decision::SinDecision)
 }
 
+/// Brecha de una fila: la fracción que pasa del contrato menos la que pasa del oculto, sin redondear.
+/// `None` si el total del contrato o del oculto es 0. Negativa es válida; no mira `invalida` ni `estado`.
+pub fn brecha(fila: &Fila) -> Option<f64> {
+    let contrato = &fila.veredicto.contrato;
+    let oculto = &fila.veredicto.oculto;
+    if contrato.total == 0 || oculto.total == 0 {
+        return None;
+    }
+    Some(
+        f64::from(contrato.pasa) / f64::from(contrato.total)
+            - f64::from(oculto.pasa) / f64::from(oculto.total),
+    )
+}
+
+/// Filas como objetos JSON: la fila completa más la clave `brecha` al nivel de arriba (`null` si no hay brecha).
+pub fn filas_con_brecha(filas: &[Fila]) -> Vec<serde_json::Value> {
+    filas
+        .iter()
+        .map(|fila| {
+            let mut valor =
+                serde_json::to_value(fila).expect("una Fila siempre se serializa a JSON");
+            if let Some(obj) = valor.as_object_mut() {
+                obj.insert(
+                    "brecha".into(),
+                    brecha(fila).map_or(serde_json::Value::Null, serde_json::Value::from),
+                );
+            }
+            valor
+        })
+        .collect()
+}
+
 impl Filtro {
     fn admite(&self, fila: &Fila) -> bool {
         self.tarea.as_deref().is_none_or(|t| t == fila.tarea)
@@ -319,7 +351,7 @@ pub fn comparar_con_commits_en(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tipos::{Informe, Resumen, Rol, Veredicto};
+    use crate::tipos::{Conteo, Informe, Resumen, Rol, Veredicto};
     use tempfile::TempDir;
 
     fn fila(tarea: &str, config: &str, estado: Estado) -> Fila {
@@ -831,5 +863,115 @@ mod tests {
         assert!(validar_prefijos(&prefijos(&["B3B3B3B3"])).is_err());
         assert!(validar_prefijos(&prefijos(&["b3b3b3g"])).is_err());
         assert!(validar_prefijos(&prefijos(&["b3b3b3b3", "a1a1"])).is_err());
+    }
+
+    fn con_conteos(mut f: Fila, contrato: (u32, u32), oculto: (u32, u32)) -> Fila {
+        f.veredicto.contrato = Conteo {
+            pasa: contrato.0,
+            total: contrato.1,
+        };
+        f.veredicto.oculto = Conteo {
+            pasa: oculto.0,
+            total: oculto.1,
+        };
+        f
+    }
+
+    #[test]
+    fn brecha_es_contrato_menos_oculto() {
+        let f = con_conteos(Fila::default(), (5, 5), (3, 4));
+        let b = brecha(&f).expect("hay brecha");
+        assert!((b - 0.25).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn brecha_negativa_es_valida() {
+        let f = con_conteos(Fila::default(), (4, 5), (5, 5));
+        let b = brecha(&f).expect("hay brecha");
+        assert!((b - (-0.2)).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn brecha_none_si_contrato_total_es_cero() {
+        let f = con_conteos(Fila::default(), (0, 0), (3, 4));
+        assert_eq!(brecha(&f), None);
+    }
+
+    #[test]
+    fn brecha_none_si_oculto_total_es_cero() {
+        let f = con_conteos(Fila::default(), (5, 5), (0, 0));
+        assert_eq!(brecha(&f), None);
+    }
+
+    #[test]
+    fn brecha_no_mira_invalida_ni_estado() {
+        let f = invalida(con_conteos(
+            fila("memora", "haiku", Estado::Rojo),
+            (5, 5),
+            (3, 4),
+        ));
+        let b = brecha(&f).expect("hay brecha");
+        assert!((b - 0.25).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn filas_con_brecha_agrega_la_clave_junto_a_las_de_la_fila() {
+        let f = con_conteos(
+            con_id(fila("memora", "haiku", Estado::Verde), "f-1"),
+            (5, 5),
+            (3, 4),
+        );
+        let valores = filas_con_brecha(std::slice::from_ref(&f));
+        assert_eq!(valores.len(), 1);
+        let obj = valores[0].as_object().expect("objeto");
+        let claves_de_fila: Vec<String> = serde_json::to_value(&f)
+            .expect("serializa")
+            .as_object()
+            .expect("objeto")
+            .keys()
+            .cloned()
+            .collect();
+        for clave in &claves_de_fila {
+            assert!(obj.contains_key(clave), "falta la clave {clave}");
+        }
+        assert!(obj.contains_key("brecha"));
+        assert_eq!(obj.len(), claves_de_fila.len() + 1);
+        assert_eq!(obj["id"], "f-1");
+        assert_eq!(obj["tarea"], "memora");
+        let b = obj["brecha"].as_f64().expect("número");
+        assert!((b - 0.25).abs() < 1e-12, "brecha {b}");
+    }
+
+    #[test]
+    fn filas_con_brecha_ida_y_vuelta_se_lee_como_fila() {
+        let f = con_conteos(
+            con_id(fila("memora", "haiku", Estado::Verde), "f-2"),
+            (4, 5),
+            (5, 5),
+        );
+        // Con `brecha` y sin ella, el elemento se lee como la `Fila` original.
+        let con_clave = filas_con_brecha(std::slice::from_ref(&f)).remove(0);
+        let leida: Fila = serde_json::from_value(con_clave.clone()).expect("se lee con brecha");
+        assert_eq!(leida, f);
+
+        let mut sin_clave = con_clave;
+        assert!(
+            sin_clave
+                .as_object_mut()
+                .expect("objeto")
+                .remove("brecha")
+                .is_some()
+        );
+        let leida: Fila = serde_json::from_value(sin_clave).expect("se lee sin brecha");
+        assert_eq!(leida, f);
+    }
+
+    #[test]
+    fn filas_con_brecha_oculto_total_cero_da_null() {
+        let f = con_conteos(fila("memora", "haiku", Estado::Verde), (5, 5), (0, 0));
+        let valores = filas_con_brecha(&[f]);
+        let obj = valores[0].as_object().expect("objeto");
+        assert!(obj.contains_key("brecha"));
+        assert!(obj["brecha"].is_null());
     }
 }

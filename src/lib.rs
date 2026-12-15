@@ -1707,7 +1707,10 @@ fn track_accion(json: bool, accion: &TrackAccion) -> Result<(), Error> {
                 config: None,
             };
             let filas = track::filas(&filtro)?;
-            println!("{}", serde_json::to_string_pretty(&filas)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&track::filas_con_brecha(&filas))?
+            );
         }
         TrackAccion::Comparar {
             a,
