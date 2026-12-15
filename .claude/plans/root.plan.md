@@ -23096,3 +23096,163 @@ La 198 ayuda al criterio 2: con `--commit-binario-a` y `--commit-binario-b`, una
 8. Pasar a Graft el límite de la sección 6.2 de la vuelta 152: una brecha existe sin manipulación, y la señal es su crecimiento frente a B3.
 9. Seguir los pasos 2 a 8 y 10 a 16 de la vuelta 152: D5 hasta 45, el set gold, los oráculos de L2 y P159. El sellado y el final por API usan el binario de Z16.
 10. Anotar la Tarea 201 en la cola, después del final por API. No lanzar su builder antes.
+
+## Vuelta 154 (2026-12-15): el ajuste de D5 debajo del piso y las versiones retiradas
+
+Fuentes: la vuelta 153, las últimas líneas de `registro.md`, `lock_d4.py`, `armar_d5.py`, `repartir_d5.py` y los informes de D5.
+Un guion cruzó `pares.json`, `verif.jsonl`, `descartados.jsonl`, `lock.json` y `fechas/`. Imprimió nombres solo del ajuste, y conteos del final.
+No corrí podman, r00t, Colab ni una API. Corrí cargo sobre un registro de juguete en `/tmp`, sin red.
+
+### 1. Por qué el ajuste dice "quedan 0"
+
+**El ajuste no se quedó sin pares. `repartir` da por fallidos a 25 que todavía tienen arreglo.**
+
+| Estado de los 61 pares del ajuste | Pares | ¿Tiene arreglo? |
+|---|---|---|
+| Aprobados | 8 | — |
+| Compilan, y la F2P da 0 | 13 | No. El rechazo es real. |
+| No compilan, verificados con lock el 15 | 7 | No. La regla de la vuelta 151 los reprueba. |
+| **No compilan, verificados antes de tener lock; hoy tienen lock** | 7 | **Sí: verificarlos otra vez** |
+| **Fallan por "lock posterior a la fecha"** | 18 | **Sí: el arreglo de la sección 2** |
+| Sin Ficha | 8 | Sí: les falta su corrección |
+
+**Dos pasos quedaron sin hacer:**
+- **Las 12 re-verificaciones de los pasos 4 y 5 de la vuelta 151 no corrieron.** `repartir` no encola un par que ya tiene registro de los dos lados. De esos 12, 7 tienen lock y 5 están en el grupo del lock.
+- **Los 8 pares sin Ficha no tuvieron su corrección.** El builder del lote 6 no recibió la clase de marca del ajuste. `informe-fichas-d5-6-correcciones.md` lo dice en su sección 2.
+  El registro los contó como "sin Ficha tras dos vueltas". Corregirlos una vez respeta la regla de la vuelta 149.
+
+**Las fallas de lock del ajuste son 20.** Dos de esos pares ya están aprobados. Por eso quedan 18.
+
+### 2. La causa de "lock posterior a la fecha sin motivo"
+
+**La causa probable son versiones retiradas (yanked) de crates.io, no un defecto de las fechas.**
+- `futures-util` tiene retiradas todas las versiones de 0.3.1 a 0.3.30. La primera sana es del 2024-10-05.
+- `ahash` tiene retiradas las versiones de 0.8.0 a 0.8.3.
+
+**La cadena de la falla:**
+1. El método principal rechaza las retiradas y no encuentra una versión anterior a la fecha.
+2. El respaldo deja la versión de hoy, porque `_candidatas` también descarta las retiradas.
+3. La versión de hoy arrastra dependencias nuevas, y `verificar` las cuenta sin motivo.
+
+**Cuánto explica:**
+
+| Split | Fallas | Causa directa en el manifiesto | Coinciden con `futures-util` | Sin explicar |
+|---|---|---|---|---|
+| Ajuste | 20 | 4 (`ahash` en 3, `serde` en 1) | 14 | 2 |
+| Final | 18 | no medida | 14 | 4 |
+
+**El límite de la medición.** En `futures-util`, la dependencia es transitiva y el guion no guarda la lista de pendientes. La causa sale de las fechas, no de leer el lock.
+En el final, la coincidencia es débil: 42 pares armados sin falla también tienen una fecha de ese período.
+
+**El arreglo funciona en el juguete.** Con una retirada como última opción, el lock pasa de 2 pendientes a 0. Un paquete nuevo sin versión anterior sigue fallando.
+
+### 3. Decisión 2: sí, hay tarea de builder
+
+**El brief es `docs/builds/brief-lock-d5.md`.** Tiene tres partes: la versión retirada como última opción, su registro en `lock.json` y la lista de pendientes de un par que falla.
+- **No es una tarea de Root y no lleva número.** Los guiones viven en `mineria-d5/`, fuera del repo. No toca la vara.
+- **Corre en la laptop, por cupo,** con Sonnet y Haiku, como `builder-lock-d5.sh`. Cuesta 0 USD.
+- **Vale para los dos splits.** También puede destrabar hasta 18 pares del final.
+
+### 4. Decisión 1: qué hacer con el ajuste
+
+**La tasa que uso es 0,22.** El 15, con lock, aprobaron 4 de 18 pares intentados. El intervalo del 95 % va de 0,09 a 0,45.
+**El tiempo que uso es 7 minutos por par.** Esos 18 pares tardaron 129 minutos de podman. El armado con lock tardó cerca de 7 minutos por par, sin podman.
+
+| Opción | Pares | Aprobados que suma | Podman | Dinero | Decisión |
+|---|---|---|---|---|---|
+| A. Re-verificar los que ya tienen lock | 7 | cerca de 1 (0 a 3) | 1 h | 0 USD | **Sí, esta noche** |
+| B. Arreglar el lock y rearmar | 18, cerca de 16 armados | cerca de 3,5 (1 a 7) | 2 h | 0 USD | **Sí, ya** |
+| C. Corregir las 8 Fichas | 8 | cerca de 2 (0 a 4) | 1 h | 0 USD | **Sí, ya** |
+| D. Inyectar más en el ajuste | cerca de 12 | cerca de 3 (1 a 5) | 1,5 h | 0 USD | **Solo si A, B y C no llegan a 15** |
+| E. Pasar pares del final al ajuste | un repo entero | cerca de 1 por repo | 0 h de más | 0 USD | **No** |
+| F. Bajar el piso | 0 | 0 | 0 h | 0 USD | **No por ahora** |
+
+- **A, B y C llevan el ajuste a cerca de 14 o 15, con un rango de 9 a 22.** Llegar a 15 tiene cerca de la mitad de probabilidad. Por eso D queda preparada.
+- **A espera menos que la tasa.** Cuatro de esos 7 pares son de `time` y `futures-rs` de 2022. Pares de esos repos y ese año no compilaron aun con lock.
+- **B ayuda a C.** Cerca de 3 de los 8 pares sin Ficha tienen una fecha con `futures-util` o `ahash` retirados. Se arman después del builder.
+- **D sale de `quick-xml` y `rand`.** Tienen 67 y 9 C sin elegir, y sus locks no fallaron. `quick-xml` tiene 4 lugares libres bajo el tope de 6.
+- **E rompe dos cosas.** Un repo va entero a un split, así que mover un par solo mezcla los splits. Además, el final ya está corto.
+- **F toca una respuesta del usuario (P154 c).** El ajuste solo elige uno de tres brazos. La garantía del 95 % sale del final, así que un ajuste chico no la invalida.
+  Con 8 pares, esa elección es casi ruido. F vuelve como pregunta solo si A, B, C y D no llegan a 15.
+
+### 5. Un aviso sobre el final: 45 no es probable
+
+**La vuelta 152 esperaba cerca de 46 válidos. Los datos del 15 bajan esa cuenta.**
+- Usó 0,58 para inyectados y 0,3 para minados. En el ajuste, con lock, aprobaron 2 de 9 en cada fuente.
+- El final tiene 4 aprobados, 79 pendientes armados y hasta 18 que el arreglo del lock puede sumar.
+- Con 0,22, el final termina cerca de 25. Con 0,38, la tasa de los pares que compilan, termina cerca de 40.
+
+**No pregunto ahora, porque el final no tiene una tasa propia.** Solo tiene 6 pares verificados, con 4 aprobados.
+**El disparador es concreto.** Con 20 pares más del final verificados, el orquestador proyecta el total. Si da menos de 41, llama al planner, y la vuelta trae P160.
+
+### 6. Las preguntas del informe 198
+
+Las tres decisiones del organizador quedan:
+1. Los tests de CLI van en `src/lib.rs`. No hace falta una tarea para `tests/track.rs`.
+2. El mensaje de uso nombra un solo flag por lado. Alcanza para corregir el uso.
+3. `track listar` ignora `--json`, como pedía el brief.
+
+### 7. Preguntas para el usuario
+
+**No hay P160 hoy.** Todo lo decidido cuesta 0 USD y respeta P154 c, P156 y P157 a.
+P160 queda reservada para dos casos: el ajuste no llega a 15 después de D, o la proyección del final da menos de 41.
+
+### 8. La cola de podman
+
+**Corre una sola tarea a la vez.** Graft usa el día y D5 usa la noche.
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 15, día | 1. Graft cierra la ronda 1 | cerca de 1 h |
+| 15, día | 2. Suite de la 198 | cerca de 1 h |
+| 15, día | 3. Corridas del set gold, 24 paquetes | minutos por paquete |
+| 15, noche | 4. Ajuste: lista A, y lista B si ya está armada | de 1 a 3 h |
+| 15, noche | 5. Final, con la cola de `repartir --split final` | el resto de la noche |
+| 16, día | 6. Lo que pida Graft. El set gold, si no terminó | — |
+| 16, noche | 7. Ajuste: lo que falte de B, y C | de 1 a 3 h |
+| 16, noche | 8. Final | el resto de la noche |
+| 17, noche | 9. Ajuste D, si hace falta, y el final | 1,5 h más el final |
+
+Los 79 pares del final piden cerca de 9 h. Con el ajuste, entran en dos o tres noches.
+
+### 9. Los cuatro criterios de "perfecto"
+
+Siguen como en la vuelta 152. El criterio 1 espera el ajuste, el final y el set gold.
+
+### 10. Pasos del orquestador
+
+**De día, sin podman:**
+
+1. Commitear esta vuelta y `docs/builds/brief-lock-d5.md`.
+2. Verificar que ningún `armar_d5.py` corre. Lanzar el builder del lock por cupo, con el brief.
+3. Correr `fuga_d5.py` sobre los 8 pares sin Ficha del ajuste, para sacar su clase de marca. Lanzar una corrección por cupo con esas clases y el pedido de la vuelta 149.
+   Repetir `fuga_d5.py --instalar` una vez. Un par marcado otra vez queda sin Ficha.
+4. Leer `informe-lock-d5-retiradas.md`. Verificar que `armar_d5.py --autoprueba` sale con 0.
+5. Rearmar con `--lock-fechado` los 18 pares del ajuste que fallan por lock y no están aprobados. No rearmar los 2 aprobados.
+   Contar cuántos se arman. Con menos de 12, leer los `lock-falla.json` del ajuste y llamar al planner.
+6. Armar con `--lock-fechado` los pares del paso 3 que ya tienen Ficha.
+7. Rearmar los 18 del final que fallan por lock. Imprimir solo el total.
+
+**De día, con podman, en el orden de la sección 8:**
+
+8. Esperar a que Graft libere podman. Correr la suite de la 198 y comparar `r00t esquema fila` con Z16. Con la suite verde y sin diferencia, mezclar como Z17.
+9. Avisar a Graft el formato y el límite de la brecha, como piden los pasos 7 y 8 de la vuelta 153.
+10. Correr los paquetes del set gold con Z16. Sumar a la página solo salidas crudas, sin niveles de Root. Avisar al usuario.
+
+**De noche, con podman:**
+
+11. Pedir podman a Graft. Mirar `df` y frenar con menos de 20 GB.
+12. Escribir a mano la lista A: los 7 pares del ajuste con lock, sin compilar y fuera de `cola-ajuste-c1.txt` y `cola-ajuste-c2.txt`. `repartir` no los encola.
+    Sumar los pares de los pasos 5 y 6 ya armados. Ordenar por semilla y verificar con Z15, de a uno.
+    Exigir `Cargo.lock` en cada bootstrap. Frenar un repo cuando llega a 6 aprobados por fuente.
+13. Seguir con `repartir_d5.py --split final` y verificar con Z15 hasta la mañana. El guion del ciclo frena con la cola vacía, como el del ajuste corregido.
+14. A la mañana, anotar solo conteos y devolver podman a Graft.
+
+**Las decisiones con los conteos:**
+
+15. **Con 15 o más en el ajuste,** seguir el ajuste por cupo con tres brazos (paso 10 de la vuelta 151).
+16. **Con menos de 15 después de A, B y C,** hacer D. Correr `elegir_d5.py --lista c` con `--total 50` en `quick-xml` y `--total 29` en `rand`.
+    Seguir con `inyectar_d5.py`, `spec_d5.py`, Fichas del lote 8, una corrección, `fuga_d5.py` y el armado con lock. Verificar esa noche.
+17. **Con menos de 15 después de D,** llamar al planner con los conteos, para P160.
+18. **Con 20 pares más del final verificados,** proyectar el total. Con menos de 41, llamar al planner, para P160.
+19. Seguir los pasos 9 y 10 de la vuelta 153. El sellado y el final por API usan el binario de Z16.
