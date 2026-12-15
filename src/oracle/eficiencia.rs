@@ -8,6 +8,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use quick_xml::events::{BytesStart, Event};
@@ -221,6 +223,30 @@ fn anotar(serie: &mut Serie, valor: Result<f64, String>) {
     }
 }
 
+/// Anota el valor de una corrida. Una corrida descartada por suspensión no anota su valor, pero sí su error.
+fn anotar_de_corrida(serie: &mut Serie, valor: Result<f64, String>, descartada: bool) {
+    if descartada && valor.is_ok() {
+        return;
+    }
+    anotar(serie, valor);
+}
+
+/// Cierra una serie `Ok` que tiene menos de la mitad de sus `previstas` con `MOTIVO_SUSPENDIDO`. Una serie `Ok` corta
+/// solo puede venir de corridas descartadas.
+fn cerrar_suspension(serie: &mut Serie, previstas: usize) {
+    let corta = matches!(serie, Ok(v) if v.len() < previstas && v.len() * 2 < previstas);
+    if corta {
+        *serie = Err(MOTIVO_SUSPENDIDO.into());
+    }
+}
+
+/// Dice si todas las series son el error de suspensión. Si lo son, la medición entera queda sin veredicto.
+fn todas_suspendidas(series: &[&Serie]) -> bool {
+    series
+        .iter()
+        .all(|s| matches!(s, Err(m) if m.as_str() == MOTIVO_SUSPENDIDO))
+}
+
 /// Une los motivos sin repetir, separados por `; `.
 fn unir_motivos(motivos: impl IntoIterator<Item = String>) -> String {
     let mut unicos: Vec<String> = Vec::new();
@@ -358,6 +384,10 @@ struct Listas {
 const MOTIVO_SIN_COMUNES: &str = "ningún test pasa en los dos lados";
 /// Motivo de los tests cuando el filtro del caso no es el de la referencia: la serie guardada midió otros tests.
 const MOTIVO_OTROS_TESTS: &str = "los tests comunes del caso difieren de los de la base";
+/// Salto entre el reloj de arranque y el monotónico, en segundos, a partir del cual una corrida se descarta.
+const SALTO_DE_SUSPENSION_S: f64 = 1.0;
+/// Motivo de una serie de tiempo o compilación cuando el host se suspendió en más de la mitad de sus corridas.
+const MOTIVO_SUSPENDIDO: &str = "el host se suspendió";
 /// Motivo de las cuatro medidas cuando el estado inicial no compila con los tests de la tarea.
 pub(crate) const MOTIVO_SIN_LINEA_BASE: &str =
     "el estado inicial no compila con los tests de la tarea: no hay línea base";
@@ -682,7 +712,8 @@ fn correr_tests(lado: &Lado, filtro: &str, tiempo: &mut Serie, vigilancia: &mut 
         }
         Ok(salida) => {
             let ns = leer_marca(&salida.stdout, "ROOT_NS").map(|ns| ns / 1e9);
-            anotar(tiempo, ns.ok_or_else(|| format!("{nombre}: sin ROOT_NS")));
+            let valor = ns.ok_or_else(|| format!("{nombre}: sin ROOT_NS"));
+            anotar_de_corrida(tiempo, valor, vigilancia.descartada);
         }
     }
 }
@@ -736,6 +767,9 @@ fn medir_tests(
             correr_tests(lados[k], filtro, &mut tiempo[k], vigilancia);
         }
     }
+    for serie in tiempo.iter_mut() {
+        cerrar_suspension(serie, CORRIDAS_TESTS);
+    }
     for _ in 0..CORRIDAS_MEMORIA {
         for k in orden {
             if memoria[k].is_err() {
@@ -766,10 +800,8 @@ fn correr_build(
         Ok(salida) => match leer_marca(&salida.stdout, "ROOT_BUILD") {
             Some(0.0) => {
                 let ns = leer_marca(&salida.stdout, "ROOT_NS").map(|ns| ns / 1e9);
-                anotar(
-                    compilacion,
-                    ns.ok_or_else(|| format!("{nombre}: sin ROOT_NS")),
-                );
+                let valor = ns.ok_or_else(|| format!("{nombre}: sin ROOT_NS"));
+                anotar_de_corrida(compilacion, valor, vigilancia.descartada);
                 if con_tamano {
                     let size = leer_marca(&salida.stdout, "ROOT_SIZE");
                     anotar(tamano, size.ok_or_else(|| "sin tamaño".to_string()));
@@ -858,6 +890,14 @@ fn medir_compilacion(
                 );
             }
         }
+    }
+    for (k, lado) in lados.iter().enumerate() {
+        if lado.is_some() {
+            cerrar_suspension(&mut compilacion[k], corridas);
+        }
+    }
+    if ancla_lado.is_some() {
+        cerrar_suspension(&mut ancla.compilacion, 1);
     }
 }
 
@@ -1214,41 +1254,176 @@ fn carga_ajena(antes: f64, despues: f64, cpu_propia_s: f64, reloj_s: f64) -> f64
     (despues - antes - cpu_propia_s).max(0.0) / reloj_s
 }
 
+/// Lectura de los dos relojes de una corrida. `monotonico` no avanza en suspensión y `arranque` sí.
+pub(crate) struct Lectura {
+    /// Segundos desde un origen fijo del proceso (CLOCK_MONOTONIC).
+    monotonico: f64,
+    /// Segundos desde el arranque del host (CLOCK_BOOTTIME, el primer campo de `/proc/uptime`).
+    arranque: Result<f64, String>,
+}
+
+/// Fuente de las dos lecturas de reloj. Los tests inyectan una falsa con `con_relojes`.
+pub(crate) trait Relojes {
+    fn leer(&self) -> Lectura;
+}
+
+/// Los relojes del host.
+pub(crate) struct RelojesReales;
+
+/// Origen del reloj monotónico del proceso.
+static ORIGEN: OnceLock<Instant> = OnceLock::new();
+
+/// Archivo del que sale el reloj de arranque.
+const RUTA_UPTIME: &str = "/proc/uptime";
+
+impl Relojes for RelojesReales {
+    fn leer(&self) -> Lectura {
+        let origen = ORIGEN.get_or_init(Instant::now);
+        Lectura {
+            monotonico: origen.elapsed().as_secs_f64(),
+            arranque: fs::read_to_string(RUTA_UPTIME)
+                .map_err(|e| e.to_string())
+                .and_then(|texto| parsear_uptime(&texto)),
+        }
+    }
+}
+
+/// Primer campo de `/proc/uptime`, en segundos. Sin campos o no numérico, da error legible.
+fn parsear_uptime(texto: &str) -> Result<f64, String> {
+    let campo = texto
+        .split_whitespace()
+        .next()
+        .ok_or_else(|| "archivo vacío".to_string())?;
+    campo
+        .parse()
+        .map_err(|_| format!("primer campo no numérico: {campo}"))
+}
+
+thread_local! {
+    /// Relojes fijados por `con_relojes` en este hilo. `None`: los relojes reales. Solo tests.
+    #[cfg(test)]
+    static RELOJES: RefCell<Option<Rc<dyn Relojes>>> = const { RefCell::new(None) };
+}
+
+/// Corre `f` con `relojes` como los relojes de este hilo. Al salir, también ante pánico, vuelven los anteriores.
+/// Solo para los tests.
+#[cfg(test)]
+pub(crate) fn con_relojes<T>(relojes: Rc<dyn Relojes>, f: impl FnOnce() -> T) -> T {
+    /// Devuelve los relojes anteriores al salir del ámbito.
+    struct Restaura(Option<Rc<dyn Relojes>>);
+    impl Drop for Restaura {
+        fn drop(&mut self) {
+            let anterior = self.0.take();
+            RELOJES.with(|c| *c.borrow_mut() = anterior);
+        }
+    }
+    let anterior = RELOJES.with(|c| c.replace(Some(relojes)));
+    let _restaura = Restaura(anterior);
+    f()
+}
+
+/// Relojes que ve este hilo. En tests, los fijados por `con_relojes`, o los reales.
+#[cfg(test)]
+fn relojes_vigentes() -> Rc<dyn Relojes> {
+    RELOJES
+        .with(|c| c.borrow().clone())
+        .unwrap_or_else(|| Rc::new(RelojesReales))
+}
+
+/// Relojes que ve este hilo. En producción, siempre los del host.
+#[cfg(not(test))]
+fn relojes_vigentes() -> Rc<dyn Relojes> {
+    Rc::new(RelojesReales)
+}
+
 /// Carga ajena de las corridas medidas de una medición.
 /// Con fuente, cada corrida corre bajo `bajo_cpu`. Su CPU propia se resta de la CPU ocupada de la máquina.
 /// Sin fuente, no envuelve nada y no lee nada.
+/// Además, cada corrida se mira con los relojes: si el host se suspendió durante ella, la corrida se descarta.
 struct Vigilancia {
     fuente: Option<FuenteDeCarga>,
     /// Mayor carga ajena vista, en núcleos.
     mayor: Option<f64>,
     /// El primer motivo que apareció.
     motivo: Option<String>,
+    /// Relojes con los que se mira cada corrida.
+    relojes: Rc<dyn Relojes>,
+    /// La última corrida de `correr` se descartó por suspensión.
+    descartada: bool,
+    /// Un aviso por cada corrida descartada, y uno si `/proc/uptime` no se pudo leer.
+    avisos_de_suspension: Vec<String>,
+    /// El aviso de `/proc/uptime` ilegible ya se guardó.
+    uptime_avisado: bool,
 }
 
 impl Vigilancia {
-    /// Vigilancia con la fuente vigente de este hilo.
+    /// Vigilancia con la fuente y los relojes vigentes de este hilo.
     fn nueva() -> Self {
         Vigilancia {
             fuente: fuente_vigente(),
             mayor: None,
             motivo: None,
+            relojes: relojes_vigentes(),
+            descartada: false,
+            avisos_de_suspension: Vec::new(),
+            uptime_avisado: false,
         }
     }
 
+    /// Avisos de suspensión de las corridas de esta medición.
+    pub fn avisos_de_suspension(&self) -> &[String] {
+        &self.avisos_de_suspension
+    }
+
     /// Corre `cmd` en `lado`. Con fuente, lo corre bajo `bajo_cpu` y mide la carga ajena de la corrida.
-    /// Un error del ejecutor sale tal cual, sin medir carga.
+    /// Siempre lee los relojes antes y después. Un error del ejecutor sale tal cual, sin chequeo.
+    /// Una corrida suspendida se descarta: no suma carga ni deja tiempo (ver `revisar_suspension`).
     fn correr(&mut self, lado: &Lado, cmd: &str) -> Result<SalidaHerramienta, ErrorOraculo> {
+        self.descartada = false;
+        let ini = self.relojes.leer();
         let Some(fuente) = self.fuente.clone() else {
-            return lado.ejecutar(cmd);
+            let salida = lado.ejecutar(cmd)?;
+            let fin = self.relojes.leer();
+            self.revisar_suspension(&ini, &fin);
+            return Ok(salida);
         };
         let antes = leer_cpu_ocupada(&fuente);
         let inicio = Instant::now();
         let salida = lado.ejecutar(&bajo_cpu(cmd))?;
         let reloj = inicio.elapsed().as_secs_f64();
         let despues = leer_cpu_ocupada(&fuente);
-        let cpu_us = leer_marca(&salida.stdout, "ROOT_CPU_US");
-        self.evaluar(&fuente, antes, despues, cpu_us, reloj);
+        let fin = self.relojes.leer();
+        self.revisar_suspension(&ini, &fin);
+        if !self.descartada {
+            let cpu_us = leer_marca(&salida.stdout, "ROOT_CPU_US");
+            self.evaluar(&fuente, antes, despues, cpu_us, reloj);
+        }
         Ok(salida)
+    }
+
+    /// Compara los relojes de antes y después de una corrida. Si el arranque avanzó más de
+    /// `SALTO_DE_SUSPENSION_S` que el monotónico, el host se suspendió y la corrida queda descartada. Sin arranque
+    /// legible no descarta nada, y avisa una sola vez.
+    fn revisar_suspension(&mut self, ini: &Lectura, fin: &Lectura) {
+        match (&ini.arranque, &fin.arranque) {
+            (Ok(a0), Ok(a1)) => {
+                let salto = (a1 - a0) - (fin.monotonico - ini.monotonico);
+                if salto > SALTO_DE_SUSPENSION_S {
+                    self.descartada = true;
+                    self.avisos_de_suspension.push(format!(
+                        "corrida descartada: el host se suspendió {salto:.1} s"
+                    ));
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                if !self.uptime_avisado {
+                    self.uptime_avisado = true;
+                    self.avisos_de_suspension.push(format!(
+                        "no se pudo leer /proc/uptime: {e}; no se descartó ninguna corrida por suspensión"
+                    ));
+                }
+            }
+        }
     }
 
     /// Guarda la carga ajena de una corrida. Sin CPU propia no hay medida: nunca se supone carga cero.
@@ -1406,6 +1581,7 @@ fn medir_los_dos_lados(
     if let Some(aviso) = vigilancia.aviso() {
         avisos.push(aviso);
     }
+    avisos.extend(vigilancia.avisos_de_suspension().iter().cloned());
     let referencia = Referencia {
         meta: meta_i,
         lista: lista_i,
@@ -1414,9 +1590,17 @@ fn medir_los_dos_lados(
         tamano: tamano[0].clone(),
         carga: carga.clone(),
     };
+    let suspendida = todas_suspendidas(&[&tiempo[0], &tiempo[1], &compilacion[0], &compilacion[1]]);
     let resultados = combinar_medidas(&tiempo, &memoria, &compilacion, &tamano, &ancla);
-    let resultados = con_carga_ajena(aplicar_carga(resultados, carga), mayor);
-    (resultados, referencia)
+    let resultados = aplicar_carga(resultados, carga);
+    // Memoria y tamaño no dependen del reloj. Aun así, si todas las series de tiempo y compilación se suspendieron,
+    // la tarea pide la medición entera sin veredicto con ese motivo.
+    let resultados = if suspendida {
+        cuatro_sin_valor(MOTIVO_SUSPENDIDO.into())
+    } else {
+        resultados
+    };
+    (con_carga_ajena(resultados, mayor), referencia)
 }
 
 /// Mide el repo y el lado inicial en vivo, en tests. Tiempo y memoria salen de esas dos series, alternadas.
@@ -1471,15 +1655,23 @@ fn medir_contra_referencia(
     if let Some(aviso) = vigilancia.aviso() {
         avisos.push(aviso);
     }
+    avisos.extend(vigilancia.avisos_de_suspension().iter().cloned());
     // Una base cargada pasa su motivo al caso. La carga propia del caso va primero.
     let motivo = vigilancia.motivo().or_else(|| referencia.carga.clone());
-    con_carga_ajena(
-        aplicar_carga(
-            combinar_medidas(&tiempo, &memoria, &compilacion, &tamano, &ancla),
-            motivo,
-        ),
-        vigilancia.mayor,
-    )
+    let suspendida =
+        todas_suspendidas(&[&tiempo[0], &tiempo[1], &compilacion[1], &ancla.compilacion]);
+    let resultados = aplicar_carga(
+        combinar_medidas(&tiempo, &memoria, &compilacion, &tamano, &ancla),
+        motivo,
+    );
+    // Memoria y tamaño no dependen del reloj. Aun así, si todas las series de tiempo y compilación se suspendieron,
+    // la tarea pide la medición entera sin veredicto con ese motivo.
+    let resultados = if suspendida {
+        cuatro_sin_valor(MOTIVO_SUSPENDIDO.into())
+    } else {
+        resultados
+    };
+    con_carga_ajena(resultados, vigilancia.mayor)
 }
 
 /// Crea la carpeta de trabajo dentro de `tmp` y una subcarpeta por lado. Si falla a medias, borra lo creado.
@@ -1517,6 +1709,7 @@ mod tests {
     use crate::oracle::perfiles::herramientas::SalidaHerramienta;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::time::Duration;
 
     const TESTS_OK: &str = "ROOT_NS 1500000000\nROOT_MEM 1000\n";
@@ -3826,5 +4019,245 @@ mod tests {
         );
         assert_eq!(rss.status.code(), Some(3), "stderr: {}", texto(&rss.stderr));
         assert!(rss.stdout.is_empty(), "stdout: {:?}", texto(&rss.stdout));
+    }
+
+    // ---- Suspensión del host ----
+
+    /// Relojes falsos: cada lectura saca la siguiente de la cola. Una lectura de más hace fallar al test.
+    struct RelojesFalsos {
+        cola: RefCell<VecDeque<Lectura>>,
+    }
+
+    impl Relojes for RelojesFalsos {
+        fn leer(&self) -> Lectura {
+            self.cola
+                .borrow_mut()
+                .pop_front()
+                .expect("cola de relojes vacía")
+        }
+    }
+
+    /// Relojes falsos con las lecturas `lecturas`, en orden.
+    fn relojes_con(lecturas: Vec<Lectura>) -> Rc<RelojesFalsos> {
+        Rc::new(RelojesFalsos {
+            cola: RefCell::new(lecturas.into()),
+        })
+    }
+
+    /// Relojes para `corridas` corridas. Cada par es `(segundos monotónicos, segundos de arranque)` de una corrida:
+    /// su lectura de antes y la de después, con los relojes avanzando de una corrida a la otra.
+    fn relojes_de(corridas: &[(f64, f64)]) -> Rc<RelojesFalsos> {
+        let mut lecturas = Vec::new();
+        let (mut mono, mut arr) = (0.0, 0.0);
+        for &(dm, da) in corridas {
+            lecturas.push(Lectura {
+                monotonico: mono,
+                arranque: Ok(arr),
+            });
+            mono += dm;
+            arr += da;
+            lecturas.push(Lectura {
+                monotonico: mono,
+                arranque: Ok(arr),
+            });
+        }
+        relojes_con(lecturas)
+    }
+
+    /// `Vigilancia` nueva con los relojes falsos de `relojes_de(corridas)`.
+    fn vigilancia_con(corridas: &[(f64, f64)]) -> Vigilancia {
+        con_relojes(relojes_de(corridas), Vigilancia::nueva)
+    }
+
+    /// Lado de prueba con el ejecutor `ej`. El ejecutor falso no mira la carpeta.
+    fn lado_de<'a>(nombre: &'static str, ej: &'a dyn EjecutorHerramienta) -> Lado<'a> {
+        Lado {
+            nombre,
+            ej,
+            salida: PathBuf::from("/salida"),
+            alcance: "",
+        }
+    }
+
+    #[test]
+    fn corrida_sin_salto_entra_a_la_serie() {
+        let log = RefCell::new(Vec::new());
+        let ej = sano("repo", &log, &["a"]);
+        let lado = lado_de("repo", &ej);
+        let mut tiempo: Serie = Ok(vec![]);
+        let mut vigilancia = vigilancia_con(&[(0.2, 0.2)]);
+        correr_tests(&lado, "x", &mut tiempo, &mut vigilancia);
+        assert_eq!(tiempo, Ok(vec![1.5]));
+        assert!(!vigilancia.descartada);
+        assert!(vigilancia.avisos_de_suspension().is_empty());
+    }
+
+    #[test]
+    fn salto_de_medio_segundo_no_descarta() {
+        let log = RefCell::new(Vec::new());
+        let ej = sano("repo", &log, &["a"]);
+        let lado = lado_de("repo", &ej);
+        let mut tiempo: Serie = Ok(vec![]);
+        let mut vigilancia = vigilancia_con(&[(1.0, 1.5)]);
+        correr_tests(&lado, "x", &mut tiempo, &mut vigilancia);
+        assert_eq!(tiempo, Ok(vec![1.5]));
+        assert!(!vigilancia.descartada);
+        assert!(vigilancia.avisos_de_suspension().is_empty());
+    }
+
+    #[test]
+    fn salto_de_cinco_segundos_descarta_con_su_aviso() {
+        let log = RefCell::new(Vec::new());
+        let ej = sano("repo", &log, &["a"]);
+        let lado = lado_de("repo", &ej);
+        let mut tiempo: Serie = Ok(vec![]);
+        let mut vigilancia = vigilancia_con(&[(0.0, 5.0), (0.2, 0.2)]);
+        correr_tests(&lado, "x", &mut tiempo, &mut vigilancia);
+        assert!(vigilancia.descartada);
+        assert_eq!(tiempo, Ok(vec![]));
+        assert_eq!(
+            vigilancia.avisos_de_suspension(),
+            ["corrida descartada: el host se suspendió 5.0 s".to_string()]
+        );
+        // La siguiente corrida, sin salto, vuelve a valer: el descarte se reinicia en cada `correr`.
+        correr_tests(&lado, "x", &mut tiempo, &mut vigilancia);
+        assert!(!vigilancia.descartada);
+        assert_eq!(tiempo, Ok(vec![1.5]));
+    }
+
+    /// Mide `CORRIDAS_TESTS` pares de tests con `medir_tests`. Las primeras `descartes` corridas del lado inicial
+    /// tienen un salto de 5 s. Las del repo van sanas. Devuelve las series de tiempo de los dos lados.
+    fn tiempo_con_descartes(descartes: usize) -> (Serie, Serie) {
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &["a"]);
+        let repo = sano("repo", &log, &["a"]);
+        let (lado_i, lado_r) = (lado_de("inicial", &inicial), lado_de("repo", &repo));
+        let corridas: Vec<(f64, f64)> = (0..CORRIDAS_TESTS)
+            .flat_map(|i| {
+                let del_inicial = if i < descartes {
+                    (0.1, 5.1)
+                } else {
+                    (0.1, 0.1)
+                };
+                [del_inicial, (0.1, 0.1)]
+            })
+            .collect();
+        let filtro = Ok("x".to_string());
+        let mut tiempo = [Ok(vec![]), Ok(vec![])];
+        let mut memoria = [Ok(vec![]), Ok(vec![])];
+        let mut vigilancia = con_relojes(relojes_de(&corridas), Vigilancia::nueva);
+        medir_tests(
+            [&lado_i, &lado_r],
+            [0, 1],
+            &filtro,
+            &mut tiempo,
+            &mut memoria,
+            &mut vigilancia,
+        );
+        let [ti, tr] = tiempo;
+        (ti, tr)
+    }
+
+    #[test]
+    fn cuatro_corridas_validas_de_diez_dejan_el_tiempo_sin_valor_por_suspension() {
+        let (ti, tr) = tiempo_con_descartes(CORRIDAS_TESTS - 4);
+        assert_eq!(ti, Err(MOTIVO_SUSPENDIDO.to_string()));
+        // El lado sano no cambia.
+        assert_eq!(tr.map(|v| v.len()), Ok(CORRIDAS_TESTS));
+    }
+
+    #[test]
+    fn cinco_corridas_validas_de_diez_se_miden() {
+        let (ti, _) = tiempo_con_descartes(CORRIDAS_TESTS - 5);
+        assert_eq!(ti.map(|v| v.len()), Ok(5));
+    }
+
+    #[test]
+    fn compilacion_de_caso_con_su_unica_corrida_descartada_queda_sin_valor() {
+        let log_base = RefCell::new(Vec::new());
+        let referencia = referencia_de(
+            &sano("inicial", &log_base, &["a"]),
+            &sano("repo", &log_base, &["a"]),
+        );
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &["a"]);
+        let repo = sano("repo", &log, &["a"]);
+        // Primero las corridas de tests (sin salto), luego la compilación del repo (suspendida) y la del ancla.
+        let mut corridas = vec![(0.1, 0.1); 2 * CORRIDAS_TESTS];
+        corridas.push((0.1, 5.1));
+        corridas.push((0.1, 0.1));
+        let mut avisos = Vec::new();
+        let resultados = con_relojes(relojes_de(&corridas), || {
+            medir_contra_referencia(
+                &referencia,
+                &lado_de("inicial", &inicial),
+                &lado_de("repo", &repo),
+                &mut avisos,
+            )
+        });
+        let compilacion = por_medida(&resultados, Medida::TiempoCompilacion);
+        assert_eq!(compilacion.motivo.as_deref(), Some(MOTIVO_SUSPENDIDO));
+        assert!(compilacion.comparacion.is_none());
+    }
+
+    #[test]
+    fn medicion_con_todas_las_series_suspendidas_da_cuatro_sin_valor() {
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &["a"]);
+        let repo = sano("repo", &log, &["a"]);
+        // Cada corrida de tiempo y de compilación salta 5 s.
+        let corridas = vec![(0.1, 5.1); 2 * CORRIDAS_TESTS + 2 * CORRIDAS];
+        let (resultados, avisos) = con_relojes(relojes_de(&corridas), || {
+            medir_de_prueba_con_avisos(&inicial, &repo)
+        });
+        assert_eq!(resultados.len(), 4);
+        for r in &resultados {
+            assert_eq!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_SUSPENDIDO),
+                "{:?}",
+                r.medida
+            );
+            assert!(r.comparacion.is_none(), "{:?}", r.medida);
+        }
+        assert!(avisos.contains(&"corrida descartada: el host se suspendió 5.0 s".to_string()));
+    }
+
+    #[test]
+    fn uptime_ilegible_no_descarta_y_avisa_una_sola_vez() {
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &["a"]);
+        let repo = sano("repo", &log, &["a"]);
+        // Sin arranque legible, el monotónico salta 5 s en cada corrida: aun así no se descarta ninguna.
+        let n = 2 * (2 * CORRIDAS_TESTS + 2 * CORRIDAS);
+        let lecturas = (0..n)
+            .map(|i| Lectura {
+                monotonico: i as f64 * 5.0,
+                arranque: Err("sin lectura".into()),
+            })
+            .collect();
+        let (resultados, avisos) = con_relojes(relojes_con(lecturas), || {
+            medir_de_prueba_con_avisos(&inicial, &repo)
+        });
+        let tiempo = por_medida(&resultados, Medida::TiempoTests);
+        assert!(tiempo.comparacion.is_some(), "{:?}", tiempo.motivo);
+        assert_eq!(tiempo.corridas_repo.len(), CORRIDAS_TESTS);
+        assert!(!avisos.iter().any(|a| a.starts_with("corrida descartada")));
+        let de_uptime: Vec<String> = avisos
+            .iter()
+            .filter(|a| a.contains("/proc/uptime"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            de_uptime,
+            ["no se pudo leer /proc/uptime: sin lectura; no se descartó ninguna corrida por suspensión".to_string()]
+        );
+    }
+
+    #[test]
+    fn parsear_uptime_toma_el_primer_campo() {
+        assert_eq!(parsear_uptime("12345.67 9876.54\n"), Ok(12345.67));
+        assert!(parsear_uptime("").is_err());
+        assert!(parsear_uptime("abc 1").is_err());
     }
 }

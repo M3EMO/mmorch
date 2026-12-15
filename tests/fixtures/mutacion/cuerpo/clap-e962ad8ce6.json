@@ -1,0 +1,34 @@
+[
+ {
+  "diff": "--- src/build/app/mod.rs\n+++ replace App<'help>::_check_help_and_version with ()\n@@ -2800,127 +2800,17 @@\n             sc.g_settings = sc.g_settings | self.g_settings;\n             sc.term_w = self.term_w;\n             sc.max_w = self.max_w;\n         }\n     }\n \n     #[allow(clippy::blocks_in_if_conditions)]\n     pub(crate) fn _check_help_and_version(&mut self) {\n-        debug!(\"App::_check_help_and_version\");\n-\n-        if self.is_set(AppSettings::DisableHelpFlag)\n-            || self.args.args().any(|x| {\n-                x.provider == ArgProvider::User\n-                    && (x.long == Some(\"help\") || x.id == Id::help_hash())\n-            })\n-            || self\n-                .subcommands\n-                .iter()\n-                .any(|sc| sc.long_flag == Some(\"help\"))\n-        {\n-            debug!(\"App::_check_help_and_version: Removing generated help\");\n-\n-            let generated_help_pos = self\n-                .args\n-                .args()\n-                .position(|x| x.id == Id::help_hash() && x.provider == ArgProvider::Generated);\n-\n-            if let Some(index) = generated_help_pos {\n-                self.args.remove(index);\n-            }\n-        } else {\n-            let other_arg_has_short = self.args.args().any(|x| x.short == Some('h'));\n-            let help = self\n-                .args\n-                .args_mut()\n-                .find(|x| x.id == Id::help_hash())\n-                .expect(INTERNAL_ERROR_MSG);\n-\n-            if !(help.short.is_some()\n-                || other_arg_has_short\n-                || self.subcommands.iter().any(|sc| sc.short_flag == Some('h')))\n-            {\n-                help.short = Some('h');\n-            }\n-        }\n-\n-        // Determine if we should remove the generated --version flag\n-        //\n-        // Note that if only mut_arg() was used, the first expression will evaluate to `true`\n-        // however inside the condition block, we only check for Generated args, not\n-        // GeneratedMutated args, so the `mut_arg(\"version\", ..) will be skipped and fall through\n-        // to the following condition below (Adding the short `-V`)\n-        if self.settings.is_set(AppSettings::DisableVersionFlag)\n-            || (self.version.is_none() && self.long_version.is_none())\n-            || self.args.args().any(|x| {\n-                x.provider == ArgProvider::User\n-                    && (x.long == Some(\"version\") || x.id == Id::version_hash())\n-            })\n-            || self\n-                .subcommands\n-                .iter()\n-                .any(|sc| sc.long_flag == Some(\"version\"))\n-        {\n-            debug!(\"App::_check_help_and_version: Removing generated version\");\n-\n-            // This is the check mentioned above that only checks for Generated, not\n-            // GeneratedMuated args by design.\n-            let generated_version_pos = self\n-                .args\n-                .args()\n-                .position(|x| x.id == Id::version_hash() && x.provider == ArgProvider::Generated);\n-\n-            if let Some(index) = generated_version_pos {\n-                self.args.remove(index);\n-            }\n-        }\n-\n-        // If we still have a generated --version flag, determine if we can apply the short `-V`\n-        if self.args.args().any(|x| {\n-            x.id == Id::version_hash()\n-                && matches!(\n-                    x.provider,\n-                    ArgProvider::Generated | ArgProvider::GeneratedMutated\n-                )\n-        }) {\n-            let other_arg_has_short = self.args.args().any(|x| x.short == Some('V'));\n-            let version = self\n-                .args\n-                .args_mut()\n-                .find(|x| x.id == Id::version_hash())\n-                .expect(INTERNAL_ERROR_MSG);\n-\n-            if !(version.short.is_some()\n-                || other_arg_has_short\n-                || self.subcommands.iter().any(|sc| sc.short_flag == Some('V')))\n-            {\n-                version.short = Some('V');\n-            }\n-        }\n-\n-        if !self.is_set(AppSettings::DisableHelpSubcommand)\n-            && self.has_subcommands()\n-            && !self.subcommands.iter().any(|s| s.id == Id::help_hash())\n-        {\n-            debug!(\"App::_check_help_and_version: Building help subcommand\");\n-            let mut help_subcmd =\n-                App::new(\"help\").about(\"Print this message or the help of the given subcommand(s)\");\n-            self._propagate_subcommand(&mut help_subcmd);\n-\n-            // The parser acts like this is set, so let's set it so we don't falsely\n-            // advertise it to the user\n-            help_subcmd.version = None;\n-            help_subcmd.long_version = None;\n-            help_subcmd = help_subcmd\n-                .setting(AppSettings::DisableHelpFlag)\n-                .unset_setting(AppSettings::PropagateVersion);\n-\n-            self.subcommands.push(help_subcmd);\n-        }\n+        () /* ~ changed by cargo-mutants ~ */\n     }\n \n     pub(crate) fn _derive_display_order(&mut self) {\n         debug!(\"App::_derive_display_order:{}\", self.name);\n \n         if self.settings.is_set(AppSettings::DeriveDisplayOrder) {\n             for (i, a) in self\n                 .args\n",
+  "file": "src/build/app/mod.rs",
+  "function": {
+   "function_name": "App<'help>::_check_help_and_version",
+   "return_type": "",
+   "span": {
+    "end": {
+     "column": 6,
+     "line": 2919
+    },
+    "start": {
+     "column": 5,
+     "line": 2806
+    }
+   }
+  },
+  "genre": "FnValue",
+  "name": "src/build/app/mod.rs:2808:9: replace App<'help>::_check_help_and_version with ()",
+  "package": "clap",
+  "replacement": "()",
+  "span": {
+   "end": {
+    "column": 10,
+    "line": 2918
+   },
+   "start": {
+    "column": 9,
+    "line": 2808
+   }
+  }
+ }
+]

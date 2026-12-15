@@ -1,0 +1,1777 @@
+{
+  "outcomes": [
+    {
+      "scenario": "Baseline",
+      "summary": "Success",
+      "log_path": "log/baseline.log",
+      "diff_path": null,
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 9.184896103,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.317929364,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/mod.rs:532:56: replace && with || in format_inner",
+          "package": "chrono",
+          "file": "src/format/mod.rs",
+          "function": {
+            "function_name": "format_inner",
+            "return_type": "-> fmt::Result",
+            "span": {
+              "start": {
+                "line": 431,
+                "column": 1
+              },
+              "end": {
+                "line": 712,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 532,
+              "column": 56
+            },
+            "end": {
+              "line": 532,
+              "column": 58
+            }
+          },
+          "replacement": "||",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__mod.rs_line_532_col_56.log",
+      "diff_path": "diff/src__format__mod.rs_line_532_col_56.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652332917,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.718690198,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/mod.rs:532:35: replace || with && in format_inner",
+          "package": "chrono",
+          "file": "src/format/mod.rs",
+          "function": {
+            "function_name": "format_inner",
+            "return_type": "-> fmt::Result",
+            "span": {
+              "start": {
+                "line": 431,
+                "column": 1
+              },
+              "end": {
+                "line": 712,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 532,
+              "column": 35
+            },
+            "end": {
+              "line": 532,
+              "column": 37
+            }
+          },
+          "replacement": "&&",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__mod.rs_line_532_col_35.log",
+      "diff_path": "diff/src__format__mod.rs_line_532_col_35.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.60175483,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.671044989,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/mod.rs:532:26: replace == with != in format_inner",
+          "package": "chrono",
+          "file": "src/format/mod.rs",
+          "function": {
+            "function_name": "format_inner",
+            "return_type": "-> fmt::Result",
+            "span": {
+              "start": {
+                "line": 431,
+                "column": 1
+              },
+              "end": {
+                "line": 712,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 532,
+              "column": 26
+            },
+            "end": {
+              "line": 532,
+              "column": 28
+            }
+          },
+          "replacement": "!=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__mod.rs_line_532_col_26.log",
+      "diff_path": "diff/src__format__mod.rs_line_532_col_26.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652909061,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.620519416,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/mod.rs:532:43: replace == with != in format_inner",
+          "package": "chrono",
+          "file": "src/format/mod.rs",
+          "function": {
+            "function_name": "format_inner",
+            "return_type": "-> fmt::Result",
+            "span": {
+              "start": {
+                "line": 431,
+                "column": 1
+              },
+              "end": {
+                "line": 712,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 532,
+              "column": 43
+            },
+            "end": {
+              "line": 532,
+              "column": 45
+            }
+          },
+          "replacement": "!=",
+          "genre": "BinaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__mod.rs_line_532_col_43.log",
+      "diff_path": "diff/src__format__mod.rs_line_532_col_43.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.601781777,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 47.48705803,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/mod.rs:532:59: delete ! in format_inner",
+          "package": "chrono",
+          "file": "src/format/mod.rs",
+          "function": {
+            "function_name": "format_inner",
+            "return_type": "-> fmt::Result",
+            "span": {
+              "start": {
+                "line": 431,
+                "column": 1
+              },
+              "end": {
+                "line": 712,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 532,
+              "column": 59
+            },
+            "end": {
+              "line": 532,
+              "column": 60
+            }
+          },
+          "replacement": "",
+          "genre": "UnaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__mod.rs_line_532_col_59.log",
+      "diff_path": "diff/src__format__mod.rs_line_532_col_59.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.701865278,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.770627645,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/parsed.rs:235:9: replace Parsed::set_hour12 -> ParseResult<()> with ParseResult::new()",
+          "package": "chrono",
+          "file": "src/format/parsed.rs",
+          "function": {
+            "function_name": "Parsed::set_hour12",
+            "return_type": "-> ParseResult<()>",
+            "span": {
+              "start": {
+                "line": 231,
+                "column": 5
+              },
+              "end": {
+                "line": 239,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 235,
+              "column": 9
+            },
+            "end": {
+              "line": 238,
+              "column": 68
+            }
+          },
+          "replacement": "ParseResult::new()",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/src__format__parsed.rs_line_235_col_9.log",
+      "diff_path": "diff/src__format__parsed.rs_line_235_col_9.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.552486886,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/parsed.rs:235:9: replace Parsed::set_hour12 -> ParseResult<()> with ParseResult::from_iter([()])",
+          "package": "chrono",
+          "file": "src/format/parsed.rs",
+          "function": {
+            "function_name": "Parsed::set_hour12",
+            "return_type": "-> ParseResult<()>",
+            "span": {
+              "start": {
+                "line": 231,
+                "column": 5
+              },
+              "end": {
+                "line": 239,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 235,
+              "column": 9
+            },
+            "end": {
+              "line": 238,
+              "column": 68
+            }
+          },
+          "replacement": "ParseResult::from_iter([()])",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/src__format__parsed.rs_line_235_col_9_001.log",
+      "diff_path": "diff/src__format__parsed.rs_line_235_col_9_001.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.551701,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/parsed.rs:235:9: replace Parsed::set_hour12 -> ParseResult<()> with ParseResult::new(())",
+          "package": "chrono",
+          "file": "src/format/parsed.rs",
+          "function": {
+            "function_name": "Parsed::set_hour12",
+            "return_type": "-> ParseResult<()>",
+            "span": {
+              "start": {
+                "line": 231,
+                "column": 5
+              },
+              "end": {
+                "line": 239,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 235,
+              "column": 9
+            },
+            "end": {
+              "line": 238,
+              "column": 68
+            }
+          },
+          "replacement": "ParseResult::new(())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/src__format__parsed.rs_line_235_col_9_002.log",
+      "diff_path": "diff/src__format__parsed.rs_line_235_col_9_002.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.552309833,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/parsed.rs:235:9: replace Parsed::set_hour12 -> ParseResult<()> with ParseResult::from(())",
+          "package": "chrono",
+          "file": "src/format/parsed.rs",
+          "function": {
+            "function_name": "Parsed::set_hour12",
+            "return_type": "-> ParseResult<()>",
+            "span": {
+              "start": {
+                "line": 231,
+                "column": 5
+              },
+              "end": {
+                "line": 239,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 235,
+              "column": 9
+            },
+            "end": {
+              "line": 238,
+              "column": 68
+            }
+          },
+          "replacement": "ParseResult::from(())",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "Unviable",
+      "log_path": "log/src__format__parsed.rs_line_235_col_9_003.log",
+      "diff_path": "diff/src__format__parsed.rs_line_235_col_9_003.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.551810882,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/parsed.rs:235:12: delete ! in Parsed::set_hour12",
+          "package": "chrono",
+          "file": "src/format/parsed.rs",
+          "function": {
+            "function_name": "Parsed::set_hour12",
+            "return_type": "-> ParseResult<()>",
+            "span": {
+              "start": {
+                "line": 231,
+                "column": 5
+              },
+              "end": {
+                "line": 239,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 235,
+              "column": 12
+            },
+            "end": {
+              "line": 235,
+              "column": 13
+            }
+          },
+          "replacement": "",
+          "genre": "UnaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__parsed.rs_line_235_col_12.log",
+      "diff_path": "diff/src__format__parsed.rs_line_235_col_12.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652419113,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 46.635126316,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/format/scan.rs:51:12: delete ! in number",
+          "package": "chrono",
+          "file": "src/format/scan.rs",
+          "function": {
+            "function_name": "number",
+            "return_type": "-> ParseResult<(&str, i64)>",
+            "span": {
+              "start": {
+                "line": 31,
+                "column": 1
+              },
+              "end": {
+                "line": 66,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 51,
+              "column": 12
+            },
+            "end": {
+              "line": 51,
+              "column": 13
+            }
+          },
+          "replacement": "",
+          "genre": "UnaryOperator"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__format__scan.rs_line_51_col_12.log",
+      "diff_path": "diff/src__format__scan.rs_line_51_col_12.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652022406,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.969575362,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:924:59: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_year",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_year",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 907,
+                "column": 5
+              },
+              "end": {
+                "line": 925,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 924,
+              "column": 59
+            },
+            "end": {
+              "line": 924,
+              "column": 67
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_924_col_59.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_924_col_59.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.601862969,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.136438918,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:945:61: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_month",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_month",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 927,
+                "column": 5
+              },
+              "end": {
+                "line": 946,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 945,
+              "column": 61
+            },
+            "end": {
+              "line": 945,
+              "column": 69
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_945_col_61.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_945_col_61.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652520736,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.271254269,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:966:63: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_month0",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_month0",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 948,
+                "column": 5
+              },
+              "end": {
+                "line": 967,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 966,
+              "column": 63
+            },
+            "end": {
+              "line": 966,
+              "column": 71
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_966_col_63.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_966_col_63.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652605687,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.463356936,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:986:57: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_day",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_day",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 969,
+                "column": 5
+              },
+              "end": {
+                "line": 987,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 986,
+              "column": 57
+            },
+            "end": {
+              "line": 986,
+              "column": 65
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_986_col_57.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_986_col_57.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.602463389,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.672962516,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1006:59: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_day0",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_day0",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 989,
+                "column": 5
+              },
+              "end": {
+                "line": 1007,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1006,
+              "column": 59
+            },
+            "end": {
+              "line": 1006,
+              "column": 67
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1006_col_59.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1006_col_59.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652297256,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.079974391,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1033:65: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_ordinal",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_ordinal",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 1009,
+                "column": 5
+              },
+              "end": {
+                "line": 1034,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1033,
+              "column": 65
+            },
+            "end": {
+              "line": 1033,
+              "column": 73
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1033_col_65.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1033_col_65.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.602230048,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.110613778,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1060:67: delete field date from struct NaiveDateTime expression in <impl Datelike for NaiveDateTime>::with_ordinal0",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Datelike for NaiveDateTime>::with_ordinal0",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 1036,
+                "column": 5
+              },
+              "end": {
+                "line": 1061,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1060,
+              "column": 67
+            },
+            "end": {
+              "line": 1060,
+              "column": 75
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1060_col_67.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1060_col_67.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652904533,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.013091933,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1153:59: delete field time from struct NaiveDateTime expression in <impl Timelike for NaiveDateTime>::with_hour",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveDateTime>::with_hour",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 1135,
+                "column": 5
+              },
+              "end": {
+                "line": 1154,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1153,
+              "column": 59
+            },
+            "end": {
+              "line": 1153,
+              "column": 67
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1153_col_59.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1153_col_59.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652542385,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.785593065,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1175:60: delete field time from struct NaiveDateTime expression in <impl Timelike for NaiveDateTime>::with_minute",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveDateTime>::with_minute",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 1156,
+                "column": 5
+              },
+              "end": {
+                "line": 1176,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1175,
+              "column": 60
+            },
+            "end": {
+              "line": 1175,
+              "column": 68
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1175_col_60.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1175_col_60.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652645902,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.717607046,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1198:60: delete field time from struct NaiveDateTime expression in <impl Timelike for NaiveDateTime>::with_second",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveDateTime>::with_second",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 1178,
+                "column": 5
+              },
+              "end": {
+                "line": 1199,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1198,
+              "column": 60
+            },
+            "end": {
+              "line": 1198,
+              "column": 68
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1198_col_60.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1198_col_60.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.602536418,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.020388932,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/datetime/mod.rs:1223:65: delete field time from struct NaiveDateTime expression in <impl Timelike for NaiveDateTime>::with_nanosecond",
+          "package": "chrono",
+          "file": "src/naive/datetime/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveDateTime>::with_nanosecond",
+            "return_type": "-> Option<NaiveDateTime>",
+            "span": {
+              "start": {
+                "line": 1201,
+                "column": 5
+              },
+              "end": {
+                "line": 1224,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 1223,
+              "column": 65
+            },
+            "end": {
+              "line": 1223,
+              "column": 73
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__datetime__mod.rs_line_1223_col_65.log",
+      "diff_path": "diff/src__naive__datetime__mod.rs_line_1223_col_65.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.652533784,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.51985762,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/time/mod.rs:912:26: delete field secs from struct NaiveTime expression in <impl Timelike for NaiveTime>::with_hour",
+          "package": "chrono",
+          "file": "src/naive/time/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveTime>::with_hour",
+            "return_type": "-> Option<NaiveTime>",
+            "span": {
+              "start": {
+                "line": 893,
+                "column": 5
+              },
+              "end": {
+                "line": 913,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 912,
+              "column": 26
+            },
+            "end": {
+              "line": 912,
+              "column": 31
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__time__mod.rs_line_912_col_26.log",
+      "diff_path": "diff/src__naive__time__mod.rs_line_912_col_26.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.601953459,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.819645287,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/time/mod.rs:934:26: delete field secs from struct NaiveTime expression in <impl Timelike for NaiveTime>::with_minute",
+          "package": "chrono",
+          "file": "src/naive/time/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveTime>::with_minute",
+            "return_type": "-> Option<NaiveTime>",
+            "span": {
+              "start": {
+                "line": 915,
+                "column": 5
+              },
+              "end": {
+                "line": 935,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 934,
+              "column": 26
+            },
+            "end": {
+              "line": 934,
+              "column": 31
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__time__mod.rs_line_934_col_26.log",
+      "diff_path": "diff/src__naive__time__mod.rs_line_934_col_26.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.551779195,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.620828918,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/time/mod.rs:958:26: delete field secs from struct NaiveTime expression in <impl Timelike for NaiveTime>::with_second",
+          "package": "chrono",
+          "file": "src/naive/time/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveTime>::with_second",
+            "return_type": "-> Option<NaiveTime>",
+            "span": {
+              "start": {
+                "line": 937,
+                "column": 5
+              },
+              "end": {
+                "line": 959,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 958,
+              "column": 26
+            },
+            "end": {
+              "line": 958,
+              "column": 31
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__time__mod.rs_line_958_col_26.log",
+      "diff_path": "diff/src__naive__time__mod.rs_line_958_col_26.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.601991098,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.518610828,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/naive/time/mod.rs:994:26: delete field frac from struct NaiveTime expression in <impl Timelike for NaiveTime>::with_nanosecond",
+          "package": "chrono",
+          "file": "src/naive/time/mod.rs",
+          "function": {
+            "function_name": "<impl Timelike for NaiveTime>::with_nanosecond",
+            "return_type": "-> Option<NaiveTime>",
+            "span": {
+              "start": {
+                "line": 961,
+                "column": 5
+              },
+              "end": {
+                "line": 995,
+                "column": 6
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 994,
+              "column": 26
+            },
+            "end": {
+              "line": 994,
+              "column": 37
+            }
+          },
+          "replacement": "",
+          "genre": "StructField"
+        }
+      },
+      "summary": "CaughtMutant",
+      "log_path": "log/src__naive__time__mod.rs_line_994_col_26.log",
+      "diff_path": "diff/src__naive__time__mod.rs_line_994_col_26.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.601934846,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 44.870191089,
+          "process_status": {
+            "Failure": 101
+          },
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    },
+    {
+      "scenario": {
+        "Mutant": {
+          "name": "src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with None",
+          "package": "chrono",
+          "file": "src/offset/local/unix.rs",
+          "function": {
+            "function_name": "fallback_timezone",
+            "return_type": "-> Option<TimeZone>",
+            "span": {
+              "start": {
+                "line": 106,
+                "column": 1
+              },
+              "end": {
+                "line": 109,
+                "column": 2
+              }
+            }
+          },
+          "span": {
+            "start": {
+              "line": 108,
+              "column": 5
+            },
+            "end": {
+              "line": 108,
+              "column": 26
+            }
+          },
+          "replacement": "None",
+          "genre": "FnValue"
+        }
+      },
+      "summary": "MissedMutant",
+      "log_path": "log/src__offset__local__unix.rs_line_108_col_5.log",
+      "diff_path": "diff/src__offset__local__unix.rs_line_108_col_5.diff",
+      "phase_results": [
+        {
+          "phase": "Build",
+          "duration": 0.55187039,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--no-run",
+            "--verbose",
+            "--package=chrono@0.4.20"
+          ]
+        },
+        {
+          "phase": "Test",
+          "duration": 51.224192971,
+          "process_status": "Success",
+          "argv": [
+            "/usr/local/rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/cargo",
+            "test",
+            "--verbose",
+            "--package=chrono@0.4.20",
+            "--offline"
+          ]
+        }
+      ]
+    }
+  ],
+  "total_mutants": 27,
+  "missed": 1,
+  "caught": 22,
+  "timeout": 0,
+  "unviable": 4,
+  "success": 0,
+  "start_time": "2026-12-14T02:46:00.859062573Z",
+  "end_time": null,
+  "cargo_mutants_version": "27.1.0"
+}
