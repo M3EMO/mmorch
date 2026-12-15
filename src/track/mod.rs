@@ -70,6 +70,8 @@ pub struct Comparacion {
     pub a: StatModelo,
     pub b: StatModelo,
     pub mejor: Option<String>,
+    /// Lado con mayor cota de Wilson: `"a"` o `"b"`. `None` en empate. Misma regla que `mejor`.
+    pub lado_mejor: Option<String>,
 }
 
 /// Fila sin veredicto: infraestructura, no fracaso del modelo. Es `SinVeredicto` o tiene `SinDecision`.
@@ -261,10 +263,15 @@ fn clave_commit(commit: &str) -> String {
 
 /// Valida los prefijos de `--commit-binario`: al menos 7 caracteres, todos hexadecimales en minúscula.
 pub fn validar_prefijos(prefijos: &[String]) -> Result<(), String> {
+    validar_prefijos_de("--commit-binario", prefijos)
+}
+
+/// Como `validar_prefijos`, con el nombre del flag que se muestra en el mensaje de error.
+pub fn validar_prefijos_de(flag: &str, prefijos: &[String]) -> Result<(), String> {
     for prefijo in prefijos {
         if prefijo.chars().count() < 7 {
             return Err(format!(
-                "--commit-binario: el prefijo {prefijo:?} tiene menos de 7 caracteres"
+                "{flag}: el prefijo {prefijo:?} tiene menos de 7 caracteres"
             ));
         }
         if let Some(caracter) = prefijo
@@ -272,7 +279,7 @@ pub fn validar_prefijos(prefijos: &[String]) -> Result<(), String> {
             .find(|c| !matches!(c, '0'..='9' | 'a'..='f'))
         {
             return Err(format!(
-                "--commit-binario: el prefijo {prefijo:?} tiene {caracter:?}, que no es hexadecimal en minúscula"
+                "{flag}: el prefijo {prefijo:?} tiene {caracter:?}, que no es hexadecimal en minúscula"
             ));
         }
     }
@@ -317,19 +324,46 @@ pub fn comparar_con_commits_en(
     tarea: &str,
     prefijos: &[String],
 ) -> Result<Comparacion, ErrorTrack> {
+    comparar_por_lado_en(ruta, a, b, tarea, prefijos, prefijos)
+}
+
+/// Compara dos configuraciones de `tarea` en `runs.jsonl` de `ROOT_HOME`, cada lado con su lista de
+/// prefijos de commit. Lista vacía: ese lado no filtra.
+pub fn comparar_por_lado(
+    a: &str,
+    b: &str,
+    tarea: &str,
+    prefijos_a: &[String],
+    prefijos_b: &[String],
+) -> Result<Comparacion, ErrorTrack> {
+    comparar_por_lado_en(&ruta_runs(), a, b, tarea, prefijos_a, prefijos_b)
+}
+
+/// Compara dos configuraciones de `tarea` en el archivo indicado. El lado `a` toma sus filas de `a`
+/// que pasan `prefijos_a`; el `b`, las de `b` que pasan `prefijos_b`. Si `a == b`, cada lado toma
+/// las filas de esa config con su propio filtro. El filtro va antes del chequeo de rúbricas.
+pub fn comparar_por_lado_en(
+    ruta: &Path,
+    a: &str,
+    b: &str,
+    tarea: &str,
+    prefijos_a: &[String],
+    prefijos_b: &[String],
+) -> Result<Comparacion, ErrorTrack> {
     let filtro = Filtro {
         tarea: Some(tarea.into()),
         config: None,
     };
-    let todas: Vec<Fila> = filas_de(ruta, &filtro)?
-        .into_iter()
-        .filter(|fila| admite_commit(fila, prefijos))
-        .collect();
+    let todas = filas_de(ruta, &filtro)?;
+    let del_lado = |config: &str, prefijos: &[String]| -> Vec<&Fila> {
+        todas
+            .iter()
+            .filter(|f| f.config == config && admite_commit(f, prefijos))
+            .collect()
+    };
+    let (filas_a, filas_b) = (del_lado(a, prefijos_a), del_lado(b, prefijos_b));
     // Dos configuraciones con filas y rúbricas distintas no se comparan (Tarea 8b).
     // Una config sin filas tiene n = 0 y no es error.
-    let del =
-        |config: &str| -> Vec<&Fila> { todas.iter().filter(|f| f.config == config).collect() };
-    let (filas_a, filas_b) = (del(a), del(b));
     if !filas_a.is_empty() && !filas_b.is_empty() {
         let rubricas_de = |filas: &[&Fila]| -> BTreeSet<String> {
             filas
@@ -345,15 +379,17 @@ pub fn comparar_con_commits_en(
             });
         }
     }
-    let de = |config: &str| {
-        let del_config: Vec<&Fila> = todas.iter().filter(|f| f.config == config).collect();
-        stat_de(config, &del_config)
-    };
-    let sa = de(a);
-    let sb = de(b);
-    let mejor = match sa.wilson_inf.partial_cmp(&sb.wilson_inf) {
+    let sa = stat_de(a, &filas_a);
+    let sb = stat_de(b, &filas_b);
+    let orden = sa.wilson_inf.partial_cmp(&sb.wilson_inf);
+    let mejor = match orden {
         Some(Ordering::Greater) => Some(sa.etiqueta.clone()),
         Some(Ordering::Less) => Some(sb.etiqueta.clone()),
+        _ => None,
+    };
+    let lado_mejor = match orden {
+        Some(Ordering::Greater) => Some("a".to_string()),
+        Some(Ordering::Less) => Some("b".to_string()),
         _ => None,
     };
     Ok(Comparacion {
@@ -361,6 +397,7 @@ pub fn comparar_con_commits_en(
         a: sa,
         b: sb,
         mejor,
+        lado_mejor,
     })
 }
 
@@ -1108,5 +1145,135 @@ mod tests {
         );
         assert_eq!(cmp.a.n_brecha, 3);
         assert_eq!(cmp.a.n, 3);
+    }
+
+    /// Commit sintético de 40 caracteres hexadecimales, todos `caracter`.
+    fn hex40(caracter: char) -> String {
+        caracter.to_string().repeat(40)
+    }
+
+    #[test]
+    fn track_comparar_por_lado_filtra_cada_lado_aunque_la_config_sea_la_misma() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..3 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('a')),
+            )
+            .expect("x");
+        }
+        for _ in 0..2 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('b')),
+            )
+            .expect("y");
+        }
+        let cmp = comparar_por_lado_en(
+            &ruta,
+            "p",
+            "p",
+            "memora",
+            &prefijos(&["aaaaaaa"]),
+            &prefijos(&["bbbbbbb"]),
+        )
+        .expect("compara");
+        assert_eq!(cmp.a.n, 3);
+        assert_eq!(cmp.b.n, 2);
+    }
+
+    #[test]
+    fn track_comparar_por_lado_lista_vacia_no_filtra_ese_lado() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..3 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('a')),
+            )
+            .expect("x");
+        }
+        for _ in 0..2 {
+            agregar_en(
+                &ruta,
+                &con_commit(fila("memora", "p", Estado::Verde), &hex40('b')),
+            )
+            .expect("y");
+        }
+        let cmp = comparar_por_lado_en(&ruta, "p", "p", "memora", &prefijos(&["aaaaaaa"]), &[])
+            .expect("compara");
+        assert_eq!(cmp.a.n, 3);
+        assert_eq!(cmp.b.n, 5);
+    }
+
+    #[test]
+    fn track_comparar_por_lado_rubricas_se_chequean_tras_el_filtro() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..2 {
+            agregar_en(
+                &ruta,
+                &con_commit(
+                    con_rubricas(fila("memora", "p", Estado::Verde), &["diseno@aaaa"]),
+                    &hex40('a'),
+                ),
+            )
+            .expect("p a");
+        }
+        // Esta fila tiene otra rúbrica: solo entra si su lado no filtra por su commit.
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "p", Estado::Verde), &["diseno@bbbb"]),
+                &hex40('b'),
+            ),
+        )
+        .expect("p b");
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_rubricas(fila("memora", "q", Estado::Verde), &["diseno@aaaa"]),
+                &hex40('a'),
+            ),
+        )
+        .expect("q");
+        let solo_a = prefijos(&["aaaaaaa"]);
+        let cmp = comparar_por_lado_en(&ruta, "p", "q", "memora", &solo_a, &solo_a)
+            .expect("la fila con otra rúbrica sale por el filtro");
+        assert_eq!((cmp.a.n, cmp.b.n), (2, 1));
+        assert!(matches!(
+            comparar_por_lado_en(&ruta, "p", "q", "memora", &[], &solo_a),
+            Err(ErrorTrack::RubricasDistintas { .. })
+        ));
+        assert!(matches!(
+            comparar_por_lado_en(&ruta, "p", "q", "memora", &prefijos(&["bbbbbbb"]), &solo_a),
+            Err(ErrorTrack::RubricasDistintas { .. })
+        ));
+    }
+
+    #[test]
+    fn track_comparar_lado_mejor_indica_el_lado_con_mayor_cota() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        for _ in 0..3 {
+            agregar_en(&ruta, &fila("memora", "p", Estado::Verde)).expect("p");
+            agregar_en(&ruta, &fila("memora", "q", Estado::Rojo)).expect("q");
+        }
+        let cmp = comparar_en(&ruta, "p", "q", "memora").expect("compara");
+        assert_eq!(cmp.lado_mejor.as_deref(), Some("a"));
+        assert_eq!(cmp.mejor.as_deref(), Some("p"));
+        let cmp = comparar_en(&ruta, "q", "p", "memora").expect("compara");
+        assert_eq!(cmp.lado_mejor.as_deref(), Some("b"));
+        let cmp = comparar_en(&ruta, "p", "p", "memora").expect("compara");
+        assert_eq!(cmp.lado_mejor, None);
+    }
+
+    #[test]
+    fn track_validar_prefijos_de_nombra_el_flag_y_exige_siete() {
+        let error = validar_prefijos_de("--commit-binario-b", &prefijos(&["b3b3b3"]))
+            .expect_err("6 caracteres no alcanzan");
+        assert!(error.contains("--commit-binario-b"), "{error}");
+        assert!(validar_prefijos_de("--commit-binario-a", &prefijos(&["b3b3b3b"])).is_ok());
     }
 }

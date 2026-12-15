@@ -592,6 +592,7 @@ pub enum TrackAccion {
         tarea: Option<String>,
     },
     /// Compara dos corridas de una tarea. Con `--commit-binario` solo cuentan las filas de esos commits.
+    /// Con `--commit-binario-a` y `--commit-binario-b` cada lado filtra con su lista.
     Comparar {
         #[arg(long)]
         a: String,
@@ -599,9 +600,16 @@ pub enum TrackAccion {
         b: String,
         #[arg(long)]
         tarea: String,
-        /// Prefijo hexadecimal (minúscula, 7 caracteres o más) del commit del binario. Repetible.
+        /// Prefijo hexadecimal (minúscula, 7 caracteres o más) del commit del binario, en los dos lados.
+        /// Repetible. No se combina con `--commit-binario-a` ni `--commit-binario-b`.
         #[arg(long = "commit-binario")]
         commit_binario: Vec<String>,
+        /// Prefijo del commit del binario solo para el lado `--a`. Repetible. Sin él, `--a` no filtra.
+        #[arg(long = "commit-binario-a")]
+        commit_binario_a: Vec<String>,
+        /// Prefijo del commit del binario solo para el lado `--b`. Repetible. Sin él, `--b` no filtra.
+        #[arg(long = "commit-binario-b")]
+        commit_binario_b: Vec<String>,
     },
 }
 

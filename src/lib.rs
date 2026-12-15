@@ -1717,9 +1717,35 @@ fn track_accion(json: bool, accion: &TrackAccion) -> Result<(), Error> {
             b,
             tarea,
             commit_binario,
+            commit_binario_a,
+            commit_binario_b,
         } => {
-            track::validar_prefijos(commit_binario).map_err(Error::Uso)?;
-            let comparacion = track::comparar_con_commits(a, b, tarea, commit_binario)?;
+            // Todo el chequeo de uso va antes de leer runs.jsonl.
+            if !commit_binario.is_empty() {
+                let otro = if !commit_binario_a.is_empty() {
+                    Some("--commit-binario-a")
+                } else if !commit_binario_b.is_empty() {
+                    Some("--commit-binario-b")
+                } else {
+                    None
+                };
+                if let Some(otro) = otro {
+                    return Err(Error::Uso(format!(
+                        "--commit-binario no se combina con {otro}: usá --commit-binario para los dos lados, o solo {otro} para uno"
+                    )));
+                }
+            }
+            track::validar_prefijos_de("--commit-binario", commit_binario).map_err(Error::Uso)?;
+            track::validar_prefijos_de("--commit-binario-a", commit_binario_a)
+                .map_err(Error::Uso)?;
+            track::validar_prefijos_de("--commit-binario-b", commit_binario_b)
+                .map_err(Error::Uso)?;
+            let (prefijos_a, prefijos_b) = if commit_binario.is_empty() {
+                (commit_binario_a.as_slice(), commit_binario_b.as_slice())
+            } else {
+                (commit_binario.as_slice(), commit_binario.as_slice())
+            };
+            let comparacion = track::comparar_por_lado(a, b, tarea, prefijos_a, prefijos_b)?;
             println!("{}", serde_json::to_string_pretty(&comparacion)?);
         }
     }
@@ -2146,6 +2172,56 @@ mod tests {
         assert!(matches!(error, Error::Uso(_)), "{error:?}");
         assert_eq!(error.codigo_de_salida(), 2);
         assert!(error.to_string().contains("--commit-binario"), "{error}");
+    }
+
+    #[test]
+    fn track_comparar_commit_binario_con_lado_sale_con_uso_sin_tocar_runs() {
+        for lado in ["--commit-binario-a", "--commit-binario-b"] {
+            let cli = Cli::try_parse_from([
+                "r00t",
+                "track",
+                "comparar",
+                "--a",
+                "p",
+                "--b",
+                "q",
+                "--tarea",
+                "memora",
+                "--commit-binario",
+                "aaaaaaa",
+                lado,
+                "bbbbbbb",
+            ])
+            .expect("los flags parsean");
+            let error = ejecutar(&cli).expect_err("mezclar los flags es error de uso");
+            assert!(matches!(error, Error::Uso(_)), "{error:?}");
+            assert_eq!(error.codigo_de_salida(), 2);
+            let texto = error.to_string();
+            assert!(texto.contains("--commit-binario"), "{texto}");
+            assert!(texto.contains(lado), "{texto}");
+        }
+    }
+
+    #[test]
+    fn track_comparar_prefijo_corto_en_lado_b_sale_con_uso_sin_tocar_runs() {
+        let cli = Cli::try_parse_from([
+            "r00t",
+            "track",
+            "comparar",
+            "--a",
+            "p",
+            "--b",
+            "q",
+            "--tarea",
+            "memora",
+            "--commit-binario-b",
+            "b3b3b3",
+        ])
+        .expect("--commit-binario-b parsea");
+        let error = ejecutar(&cli).expect_err("un prefijo de 6 caracteres es error de uso");
+        assert!(matches!(error, Error::Uso(_)), "{error:?}");
+        assert_eq!(error.codigo_de_salida(), 2);
+        assert!(error.to_string().contains("--commit-binario-b"), "{error}");
     }
 
     #[test]
