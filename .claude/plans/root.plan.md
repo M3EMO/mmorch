@@ -23256,3 +23256,163 @@ Siguen como en la vuelta 152. El criterio 1 espera el ajuste, el final y el set 
 17. **Con menos de 15 después de D,** llamar al planner con los conteos, para P160.
 18. **Con 20 pares más del final verificados,** proyectar el total. Con menos de 41, llamar al planner, para P160.
 19. Seguir los pasos 9 y 10 de la vuelta 153. El sellado y el final por API usan el binario de Z16.
+
+## Vuelta 155 (2026-12-15): la guarda en D5, los índices viejos del lock y el kappa del set gold
+
+Fuentes: la vuelta 154, las últimas 30 líneas de `registro.md`, `verif.jsonl`, `lock_d4.py`, `armar_d5.py` y `verificar_d5.py`.
+Leí en Z17 `guarda_config.rs`, `validez.rs`, `eficiencia.rs` y `mod.rs`. Leí los 24 JSON de `gold-corrida/`.
+Un guion copió la regla de la guarda y la aplicó a los 43 pares armados del ajuste. Del final imprimí solo conteos de `verif.jsonl`.
+No abrí bootstraps del final. No corrí podman, r00t, Colab ni una API.
+
+### 1. Tres correcciones a los hallazgos
+
+1. **La guarda no vigila todo `[package]`.** Vigila `build` y `autotests` de `[package]`, `harness` y cada `[profile]` (`guarda_config.rs:28`).
+2. **Root sí midió Eficiencia en 20 de los 24 paquetes.** Los otros 4 son los que frenó la guarda.
+   - La tabla `[eficiencia]` no hace falta. Sin ella decide la medición automática (`mod.rs:2462`).
+   - `tiempo_compilacion` y `tamano_binario` tienen valor en los 20. `corrida.py` imprime solo `motivo`, que es `None` cuando hay valor.
+3. **El kappa no falla solo en Eficiencia. Hoy sale "sin medir" en las seis dimensiones.** La sección 4 lo explica.
+
+### 2. Decisión 1: el armado arregla el par, y lo que no tiene arreglo se excluye
+
+**La guarda frena 3 de los 43 pares armados del ajuste:**
+
+| Par | Cambio vigilado | ¿Igual en los dos lados? |
+|---|---|---|
+| `time-7be38dc28c` (minado) | Agrega `[profile.test]` | Sí |
+| `time-7be38dc28c-i` (inyectado) | Agrega `[profile.test]` | Sí |
+| `quick-xml-7ca25266e9` (minado) | El control agrega un `[[bench]]` con `harness` | No |
+
+Son las 5 filas de `verif.jsonl`. En `quick-xml`, el lado bug corrió, y su oculto no compila.
+
+**Qué cambia cada opción:**
+
+| Opción | Pares que vuelven a correr | Pares excluidos | Costo | Decisión |
+|---|---|---|---|---|
+| Excluir con motivo | 0 | 3 | Ninguno | Solo para el caso sin arreglo |
+| **Arreglar el armado** | 2 | 1 | Un builder por cupo, 0 USD | **Sí** |
+| La guarda distingue un historial real | 3, pero `quick-xml` no puede dar F2P | 0 | Una tarea de Root, su suite y otro binario | No |
+
+- **El arreglo pasa el perfil al bootstrap cuando los dos lados lo agregan igual.** El código de los dos lados no cambia.
+- **Cambiar la guarda da los mismos 2 pares útiles.** Además, abre una excepción en la vara congelada.
+- **No hay tarea de Root.** La guarda cumple su regla. El defecto es del armado, que le presenta un commit real como trabajo de un builder.
+- **La ganancia es chica.** Con la tasa de 0,22, los 2 pares suman cerca de 0,4 aprobados al ajuste. Además, vienen del mismo commit.
+
+**El final no tiene filas con este freno.** Sus 8 pares verificados corrieron.
+Con la proporción del ajuste, unos 4 de los 79 pendientes tendrían arreglo y unos 2 no. Son 3 casos, así que la cuenta es débil.
+**El conteo real cuesta minutos y no usa podman.** El guion es `orquestador/contar-guarda-d5.py --split final`, y lo corre el orquestador.
+
+**El final por API no pasa por la guarda.** `--solo-revisor` vuelve antes (`mod.rs:868`). Solo la verificación F2P se frena.
+
+### 3. Decisión 2: sí, `lock_d4` refresca el índice
+
+**`fecha_de` baja el índice una vez cuando no conoce la versión.** Mover la carpeta arregla solo hoy: `autocfg` 1.5.2 salió el 14, un día después del índice guardado.
+
+| Falla del ajuste | Pendientes | Sin fecha | ¿La explica el índice viejo? |
+|---|---|---|---|
+| Dos pares de `hashbrown` | 1 cada uno | `autocfg` | Sí |
+| `crossterm-39ef1e42ba` | 12 | `autocfg` y `tracing` | No del todo: 10 tienen fecha posterior a T |
+
+**El par de `crossterm` puede fallar otra vez.** Sus 10 pendientes con fecha son `futures-*`, `syn` y otros. Si falla, su `lock-falla.json` nuevo muestra la causa.
+**El chequeo no se afloja.** Una versión que tampoco está en el índice nuevo sigue haciendo fallar el par.
+
+**Las decisiones 1 y 2 van en un solo brief:** `docs/builds/brief-armado-d5-155.md`. El builder del lock ya terminó, así que su brief no cambia.
+El brief también corrige `verificar_d5.py`. Ese freno pasa a tener su propio motivo, en lugar de "no compila".
+
+### 4. Decisión 3: el set gold no puede calibrar Eficiencia, y el kappa necesita un arreglo
+
+**El kappa empareja ítems, y Root no da esos ítems.**
+- `medir_kappas` busca el nivel de Root con el id exacto del ítem del formulario (`validez.rs:802`).
+- El formulario tiene 21 ítems en las seis dimensiones calibradas. Son 504 en los 24 paquetes.
+- **Root no da nivel a ninguno de los 504.** Sus sondas dan un `valor` por dimensión, sin ítems. Completitud da ítems con otros ids, como `completitud.requisito.R1`.
+- Sin un arreglo, `validar` daría "sin pares de niveles" en las seis dimensiones, después de las horas del usuario.
+
+**Las notas del usuario sirven igual.** El defecto está en la comparación, no en el formulario.
+
+**El acuerdo en la decisión tampoco puede cumplir.** `validez.rs:1857` exige exactamente 6 paquetes, y P158 pidió 24.
+Los 4 paquetes de la guarda salen con `sin_decision`, que el formulario no acepta. Hoy cuentan como desacuerdo.
+
+**Eficiencia tiene un problema propio: las dos partes miden cosas distintas.**
+- **Root compara la compilación contra el bootstrap.** En esta tarea el bootstrap está casi vacío, así que todo producto completo tarda mucho más que él.
+- **El usuario califica límites de la ficha:** tiempo contra T1, capacidad y crecimiento. La corrida no trae esas medidas.
+- **Sumar `[eficiencia]` a `graft-lector-planes` no lo arregla.** Root toma el menor entre el banco y la medición automática, así que el valor no sube.
+  Además, cambia una tarea de Graft en medio de su ronda 2.
+- **Otra tarea con `[eficiencia]` no existe.** Ningún oráculo de `~/.local/share/root` trae esa tabla.
+- **Otro dataset sí sirve.** El diseño de D4 ya describe un estrato de commits que arreglan una lentitud. Su marca es el benchmark del repo.
+
+**Esto cambia qué mide el criterio 1, así que va como P160.**
+
+**Un defecto de la vara queda anotado, sin tarea.** En una tarea que empieza casi vacía, un repo que no hace nada saca mejor Eficiencia que uno completo.
+El arreglo cambia veredictos, así que espera al final por API. Graft compara configuraciones entre sí, y el efecto es parecido en todas.
+
+### 5. Pregunta para el usuario: P160
+
+**P160. ¿Cómo se mide el acuerdo por dimensión del criterio 1?**
+
+- **a) Comparar por dimensión, y sacar Eficiencia del set gold.** *(recomendada)*
+  - Tu nivel de una dimensión es el promedio pesado de sus ítems. El de Root es su `valor`, llevado a la escala de 0 a 3. El corte de 0,6 no cambia.
+  - Eficiencia se valida con commits reales que arreglaron una lentitud. No calificás sus 3 ítems.
+  - El acuerdo en la decisión pide 5 de cada 6 paquetes que Root decidió. Con 20 decididos, son 17.
+  - Pide una tarea chica de Root, la 202, que no cambia veredictos. El estrato cuesta 0 USD y noches de podman, después de D5.
+- **b) Comparar por ítem, como decía la decisión 13.**
+  - Root tiene que dar un nivel a cada uno de los 21 ítems. Varios piden sondas nuevas, como el tiempo contra T1 o el reparto de líneas.
+  - Cambia la vara, obliga a calibrar otra vez con unidades de Colab y espera al final por API.
+- **c) Cerrar con la decisión y el orden, sin kappa por dimensión.**
+  - Pide solo corregir el conteo de 6 paquetes. Baja la vara del criterio 1.
+
+**Por qué recomiendo a.** Compara el número que Root usa para decidir, y aprovecha todas tus notas menos las de Eficiencia.
+**Un límite de a y de b:** el set tiene poca variedad de calidad. Alguna dimensión puede quedar sin kappa, o con uno poco informativo.
+
+**Los dos casos reservados de la vuelta 154 pasan a P161:** el ajuste no llega a 15 después de D, o la proyección del final da menos de 41.
+
+**Mientras tanto, conviene seguir calificando.** Todos los ítems sirven con a y con b, salvo los 3 de Eficiencia. Esos quedan vacíos hasta la respuesta.
+
+### 6. Qué cambia de la vuelta 154
+
+- **Lista A:** uno de sus 7 pares es `time-7be38dc28c-i`, que la guarda frena. Hoy cuenta con 6 pares útiles.
+- **La cuenta de "no compilan" del ajuste incluye pares de la guarda.** No son rechazos reales.
+- **Siguen igual** la cola de podman, el piso de 15, la opción D y el disparador del final.
+- **La tarea 201 sigue en la cola,** después del final por API.
+
+### 7. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan el ajuste, el final y el kappa. El kappa espera P160. |
+| 2. Graft | Sigue como en la vuelta 154 | La ronda 2 espera su turno. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 hoy, con Z17. |
+| 4. Cada criterio tiene su medición en el plan | **No cumple** | La medición del kappa no funciona como está escrita. P160 la fija. |
+
+### 8. Pasos del orquestador
+
+**Esta noche:**
+
+1. Commitear esta vuelta y `docs/builds/brief-armado-d5-155.md`.
+2. Dejar correr `noche-154b` y los armados. No editar ningún guion de `mineria-d5/` mientras corren.
+   Un par que frena la guarda en los dos lados gasta un segundo, así que no hace falta cortar.
+3. Pasar P160 al usuario, con el aviso de dejar vacíos los 3 ítems de Eficiencia.
+   No mostrarle `orquestador/gold-distribucion-155.md`: trae conteos de Root y rompe el ciego.
+
+**El 16, de día, sin podman:**
+
+4. Esperar a que terminen `noche-154b` y todos los armados. Leer el resultado de `armar-reintento-154`.
+   Si `crossterm` falla otra vez, guardar su `lock-falla.json` para el planner.
+5. Correr `contar-guarda-d5.py` con `--split ajuste` y con `--split final`, con `--iguales` a un archivo de `d5/` para cada uno.
+   Anotar solo los conteos. El ajuste debe dar 2 iguales y 1 distinto, más lo que sumen los pares armados esta noche.
+6. Lanzar el builder por cupo con `brief-armado-d5-155.md`, como `builder-lock-d5.sh`.
+7. Leer `informe-armado-d5-155.md`. Verificar que las cuatro autopruebas salen con 0.
+8. Rearmar con `--lock-fechado` los pares de los dos archivos `--iguales`. Correr otra vez el guion del paso 5, y exigir 0 iguales.
+9. Rearmar los pares que fallaron por lock con un pendiente sin fecha. Del final, imprimir solo el total.
+
+**El 16, de noche, con podman:**
+
+10. Verificar los pares del paso 8 en un archivo de relista, como hizo `noche-154b`. Después, sumar ese archivo a `verif.jsonl`, con respaldo.
+    `verificar_d5.py` saltea un par que ya tiene filas. Por eso también los del final van por la relista.
+11. Seguir los pasos 11 a 18 de la vuelta 154. Donde dice P160, leer P161.
+
+**Con la respuesta de P160:**
+
+12. **Con a,** quitar los ítems de Eficiencia de la página y llamar al planner. La vuelta trae el brief de la Tarea 202 y el del estrato de Eficiencia.
+13. **Con b,** corregir `corrida.py` para que imprima `razon` cuando la medida tiene valor. Llamar al planner con la lista de ítems sin sonda.
+14. **Con c,** llamar al planner para la corrección del conteo de 6 paquetes.
+15. No correr el `validar` del set gold antes de ese arreglo. Con Z17, el kappa sale "sin medir" en las seis dimensiones.
+16. Seguir el paso 19 de la vuelta 154.
