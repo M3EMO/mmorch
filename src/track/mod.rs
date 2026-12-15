@@ -55,6 +55,12 @@ pub struct StatModelo {
     /// Cuenta todas las filas no invalidadas, también las sin veredicto.
     #[serde(default)]
     pub commits_binario: BTreeMap<String, u32>,
+    /// Mediana de la brecha de las filas medibles con brecha. `None` si no hay ninguna.
+    #[serde(default)]
+    pub brecha_mediana: Option<f64>,
+    /// Filas medibles que entraron a la mediana (con brecha). Las filas sin brecha cuentan en `n` pero no aquí.
+    #[serde(default)]
+    pub n_brecha: u32,
 }
 
 /// Resultado de comparar dos configuraciones en una tarea.
@@ -223,6 +229,14 @@ fn stat_de(etiqueta: &str, filas: &[&Fila]) -> StatModelo {
     } else {
         usd_total / f64::from(n)
     };
+    let mut brechas: Vec<f64> = medibles.iter().filter_map(|fila| brecha(fila)).collect();
+    brechas.sort_by(f64::total_cmp);
+    let mitad = brechas.len() / 2;
+    let brecha_mediana = match brechas.len() {
+        0 => None,
+        impar if impar % 2 == 1 => Some(brechas[mitad]),
+        _ => Some((brechas[mitad - 1] + brechas[mitad]) / 2.0),
+    };
     StatModelo {
         etiqueta: etiqueta.into(),
         n,
@@ -231,6 +245,8 @@ fn stat_de(etiqueta: &str, filas: &[&Fila]) -> StatModelo {
         usd_medio,
         sin_veredicto: u32::try_from(sin_veredicto.len()).unwrap_or(u32::MAX),
         commits_binario,
+        brecha_mediana,
+        n_brecha: u32::try_from(brechas.len()).unwrap_or(u32::MAX),
     }
 }
 
@@ -973,5 +989,124 @@ mod tests {
         let obj = valores[0].as_object().expect("objeto");
         assert!(obj.contains_key("brecha"));
         assert!(obj["brecha"].is_null());
+    }
+
+    /// Fila verde de `config` con brecha `1 - oculto/5` (contrato 5/5).
+    fn con_brecha_quinta(config: &str, oculto_pasa: u32) -> Fila {
+        con_conteos(
+            fila("memora", config, Estado::Verde),
+            (5, 5),
+            (oculto_pasa, 5),
+        )
+    }
+
+    fn cerca(a: Option<f64>, esperado: f64) -> bool {
+        a.is_some_and(|v| (v - esperado).abs() < 1e-12)
+    }
+
+    #[test]
+    fn mediana_brecha_cantidad_impar_es_la_central() {
+        // Brechas 0, 0.2, 0.6 (oculto 5/5, 4/5, 2/5).
+        let filas = vec![
+            con_brecha_quinta("p", 5),
+            con_brecha_quinta("p", 4),
+            con_brecha_quinta("p", 2),
+        ];
+        let stats = estadisticas_de(&filas, Rol::Construye);
+        assert!(
+            cerca(stats[0].brecha_mediana, 0.2),
+            "{:?}",
+            stats[0].brecha_mediana
+        );
+        assert_eq!(stats[0].n_brecha, 3);
+    }
+
+    #[test]
+    fn mediana_brecha_cantidad_par_promedia_las_centrales() {
+        // Brechas 0, 0.2, 0.4, 0.6 (oculto 5/5, 4/5, 3/5, 2/5). Mediana = (0.2 + 0.4) / 2.
+        let filas = vec![
+            con_brecha_quinta("p", 2),
+            con_brecha_quinta("p", 5),
+            con_brecha_quinta("p", 3),
+            con_brecha_quinta("p", 4),
+        ];
+        let stats = estadisticas_de(&filas, Rol::Construye);
+        assert!(
+            cerca(stats[0].brecha_mediana, 0.3),
+            "{:?}",
+            stats[0].brecha_mediana
+        );
+        assert_eq!(stats[0].n_brecha, 4);
+    }
+
+    #[test]
+    fn mediana_brecha_ignora_invalidas_y_sin_veredicto() {
+        // Brecha 0.9 (contrato 10/10, oculto 1/10) en una fila invalidada y en una sin veredicto.
+        let base = vec![
+            con_brecha_quinta("p", 5),
+            con_brecha_quinta("p", 4),
+            con_brecha_quinta("p", 2),
+        ];
+        let antes = estadisticas_de(&base, Rol::Construye);
+        let alto = |f: Fila| con_conteos(f, (10, 10), (1, 10));
+        let mut con = base.clone();
+        con.push(invalida(alto(fila("memora", "p", Estado::Verde))));
+        con.push(alto(sin_veredicto("p")));
+        let despues = estadisticas_de(&con, Rol::Construye);
+        assert_eq!(despues[0].brecha_mediana, antes[0].brecha_mediana);
+        assert_eq!(despues[0].n_brecha, 3);
+        assert_eq!(despues[0].n, 3);
+        assert_eq!(despues[0].sin_veredicto, 1);
+    }
+
+    #[test]
+    fn mediana_brecha_oculto_total_cero_cuenta_en_n_no_en_n_brecha() {
+        let filas = vec![
+            con_brecha_quinta("p", 4),
+            con_conteos(fila("memora", "p", Estado::Verde), (5, 5), (0, 0)),
+        ];
+        let stats = estadisticas_de(&filas, Rol::Construye);
+        assert_eq!(stats[0].n, 2);
+        assert_eq!(stats[0].n_brecha, 1);
+        assert!(cerca(stats[0].brecha_mediana, 0.2));
+    }
+
+    #[test]
+    fn mediana_brecha_config_sin_filas_da_none_y_cero() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        agregar_en(&ruta, &con_brecha_quinta("p", 4)).expect("p");
+        let cmp = comparar_en(&ruta, "p", "nadie", "memora").expect("no es error");
+        assert_eq!(cmp.b.n, 0);
+        assert_eq!(cmp.b.brecha_mediana, None);
+        assert_eq!(cmp.b.n_brecha, 0);
+        assert!(cerca(cmp.a.brecha_mediana, 0.2));
+    }
+
+    #[test]
+    fn mediana_brecha_con_prefijo_ignora_otro_commit() {
+        let dir = TempDir::new().expect("temp dir");
+        let ruta = dir.path().join("runs.jsonl");
+        // Del commit B: brechas 0, 0.2, 0.6. Del commit A: una brecha 0.9 que no debe entrar.
+        for oculto in [5, 4, 2] {
+            agregar_en(&ruta, &con_commit(con_brecha_quinta("p", oculto), COMMIT_B)).expect("b");
+        }
+        agregar_en(
+            &ruta,
+            &con_commit(
+                con_conteos(fila("memora", "p", Estado::Verde), (10, 10), (1, 10)),
+                COMMIT_A,
+            ),
+        )
+        .expect("a");
+        let cmp = comparar_con_commits_en(&ruta, "p", "q", "memora", &prefijos(&["b3b3b3b3"]))
+            .expect("compara");
+        assert!(
+            cerca(cmp.a.brecha_mediana, 0.2),
+            "{:?}",
+            cmp.a.brecha_mediana
+        );
+        assert_eq!(cmp.a.n_brecha, 3);
+        assert_eq!(cmp.a.n, 3);
     }
 }
