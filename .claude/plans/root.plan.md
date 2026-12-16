@@ -23416,3 +23416,145 @@ El arreglo cambia veredictos, así que espera al final por API. Graft compara co
 14. **Con c,** llamar al planner para la corrección del conteo de 6 paquetes.
 15. No correr el `validar` del set gold antes de ese arreglo. Con Z17, el kappa sale "sin medir" en las seis dimensiones.
 16. Seguir el paso 19 de la vuelta 154.
+
+## Vuelta 156 (2026-12-15): el brief de la Tarea 202 y el estrato de Eficiencia
+
+Fuentes: la vuelta 155, las últimas 20 líneas de `registro.md`, `validez.rs`, `mod.rs`, `rubrica.rs` y `eficiencia.rs` en Z17.
+Leí también las corridas del set gold y los veredictos guardados de D4. Leí el historial de git de sus 10 clones.
+No leí las notas del usuario, `d5/` ni `home-d5/`. No corrí podman, r00t, Colab ni una API.
+**Un aviso:** al mirar los procesos activos, vi el nombre de un par que se verificaba, probablemente del final. No lo usé ni lo anoté.
+
+**Respuesta del usuario a P160, textual:** "a) Por dimensión, sin Eficiencia (Recommended)".
+
+### 1. La Tarea 202
+
+**El brief es `docs/builds/brief-local-202.md`.** La base es Z17. Toca `src/oracle/validez.rs` y `docs/interfaces.md`. Tiene tres partes:
+1. El kappa por dimensión compara un nivel del usuario con un nivel de Root por paquete.
+2. El formulario nuevo no pide los ítems de Eficiencia.
+3. El acuerdo en la decisión pide 5 de cada 6 paquetes que Root decidió.
+
+**Ningún veredicto cambia.** La tarea cambia cómo se mide el acuerdo, no cómo juzga Root.
+
+**Cinco decisiones del brief que P160 no fijaba:**
+- **Los niveles no se redondean.** P160 pide promediar los ítems, y el promedio tiene decimales. Redondear agrega error con 20 paquetes. Con niveles enteros, la fórmula da lo mismo que hoy.
+- **Los pesos salen de la rúbrica embebida.** El formulario trae el peso solo en un comentario.
+- **El nivel del usuario pide dos tercios del peso de la dimensión.** Es la regla que Root ya aplica al juez.
+- **El kappa no mira `calibrada`.** Root no calibra `graft-lector-planes`. Con ese filtro, ningún paquete entraría.
+- **El acuerdo conserva un mínimo de 6 paquetes decididos.** Sin él, un solo paquete podría cumplir.
+
+**El `validar` del set gold no usa podman.** Las 24 corridas de Root ya están guardadas, y `--reusar-veredictos` las lee.
+
+### 2. El estrato de Eficiencia
+
+**El brief es `docs/builds/brief-estrato-eficiencia.md`.** Los guiones viven en `mineria-lentitud/`, fuera del repo. No es una tarea de Root y no lleva número.
+
+**Cada par sale de un commit que arregla una lentitud.** Da dos casos: uno con regresión y otro sin ella.
+La marca es el benchmark del repo: una mejora de 10 % o más, sin cruce entre corridas.
+**El kappa usa dos categorías, con regresión y sin ella.** Un benchmark mide una función, y Root mide la suite. Las magnitudes no son comparables.
+
+**Hacen falta 20 pares, y el mínimo es 10:**
+- 20 pares dan 40 casos. El corte de 0,6 pide 32 aciertos. El intervalo es de ± 0,26, parecido al del set gold.
+- Con un kappa real de 0,8, pasa 98 de cada 100 veces. Con uno de 0,4, pasa 11 de cada 100.
+- Con 10 pares, el intervalo sube a ± 0,37.
+
+**El costo es 0 USD, 0 unidades de Colab y de 2 a 3 noches de podman:**
+- Los benchmarks piden cerca de 15 h, con 60 candidatos a 15 min. Las dos cifras son supuestos.
+- Root pide de 4 a 7 h. La base son 6,6 min por lado, la mediana de D4.
+
+**El riesgo es que Root no vea estas lentitudes.**
+- Root necesita un cambio de la suite mayor que el ruido, con piso de 2 %. Un benchmark aísla una función.
+- Los 157 veredictos guardados de D4 salen de 26 lados distintos. Root marcó una sola regresión, así que casi no da falsas alarmas.
+- Sin falsas alarmas, el corte pide que Root vea 12 de 20 lentitudes.
+- **Por eso hay un piloto de 8 pares, en una noche.** Con 2 vistas o menos, frena y vuelve al planner. Un resultado así también es una medición: Eficiencia no cumple el criterio 1.
+
+**Los candidatos alcanzan justo.** Cinco clones de D4 tienen benchmarks de criterion o divan. Suman 242 commits desde 2021 que nombran rendimiento.
+Con 5 pares por repo, dan 25 como máximo. Por eso el paso 11 suma repos nuevos.
+
+### 3. Pregunta reservada: P162
+
+**No la pases al usuario antes de que termine de calificar.** La pregunta nombra una dimensión del set gold, y eso influye en sus notas.
+La razón usa datos de Root. Está en `orquestador/gold-distribucion-155.md`, que tampoco se muestra.
+
+**P162. ¿Cómo se valida Seguridad, si el set gold no alcanza para medirla?**
+
+- **a) Con un estrato de avisos reales de RustSec, como Eficiencia.** *(recomendada)*
+  - Cada par compara una versión con un aviso publicado contra la versión que lo corrige. La marca es el aviso.
+  - Cuesta 0 USD, un builder por cupo y cerca de una noche de podman. La cuenta usa 20 pares a 13 min.
+  - El diseño ya está en el plan, junto al de Eficiencia.
+- **b) Sumar paquetes con fallas de seguridad puestas a mano al set gold.**
+  - Pide calificar unos 6 paquetes más. Mide al que pone las fallas, no a un caso real.
+- **c) Cerrar el criterio 1 sin kappa de Seguridad,** con el límite escrito.
+  - No cuesta nada. Baja la vara del criterio 1.
+
+**P162 no frena nada hoy.** El estrato de Seguridad iría después del de Eficiencia.
+P161 sigue reservada para el ajuste debajo de 15 o el final debajo de 41.
+
+### 4. La cola de podman
+
+**Corre una sola tarea a la vez.** Eficiencia además necesita la máquina quieta: sin armados, sin builders y sin otra medición.
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 15, noche | 1. `noche-154b`: la relista ya está sumada. Sigue el final. | hasta las 08:00 |
+| 16, día | 2. Graft, ronda 2 | lo que pida Graft |
+| 16, noche | 3. Ajuste: los rearmados de la vuelta 155. Después, el final. | toda la noche |
+| 17, día | 4. Suite de la 202, en un hueco de Graft | cerca de 1 h |
+| 17, noche, y las que sigan | 5. D5: el ajuste D, si hace falta, y el final | hasta vaciar la cola |
+| Primera noche después de D5 | 6. Piloto de Eficiencia, 8 pares | cerca de 8 h |
+| Una o dos noches más | 7. El resto de Eficiencia, hasta 20 pares | de 11 a 14 h |
+| Después | 8. Seguridad, si P162 sale a | cerca de una noche |
+
+**El final por API no espera a Eficiencia.** Corre con el binario de Z16, y los dos resultados son independientes.
+
+### 5. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan el ajuste, el final, las notas del usuario, la 202 y el estrato de Eficiencia. |
+| 2. Graft | Sigue como en la vuelta 154 | La ronda 2 corre el 16, de día. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 15, con Z17. |
+| 4. Cada criterio tiene su medición en el plan | **Depende de P162** | P160 fija cinco dimensiones. P162 cierra la que falta. |
+
+### 6. Notas al pasar, sin acción en esta vuelta
+
+- **El Spearman del set gold va a usar Completitud, no el global.** El global sale vacío cuando la tarea no está calibrada. No tiene umbral, así que no decide el criterio 1.
+- **Root no midió el tiempo de tests en el set gold.** El estado inicial de esa tarea no tiene tests. Es otra razón para sacar Eficiencia de ahí.
+- La Tarea 201 sigue en la cola, después del final por API.
+
+### 7. Pasos del orquestador
+
+**Ya, sin podman:**
+
+1. Commitear esta vuelta, `brief-local-202.md` y `brief-estrato-eficiencia.md`.
+2. Dejar correr `noche-154b`. No editar guiones de `mineria-d5/` mientras corre.
+3. Crear `laptop/tarea-202` desde `bfb04eb5`. Lanzar su builder en Colab high-mem, como el de la 198.
+4. Seguir los pasos 4 a 11 de la vuelta 155 para D5. Donde dice P160, leer P161.
+
+**Con el informe de la 202:**
+
+5. Leer `informe-local-202.md`. Llevar al planner las preguntas de producto.
+6. Correr la suite con podman en un hueco de Graft. Comparar `r00t esquema fila` con Z17, y exigir un diff vacío.
+7. Mezclar la 202 como Z18 y compilar su binario. **Z18 solo corre el `validar` del set gold.** D5 sigue con Z15, y el final por API con Z16.
+
+**Con las 24 notas del usuario:**
+
+8. Armar `d4/casos-gold-v2-validar/` con una copia de `ciego/` y la clave de `d4/gold-clave/clave-v2.toml`.
+   - Pasar las notas de la página a cada `formulario.toml`. Dejar vacíos los ítems de Eficiencia.
+   - Copiar `gold-corrida/<id>.json` a `veredictos/<id>.json`. Exigir 24 archivos: si falta uno, `validar` evalúa con podman.
+9. Correr `validar --reusar-veredictos` con Z18, sin claves. Guardar `validez.json` y llamar al planner con sus kappas y avisos.
+10. Pasar P162 al usuario recién ahora.
+
+**El estrato de Eficiencia:**
+
+11. Escribir `mineria-lentitud/repos.txt` con `clap`, `toml`, `tracing`, `itertools` y `chrono`, más unos 10 repos nuevos con criterion.
+    Elegir los nuevos con los filtros de licencia y actividad de D5. El guion saca los que ya están en D5.
+12. Lanzar el builder por cupo con `brief-estrato-eficiencia.md`, como `builder-lock-d5.sh`. No compite por podman.
+13. Leer `informe-lentitud.md` y verificar que las cinco autopruebas salen con 0.
+14. Clonar los repos nuevos, correr `elegir_lentos.py --pedidos` y pasar los lotes a Haiku por cupo. Guardar las respuestas y armar los pares.
+15. Copiar la caché de `home-d4` a `home-lentitud` y fijar en `r00t.txt` el binario de Z16, el mismo del set gold.
+16. **Antes del piloto, probar un par de punta a punta.** Exigir que `tiempo_tests` tenga razón en los dos casos. Sin eso, llamar al planner.
+17. Con la cola de D5 vacía, correr el piloto de noche: `medir_marca.py` y `correr_root.py --piloto`.
+18. **Con 3 lentitudes vistas o más de 8,** seguir hasta 20 pares o 60 candidatos.
+    **Con 2 o menos,** frenar y llamar al planner.
+19. Con 60 candidatos y de 10 a 19 pares, informar el kappa con su intervalo. Con menos de 10, llamar al planner.
+20. Seguir el paso 19 de la vuelta 154.
