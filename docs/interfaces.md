@@ -515,7 +515,7 @@ Funciones que usa el código:
 
 - *Exactitud de orden*: fracción de pares donde Root pone `mejor` por encima de `peor`. Root compara primero la decisión (listo, no listo, bloqueado). A igual decisión compara el `global` si los dos lo tienen; si no, la completitud. Un empate o un par sin veredicto cuenta como fallo. Umbral 1,0: cumple solo si todos los pares quedan bien ordenados (desempate 44).
 - *Recall de defectos*: fracción de defectos con un hallazgo del veredicto en el mismo `archivo` y a ±3 líneas de `linea`. Umbral 0,8 (decisión 12).
-- *Acuerdo con el usuario*: `acuerdo_decision` cuenta los paquetes cuya decisión de Root coincide con la del formulario; cumple con 5 de 6 (decisión 13). `kappa_dimension` es el kappa de Cohen con pesos cuadráticos sobre los niveles 0 a 3, con un par por paquete y dimensión: el nivel del usuario es el promedio pesado de sus ítems (pesos de la rúbrica; deben cubrir dos tercios del peso) y el de Root es `3·valor` del puntaje, calibrado o no. Eficiencia no se mide con el set gold (P160 a). Cumple con 0,6 o más. `kappa_item` lo mide por ítem, sin Eficiencia y sin umbral: un kappa bajo marca un ancla ambigua. `spearman` correlaciona el `orden` del formulario (1 es el mejor) con el orden de Root.
+- *Acuerdo con el usuario*: `acuerdo_decision` cuenta los paquetes cuya decisión de Root coincide con la del formulario. Entran los paquetes con decisión del usuario que Root también decidió (`bloqueado` es una decisión; `sin_decision` o sin informe no entran, y un aviso los cuenta). Cumple con 5 de cada 6 paquetes decididos y al menos 6 (decisión 13). `kappa_dimension` es el kappa de Cohen con pesos cuadráticos sobre los niveles 0 a 3, con un par por paquete y dimensión: el nivel del usuario es el promedio pesado de sus ítems (pesos de la rúbrica; deben cubrir dos tercios del peso) y el de Root es `3·valor` del puntaje, calibrado o no. Eficiencia no se mide con el set gold (P160 a). Cumple con 0,6 o más. `kappa_item` lo mide por ítem, sin Eficiencia y sin umbral: un kappa bajo marca un ancla ambigua. `spearman` correlaciona el `orden` del formulario (1 es el mejor) con el orden de Root.
 
 Un par, defecto o paquete que no tiene dato del usuario o de Root queda fuera de su métrica, y `avisos` lo cuenta. Un error del evaluador aborta la medición y no escribe `validez.json`.
 
@@ -5897,7 +5897,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
   "type": "object",
   "properties": {
     "acuerdo_decision": {
-      "description": "Paquetes con la misma `Decision` que el usuario. `cumple`: 5 de 6 (decisión 13).",
+      "description": "Paquetes con decisión del usuario que Root también decidió; coinciden las `Decision`. `cumple`: 5 de 6 de\nlos paquetes que Root decidió, con al menos 6 (decisión 13).",
       "$ref": "#/$defs/Metrica"
     },
     "avisos": {

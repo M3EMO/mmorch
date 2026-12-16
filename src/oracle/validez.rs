@@ -33,10 +33,13 @@ pub const UMBRAL_KAPPA: f32 = 0.6;
 pub const UMBRAL_ORDEN: f32 = 1.0;
 /// Tolerancia en líneas entre el defecto y el hallazgo (la del gate de evidencia).
 pub const TOLERANCIA_LINEAS: u32 = 3;
-/// Paquetes a ciegas del lote (decisión 13).
-pub const PAQUETES_ESPERADOS: usize = 6;
-/// Paquetes con la misma decisión que hacen cumplir el acuerdo (decisión 13: 5 de 6).
-pub const ACUERDOS_MINIMOS: usize = 5;
+/// Paquetes que Root decidió y que el usuario decidió, desde los que el acuerdo en la decisión puede cumplir
+/// (decisión 13: al menos 6).
+pub const PAQUETES_MINIMOS: usize = 6;
+/// Numerador de la fracción de acuerdo que cumple: 5 de 6 paquetes decididos (decisión 13).
+pub const ACUERDOS_MINIMOS_NUMERADOR: usize = 5;
+/// Denominador de la fracción de acuerdo que cumple: 5 de 6 paquetes decididos (decisión 13).
+pub const ACUERDOS_MINIMOS_DENOMINADOR: usize = 6;
 
 const CARPETA_CIEGO: &str = "ciego";
 const ARCHIVO_CLAVE: &str = "clave.toml";
@@ -111,7 +114,8 @@ pub struct Validez {
     /// Un detalle por defecto de `defectos.toml`, en su orden. Vacío sin `defectos.toml` o sin defectos.
     #[serde(default)]
     pub defectos: Vec<DetalleDefecto>,
-    /// Paquetes con la misma `Decision` que el usuario. `cumple`: 5 de 6 (decisión 13).
+    /// Paquetes con decisión del usuario que Root también decidió; coinciden las `Decision`. `cumple`: 5 de 6 de
+    /// los paquetes que Root decidió, con al menos 6 (decisión 13).
     pub acuerdo_decision: Metrica,
     /// Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. Compara el nivel del usuario (promedio
     /// pesado de sus ítems) con `3·valor` de Root, paquete a paquete; `casos` cuenta paquetes. Eficiencia sale sin
@@ -1864,9 +1868,11 @@ fn leer_paquetes(
     Ok(Some(paquetes))
 }
 
-/// Mide el acuerdo en la decisión: 5 de 6 cumple (decisión 13). Un paquete sin decisión del usuario no entra.
+/// Mide el acuerdo en la decisión (decisión 13). Entran los paquetes con decisión del usuario que Root también
+/// decidió (`SinDecision` o sin informe no cuentan). Cumple con 5 de 6 acuerdos y al menos `PAQUETES_MINIMOS`
+/// paquetes decididos.
 fn medir_decision(paquetes: &[Paquete], avisos: &mut Vec<String>) -> Metrica {
-    let con: Vec<(&Paquete, Decision)> = paquetes
+    let con_usuario: Vec<(&Paquete, Decision)> = paquetes
         .iter()
         .filter_map(|p| {
             p.formulario
@@ -1875,25 +1881,41 @@ fn medir_decision(paquetes: &[Paquete], avisos: &mut Vec<String>) -> Metrica {
                 .map(|d| (p, d))
         })
         .collect();
-    if con.is_empty() {
+    if con_usuario.is_empty() {
         return Metrica::sin_medir("ningún formulario tiene decisión");
     }
-    let total = con.len();
-    let acuerdos = con
+    let decididos: Vec<(Decision, Decision)> = con_usuario
         .iter()
-        .filter(|(p, d)| decision_de(&p.veredicto) == Some(*d))
-        .count();
-    if total != PAQUETES_ESPERADOS {
+        .filter_map(|(p, du)| match decision_de(&p.veredicto) {
+            Some(Decision::SinDecision) | None => None,
+            Some(dr) => Some((*du, dr)),
+        })
+        .collect();
+    let sin_root = con_usuario.len() - decididos.len();
+    if sin_root > 0 {
         avisos.push(format!(
-            "acuerdo en la decisión: hay {total} formularios con decisión; el plan pide {PAQUETES_ESPERADOS}"
+            "acuerdo en la decisión: {sin_root} paquetes con decisión del usuario y sin decisión de Root; no entran"
+        ));
+    }
+    if decididos.is_empty() {
+        return Metrica::sin_medir("Root no decidió ningún paquete");
+    }
+    let casos = decididos.len();
+    let aciertos = decididos.iter().filter(|(du, dr)| du == dr).count();
+    if casos < PAQUETES_MINIMOS {
+        avisos.push(format!(
+            "acuerdo en la decisión: hay {casos} paquetes decididos; el mínimo es {PAQUETES_MINIMOS}"
         ));
     }
     Metrica {
-        valor: Some(acuerdos as f32 / total as f32),
-        casos: total as u32,
-        aciertos: Some(acuerdos as u32),
+        valor: Some(aciertos as f32 / casos as f32),
+        casos: casos as u32,
+        aciertos: Some(aciertos as u32),
         umbral: None,
-        cumple: Some(total == PAQUETES_ESPERADOS && acuerdos >= ACUERDOS_MINIMOS),
+        cumple: Some(
+            casos >= PAQUETES_MINIMOS
+                && aciertos * ACUERDOS_MINIMOS_DENOMINADOR >= casos * ACUERDOS_MINIMOS_NUMERADOR,
+        ),
         motivo: None,
     }
 }
@@ -3438,6 +3460,157 @@ fuente = "fixture"
         let v = validar_con(&casos, &falso(mapa)).expect("mide");
         assert_eq!(v.acuerdo_decision.aciertos, Some(4));
         assert_eq!(v.acuerdo_decision.cumple, Some(false));
+    }
+
+    /// Paquete en memoria para `medir_decision`: `usuario` es la decisión del formulario y `root` la del
+    /// informe de Root (sin informe si es `None`).
+    fn paquete_decision(usuario: Option<Decision>, root: Option<Decision>) -> Paquete {
+        let mut formulario = formulario_en_memoria(&[]);
+        formulario.decision = usuario;
+        Paquete {
+            id: "paquete".into(),
+            veredicto: veredicto(root, None, None, &[]),
+            formulario: Some(formulario),
+        }
+    }
+
+    /// Lote en memoria: `acuerdos` con la misma decisión, `desacuerdos` con otra, y `sin_root` con decisión
+    /// del usuario pero sin decisión de Root.
+    fn lote_decision(acuerdos: usize, desacuerdos: usize, sin_root: usize) -> Vec<Paquete> {
+        let mut lote = Vec::new();
+        for _ in 0..acuerdos {
+            lote.push(paquete_decision(
+                Some(Decision::Listo),
+                Some(Decision::Listo),
+            ));
+        }
+        for _ in 0..desacuerdos {
+            lote.push(paquete_decision(
+                Some(Decision::Listo),
+                Some(Decision::NoListo),
+            ));
+        }
+        for _ in 0..sin_root {
+            lote.push(paquete_decision(Some(Decision::Listo), None));
+        }
+        lote
+    }
+
+    #[test]
+    fn validez_decision_24_con_4_sin_root_17_acuerdos_cumple() {
+        let paquetes = lote_decision(17, 3, 4);
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.casos, 20);
+        assert_eq!(m.aciertos, Some(17));
+        assert_eq!(m.cumple, Some(true));
+        assert_eq!(avisos.len(), 1, "avisos: {avisos:?}");
+        assert!(
+            avisos[0].contains("4 paquetes con decisión del usuario y sin decisión de Root"),
+            "aviso: {}",
+            avisos[0]
+        );
+    }
+
+    #[test]
+    fn validez_decision_24_con_4_sin_root_16_acuerdos_no_cumple() {
+        let paquetes = lote_decision(16, 4, 4);
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.casos, 20);
+        assert_eq!(m.aciertos, Some(16));
+        assert_eq!(m.cumple, Some(false));
+    }
+
+    #[test]
+    fn validez_decision_24_decididos_con_20_acuerdos_cumple() {
+        let paquetes = lote_decision(20, 4, 0);
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.casos, 24);
+        assert_eq!(m.aciertos, Some(20));
+        assert_eq!(m.cumple, Some(true));
+        assert!(avisos.is_empty(), "avisos: {avisos:?}");
+    }
+
+    #[test]
+    fn validez_decision_24_decididos_con_19_acuerdos_no_cumple() {
+        let paquetes = lote_decision(19, 5, 0);
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.casos, 24);
+        assert_eq!(m.aciertos, Some(19));
+        assert_eq!(m.cumple, Some(false));
+        assert!(avisos.is_empty(), "avisos: {avisos:?}");
+    }
+
+    #[test]
+    fn validez_decision_sin_decision_y_sin_informe_quedan_fuera() {
+        let mut paquetes = lote_decision(6, 0, 0);
+        paquetes.push(paquete_decision(
+            Some(Decision::Listo),
+            Some(Decision::SinDecision),
+        ));
+        paquetes.push(paquete_decision(Some(Decision::Listo), None));
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.casos, 6);
+        assert_eq!(m.aciertos, Some(6));
+        assert_eq!(m.cumple, Some(true));
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("2 paquetes con decisión del usuario y sin decisión de Root")),
+            "avisos: {avisos:?}"
+        );
+    }
+
+    #[test]
+    fn validez_decision_5_decididos_con_5_acuerdos_no_cumple_y_avisa_minimo() {
+        let paquetes = lote_decision(5, 0, 0);
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.casos, 5);
+        assert_eq!(m.aciertos, Some(5));
+        assert_eq!(m.cumple, Some(false));
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("hay 5 paquetes decididos; el mínimo es 6")),
+            "avisos: {avisos:?}"
+        );
+    }
+
+    #[test]
+    fn validez_decision_6_sin_decision_de_root_queda_sin_medir() {
+        let paquetes = lote_decision(0, 0, 6);
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.valor, None);
+        assert_eq!(m.casos, 0);
+        assert_eq!(m.cumple, None);
+        assert_eq!(m.motivo.as_deref(), Some("Root no decidió ningún paquete"));
+    }
+
+    #[test]
+    fn validez_decision_sin_formularios_con_decision_queda_sin_medir() {
+        let mut paquetes = lote_decision(0, 0, 0);
+        for _ in 0..6 {
+            paquetes.push(paquete_decision(None, Some(Decision::Listo)));
+        }
+        paquetes.push(Paquete {
+            id: "sin-formulario".into(),
+            veredicto: veredicto(Some(Decision::Listo), None, None, &[]),
+            formulario: None,
+        });
+        let mut avisos = Vec::new();
+        let m = medir_decision(&paquetes, &mut avisos);
+        assert_eq!(m.valor, None);
+        assert_eq!(m.cumple, None);
+        assert_eq!(
+            m.motivo.as_deref(),
+            Some("ningún formulario tiene decisión")
+        );
     }
 
     #[test]
