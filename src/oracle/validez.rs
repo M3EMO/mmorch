@@ -2220,9 +2220,14 @@ fn io_infra(contexto: &str, e: &io::Error) -> ErrorOraculo {
 }
 
 /// Texto de los ítems del formulario: anclas como comentario y un `[[item]]` con su nivel vacío.
+/// Eficiencia no entra: el formulario a ciegas no la pide. Un formulario viejo que trae sus
+/// ítems igual se sigue leyendo (`parsear_formulario`).
 fn texto_formulario_items(rubricas: &[Rubrica]) -> String {
     let mut texto = String::new();
     for rubrica in rubricas {
+        if rubrica.id == Dimension::Eficiencia.clave() {
+            continue;
+        }
         for item in &rubrica.item {
             let bloquea = if item.bloquea { ", bloquea" } else { "" };
             texto += &format!("\n# {} (peso {}{bloquea})\n", item.id, item.peso);
@@ -3890,6 +3895,42 @@ fuente = "fixture"
                 resumen.archivo
             );
         }
+    }
+
+    #[test]
+    fn validez_texto_del_formulario_no_pide_eficiencia() {
+        let rubricas = crate::oracle::rubrica::cargar_embebidas().expect("rúbricas embebidas");
+        let texto = texto_formulario_items(&rubricas);
+        assert!(
+            !texto.contains("id = \"eficiencia."),
+            "el formulario no pide ítems de Eficiencia"
+        );
+        assert!(
+            !texto.contains("dimension = \"eficiencia\""),
+            "el formulario no pide Eficiencia"
+        );
+        assert!(texto.contains("seguridad.secretos"));
+        assert!(texto.contains("pruebas.mutacion"));
+    }
+
+    #[test]
+    fn validez_formulario_viejo_con_eficiencia_se_sigue_leyendo() {
+        let texto = "id = \"x\"\ndecision = \"listo\"\norden = \"\"\n\
+                     \n[[item]]\nid = \"eficiencia.tiempo\"\ndimension = \"eficiencia\"\nnivel = 2\n\
+                     \n[[item]]\nid = \"eficiencia.capacidad\"\ndimension = \"eficiencia\"\nnivel = \"\"\n";
+        let f = parsear_formulario(texto, "x").expect("formulario viejo sin error");
+        let tiempo = f
+            .items
+            .iter()
+            .find(|i| i.id == "eficiencia.tiempo")
+            .expect("ítem de tiempo");
+        assert_eq!(tiempo.nivel, Some(2));
+        let capacidad = f
+            .items
+            .iter()
+            .find(|i| i.id == "eficiencia.capacidad")
+            .expect("ítem de capacidad");
+        assert_eq!(capacidad.nivel, None);
     }
 
     #[test]
