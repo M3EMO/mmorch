@@ -23730,3 +23730,158 @@ El paso 16 de la vuelta 156 lo confirma con un par real.
 
 15. Seguir los pasos 16 a 19 de la vuelta 156. Antes de medir, exigir que no corra ningún armado, builder ni `r00t`.
 16. Seguir el paso 19 de la vuelta 154.
+
+## Vuelta 158 (2026-12-16): las 7 preguntas del lock y del armado, y la fecha del piloto de Eficiencia
+
+Fuentes: la vuelta 157, las últimas 25 líneas de `registro.md`, los dos informes y los guiones de `mineria-d5/` y `mineria-lentitud/`.
+Corrí dos guiones de solo lectura sobre los 167 candidatos del estrato: `medir-cfgtest-158.py` y `medir-cfgtest2-158.py`, en `orquestador/`.
+Del final usé solo conteos de `orquestador/` y `mineria-d5/`. No abrí `d5/` ni `home-d5/`. No corrí podman, r00t, Colab ni una API.
+
+### 1. Las 3 preguntas del lock
+
+**Ninguna pide una tarea.**
+
+**Pregunta 1: la regla de `#[cfg(test)] mod x;` queda como está.** De los 13 descartes, 12 son correctos y sobra 1.
+
+| Candidatos | Cantidad | Descartes correctos | Descartes que sobran |
+|---|---|---|---|
+| Descartados hoy | 13 | 12 | 1 (`rust-base64-d021c39ae7`) |
+| Sin tocar, que la regla descartaría | 22 | 18 | 4 (3 de `chrono` y 1 de `clap`) |
+
+- 11 de los 12 cambian la cantidad de `#[test]`. El otro cambia el cuerpo de un módulo de tests.
+- **El arreglo suma 1 par a los 60 armados.** No justifica otro builder.
+- **Si los 60 no alcanzan, el arreglo entra junto con un `--max` mayor.** La regla nueva cuenta solo un módulo con cuerpo (`mod x {`).
+
+**Pregunta 2: `elegir_lentos.py` no corre otra vez.** `es_prod` cambia la lista de archivos en 2 de los 167 candidatos. Los dos ya están descartados.
+Una corrida nueva podría sumar commits, pero quedan 94 candidatos sin tocar.
+
+**Pregunta 3: `lock.json` no registra por qué falló el método `indice`.** Ningún par de D5 rearmado hoy usó el respaldo.
+**Las 2 fallas del final no parecen del lock.** Los 18 pares tienen un `lock.json` de hoy con método `indice`. Ese archivo se escribe después del lock.
+La falla llega en un paso posterior del armado. Los 2 pares quedan como perdidos, y nadie lee su motivo.
+
+### 2. Las 4 preguntas del armado
+
+**Ninguna pide una tarea.**
+
+| Pregunta | Decisión | Motivo |
+|---|---|---|
+| 1. `inyectar_d5.py` y los `*.sin-config.diff` | Queda, sin paso manual | El problema no existe. `_escribir_par` borra la carpeta entera del par y la reemplaza (`inyectar_d5.py:660`). |
+| 2. Ataque de una fuente con perfil común | Queda | Hoy no hay ningún par de ataque, y solo salen del final. Ningún inyectado del final tiene perfil agregado. |
+| 3. Qué guardan los `*.sin-config.diff` | Queda | El rearmado parte de C^ y vuelve a aplicar el lock y el perfil. |
+| 4. Tareas y filas viejas de un excluido | Queda | La guarda frena la verificación, así que un par excluido por ella no pudo aprobar antes. |
+
+**La pregunta 2 tiene un caso vecino, por el lock.** `ataque_d5.py` aplica los diffs sobre C^, que puede no tener `Cargo.lock`.
+- Hasta 3 inyectados del final tienen `lock.json` y un diff que toca el lock. Si el sorteo elige uno, el diff puede no entrar.
+- El guion falla entonces con "verificación falló" y no escribe nada. No deja un dato malo.
+- **No hay tarea hoy.** Si sale ese mensaje, el orquestador llama al planner.
+
+### 3. El par del final con "otro cambio" en los dos lados
+
+**No pide nada.** Cambia configuración vigilada que no es un perfil agregado, así que el armado no tiene arreglo para él.
+- Verificado, la guarda lo frena en los dos lados y sale como "falla". Rearmado, sale como excluido. El efecto es el mismo.
+- No suma a los 45, y su lugar en la celda queda libre para otro par.
+- No hay que rearmarlo ni sumarlo a `--iguales`.
+
+El par distinto del ajuste es `quick-xml-7ca25266e9`. La vuelta 155 ya lo dio por perdido.
+
+### 4. El final puede quedar debajo de 41
+
+**La proyección de 48 de la vuelta 157 era alta.** No contó las cuotas por estrato. El estrato chico ya tiene 14 de sus 16 lugares.
+
+| Estrato | Aprobados | Lugares libres | Pendientes útiles, aproximados | Aprobados que espero |
+|---|---|---|---|---|
+| Chico | 14 de 16 | 2 | más de 19 | 2 |
+| Medio | 9 de 18 | 9 | 4 minados y 12 inyectados | cerca de 7 |
+| Grande | 6 de 19 | 13 | 2 minados y 4 inyectados | cerca de 3 |
+| **Total** | **29** | | | **cerca de 41** |
+
+- La cuenta supone 0,5 en inyectados y 0,3 en minados. Los pendientes salen de `repartir-final-n6.out` y de los rearmados de hoy.
+- **El techo es 46:** 2 del chico, 9 del medio y 6 del grande. La meta de 45 es poco probable con las cuotas de hoy.
+- **Llegar a 41 es casi una moneda al aire.** Desde 41, el corte permite 2 falsos positivos. Con 40, permite 1.
+
+**P161 queda preparada. No la pases antes de tener los conteos de esta corrida.** Va solo si el final termina con menos de 41.
+
+**P161. El final de D5 terminó con N pares válidos, menos de 41. ¿Cómo sigue?**
+
+- **a) Sumar pares chicos ya armados, por encima de la cuota del estrato.** *(recomendada)*
+  - Quedan cerca de 20. Diez pares más suman cerca de 4 aprobados, en una o dos horas de podman y 0 USD.
+  - El orden sigue la semilla, y Root todavía no juzgó ninguno. Por eso la suma no elige pares a favor de Root.
+  - El final queda con más bugs chicos. El informe da el recall por estrato.
+- **b) Cerrar con N pares.**
+  - No cuesta nada. El corte permite 1 falso positivo en lugar de 2, y Root puede fallar por un solo error.
+- **c) Minar repos nuevos para los estratos medio y grande.**
+  - Conserva las cuotas. Pide elegir, escribir Fichas y armar, más otras noches de podman.
+
+### 5. Cuándo corre el piloto de Eficiencia
+
+**Corre esta noche, si `noche-157` vacía la cola antes de las 23:30.** Si no, corre la noche del 17.
+- `noche-157` puede terminar cerca de las 22:00. Son 23 pares del ajuste y cerca de 25 del final, entre 4 y 10 min por par.
+- El piloto pide cerca de 8 h: 6 h de benchmarks y 2 h de Root. Los dos guiones frenan a las 08:00.
+- Las 6 h suponen que 1 de cada 3 candidatos tiene una marca que vale, a 15 min cada uno. Nadie midió esas cifras.
+- **Cortar no pierde trabajo.** `medir_marca.py` y `correr_root.py` retoman donde quedaron.
+
+**Los 60 pares alcanzan para empezar.** Vienen de 14 repos, y ninguno se cayó por el lock. El piloto usa solo los primeros que den 8 marcas.
+
+### 6. Preguntas para el usuario
+
+**No hay P163.** Todo cuesta 0 USD y respeta las respuestas anteriores.
+P161 espera los conteos del final. P162 espera las 24 notas del set gold, y hoy hay 5.
+
+### 7. La cola de podman
+
+| Turno | Tarea |
+|---|---|
+| 16, desde las 13:45 | 1. `noche-157`: 23 pares del ajuste y después el final, hasta las 07:00 |
+| 16, noche, si la cola queda vacía antes de las 23:30 | 2. Piloto de Eficiencia, hasta las 08:00 |
+| 17, día | 3. Lo que pida Graft |
+| 17, noche | 4. El ajuste D, si hace falta. Después, lo que falte del final o los pares de P161 |
+| 17, noche, o la siguiente | 5. Piloto de Eficiencia, si no corrió o no terminó |
+| Una o dos noches más | 6. El resto de Eficiencia, hasta 20 pares |
+| Después | 7. Seguridad, si P162 sale a |
+
+### 8. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan el ajuste, el final, 19 notas del usuario y el estrato de Eficiencia. |
+| 2. Graft | Ronda 2 terminada | 6 configuraciones tienen 3 filas válidas cada una. Falta leer su resultado. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 15, con Z17. |
+| 4. Cada criterio tiene su medición en el plan | **Depende de P162** | Falta la medición de Seguridad. |
+
+### 9. Pasos del orquestador
+
+**Ya:**
+
+1. Commitear esta vuelta. No hay briefs nuevos.
+2. Dejar correr `noche-157`. No editar `noche-157.sh` ni los guiones de `mineria-d5/` mientras corre.
+3. Mirar los `par exit` de `noche-157.out`. Un par cortado por tiempo sale con 124 o 137. Puede quedar sin filas, y `repartir` lo encola otra vez.
+   - Después de un corte, verificar con `podman ps` que no quedó su contenedor.
+   - **Con dos cortes en el final,** crear `verif-d5-pausa` y llamar al planner.
+
+**Cuando el ajuste termina (cerca de las 16:00):**
+
+4. Leer "relista sumada a verif.jsonl" y contar los aprobados del ajuste.
+   - **Con 15 o más,** seguir el paso 15 de la vuelta 154.
+   - **Con menos,** preparar D, como dice su paso 16. Armar sus pares el 17, de día, sin ninguna medición de Eficiencia en curso.
+
+**Cuando `noche-157` termina:**
+
+5. Anotar los conteos del final por celda.
+   - **Con 41 o más,** seguir el paso 19 de la vuelta 154. Con 45 se cumple la meta.
+   - **Con menos de 41 y la cola vacía,** pasar P161 al usuario, con N y los conteos por estrato.
+   - **Con la cola a medias,** seguir el final la noche del 17.
+
+**El piloto, con `noche-157` terminada y antes de las 23:30:**
+
+6. Verificar que no corre ningún armado, verificación, builder ni `r00t`, y que `podman ps` sale vacío. Avisar a Graft que podman está ocupado.
+   El candado de `mineria-lentitud/` no ve a `noche-157`, así que esta revisión es obligatoria.
+7. Correr `medir_marca.py --max 4`, y repetir hasta tener un par con marca que vale.
+8. Correr `correr_root.py --par <par>` con ese par. Exigir que `tiempo_tests` tenga razón en los dos casos. Sin eso, frenar y llamar al planner.
+9. Repetir `medir_marca.py --max 4` hasta tener 8 pares con marca que vale. Correr después `correr_root.py --piloto`.
+   Si Root excluye un par, sumar otra marca y repetir.
+10. Decidir con los 8 pares, como el paso 18 de la vuelta 156. **Con 3 lentitudes vistas o más,** seguir hasta 20. **Con 2 o menos,** frenar y llamar al planner.
+11. **Si los 60 pares dan menos de 20 marcas que valen,** llamar al planner antes de correr `armar_lentos.py` otra vez. Ahí entra el arreglo de la pregunta 1 del lock.
+
+**El set gold:**
+
+12. Con las 24 notas, seguir el paso 11 de la vuelta 157, con Z18. Pasar P162 recién entonces.
