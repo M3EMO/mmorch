@@ -515,7 +515,7 @@ Funciones que usa el código:
 
 - *Exactitud de orden*: fracción de pares donde Root pone `mejor` por encima de `peor`. Root compara primero la decisión (listo, no listo, bloqueado). A igual decisión compara el `global` si los dos lo tienen; si no, la completitud. Un empate o un par sin veredicto cuenta como fallo. Umbral 1,0: cumple solo si todos los pares quedan bien ordenados (desempate 44).
 - *Recall de defectos*: fracción de defectos con un hallazgo del veredicto en el mismo `archivo` y a ±3 líneas de `linea`. Umbral 0,8 (decisión 12).
-- *Acuerdo con el usuario*: `acuerdo_decision` cuenta los paquetes cuya decisión de Root coincide con la del formulario; cumple con 5 de 6 (decisión 13). `kappa_dimension` es el kappa de Cohen con pesos cuadráticos sobre los niveles 0 a 3, sumando los ítems de cada dimensión; cumple con 0,6 o más. `kappa_item` lo mide por ítem, sin umbral: un kappa bajo marca un ancla ambigua. `spearman` correlaciona el `orden` del formulario (1 es el mejor) con el orden de Root.
+- *Acuerdo con el usuario*: `acuerdo_decision` cuenta los paquetes cuya decisión de Root coincide con la del formulario. Entran los paquetes con decisión del usuario que Root también decidió (`bloqueado` es una decisión; `sin_decision` o sin informe no entran, y un aviso los cuenta). Cumple con 5 de cada 6 paquetes decididos y al menos 6 (decisión 13). `kappa_dimension` es el kappa de Cohen con pesos cuadráticos sobre los niveles 0 a 3, con un par por paquete y dimensión: el nivel del usuario es el promedio pesado de sus ítems (pesos de la rúbrica; deben cubrir dos tercios del peso) y el de Root es `3·valor` del puntaje, calibrado o no. Eficiencia no se mide con el set gold (P160 a). Cumple con 0,6 o más. `kappa_item` lo mide por ítem, sin Eficiencia y sin umbral: un kappa bajo marca un ancla ambigua. `spearman` correlaciona el `orden` del formulario (1 es el mejor) con el orden de Root.
 
 Un par, defecto o paquete que no tiene dato del usuario o de Root queda fuera de su métrica, y `avisos` lo cuenta. Un error del evaluador aborta la medición y no escribe `validez.json`.
 
@@ -524,7 +524,7 @@ Un par, defecto o paquete que no tiene dato del usuario o de Root queda fuera de
 - `repo/`: copia del repo sin los nombres `AGENTS.md`, `CLAUDE.md`, `sdlc.toml`, `.claude`, `.git`, `logs` y `target` en cualquier nivel; sin archivos `*.log` ni nombres que empiecen con `.ecc`; sin enlaces simbólicos. Estos nombres son los rastros de ECC, de SDLC, de git, de logs y de build. En cada `Cargo.toml` copiado, el armado borra `authors`, `repository` y `homepage` de `[package]` y de `[workspace.package]`, y lo reescribe siempre en TOML canónico, sin comentarios, aunque no tenga esas claves (desempate 20). Un `Cargo.toml` que no parsea queda igual y se anota en la lista.
 - `rastros-<id>.toml`: va en `$ROOT_HOME/validez/`, junto a `rastros.json`. Nunca está en `casos/ciego/`. Tiene `aparicion`, con `archivo`, `linea` y `palabra`. Cada aparición está en un archivo de texto del `repo/`. Las palabras son `ecc`, `sdlc`, `claude`, `haiku`, `sonnet` y `opus`. La búsqueda no distingue mayúsculas. Cuenta subcadenas: `opus2` y `recclamo` cuentan. Los binarios no se revisan. `avisos` lista lo que el armado no pudo revisar. Opus la revisa antes de entregar los paquetes (desempate 45).
 - `$ROOT_HOME/validez/rastros.json`: una lista con `id`, `archivo` (el `rastros-<id>.toml`, en la misma carpeta), `apariciones` y `avisos` de cada paquete. La salida de la CLI no muestra estos conteos: solo dice dónde está este archivo, y con `--json` el objeto no lleva `rastros` (desempate 18).
-- `formulario.toml`: `decision` (`listo`, `no_listo` o `bloqueado`), `orden` (posición entre los del lote; 1 es el mejor) y un `[[item]]` por ítem de rúbrica, con `nivel` de 0 a 3. Las anclas van como comentario. Sin rúbricas embebidas, el formulario lleva solo la decisión y el orden, y el comando avisa en stderr.
+- `formulario.toml`: `decision` (`listo`, `no_listo` o `bloqueado`), `orden` (posición entre los del lote; 1 es el mejor) y un `[[item]]` por ítem de rúbrica, salvo los de Eficiencia (se valida con commits reales), con `nivel` de 0 a 3. Un formulario viejo con ítems de Eficiencia se sigue leyendo. Las anclas van como comentario. Sin rúbricas embebidas, el formulario lleva solo la decisión y el orden, y el comando avisa en stderr.
 - El `id` tiene 8 caracteres hexadecimales y sale de un PRNG con la semilla (`--semilla`, o el reloj). Ningún `id` contiene el origen ni la tarea. Si `<dir>/ciego/` ya tiene contenido, el comando sale con `2`.
 
 Las rúbricas del formulario salen de `rubrica::cargar_embebidas()`, las mismas que usa Root.
@@ -5897,7 +5897,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
   "type": "object",
   "properties": {
     "acuerdo_decision": {
-      "description": "Paquetes con la misma `Decision` que el usuario. `cumple`: 5 de 6 (decisión 13).",
+      "description": "Paquetes con decisión del usuario que Root también decidió; coinciden las `Decision`. `cumple`: 5 de 6 de\nlos paquetes que Root decidió, con al menos 6 (decisión 13).",
       "$ref": "#/$defs/Metrica"
     },
     "avisos": {
@@ -5941,14 +5941,14 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       }
     },
     "kappa_dimension": {
-      "description": "Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. `cumple`: kappa >= 0,6.",
+      "description": "Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. Compara el nivel del usuario (promedio\npesado de sus ítems) con `3·valor` de Root, paquete a paquete; `casos` cuenta paquetes. Eficiencia sale sin\nmedir. `cumple`: kappa >= 0,6.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Kappa"
       }
     },
     "kappa_item": {
-      "description": "Una entrada por ítem de los formularios. Sin umbral: un kappa bajo marca un ancla ambigua.",
+      "description": "Una entrada por ítem de los formularios (diagnóstico, sin Eficiencia). Sin umbral: un kappa bajo marca un\nancla ambigua.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Kappa"
@@ -6370,11 +6370,11 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
       ]
     },
     "Kappa": {
-      "description": "Kappa de Cohen con pesos cuadráticos. `clave` es una dimensión (`seguridad`) o un ítem (`seguridad.secretos`).",
+      "description": "Kappa de Cohen con pesos cuadráticos. `clave` es una dimensión (`seguridad`) o un ítem (`seguridad.secretos`).\nEn una dimensión, cada par es (nivel del usuario, `3·valor` de Root), con el nivel del usuario como promedio\npesado de sus ítems. Eficiencia no se mide aquí.",
       "type": "object",
       "properties": {
         "casos": {
-          "description": "Pares de niveles (usuario, Root) que entraron al kappa.",
+          "description": "Pares de niveles (usuario, Root) que entraron al kappa. En una dimensión, cuenta paquetes.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
