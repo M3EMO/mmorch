@@ -23558,3 +23558,175 @@ P161 sigue reservada para el ajuste debajo de 15 o el final debajo de 41.
     **Con 2 o menos,** frenar y llamar al planner.
 19. Con 60 candidatos y de 10 a 19 pares, informar el kappa con su intervalo. Con menos de 10, llamar al planner.
 20. Seguir el paso 19 de la vuelta 154.
+
+## Vuelta 157 (2026-12-16): el lock con el índice a la fecha y las preguntas de dos informes
+
+Fuentes: la vuelta 156, las últimas 30 líneas de `registro.md`, `lock_d4.py`, `armar_d5.py`, `armar_lentos.py` y `medir_marca.py`.
+Leí los `lock-falla.json` del ajuste, el diff de `laptop/tarea-202` y los dos informes. Del final imprimí solo conteos.
+Corrí cargo contra un espejo local del índice, en `orquestador/sim-lock-157/`. No usé la red externa, podman, r00t, Colab ni una API.
+**Un aviso:** al mirar los procesos activos, vi otra vez el nombre de un par que se verificaba. No lo usé ni lo anoté.
+
+### 1. Por qué el lock sigue fallando
+
+**La vuelta 154 acertó la causa, pero su arreglo no alcanza.** Las retiradas bloquean el método principal. El respaldo después no logra bajar el lock de hoy.
+
+1. **El respaldo baja un crate por vez, y 3 rondas no alcanzan.** Cargo rechaza cada paso si un dependiente sigue en la versión de hoy.
+   - En `crossterm-0935196d5a-i` reproduje los mismos 9 pendientes. Con un paso más, `futures-util` bajó y arrastró a `futures-macro`.
+   - `futures-util` no aparece en `lock-falla.json`, porque `verificar` lo disculpa por "yank". Por eso la lista no mostraba la traba.
+2. **`_candidatas` esconde las retiradas que sirven.** `pin-project-lite` tiene sanas solo 2 versiones, hasta la 0.2.6. `tokio` pide la 0.2.11 o más.
+   `pin-project-lite` aparece en 10 de los 16 pares. En `crossterm-6af9116b6a-i` es el único pendiente.
+
+**Mezclar las retiradas con las sanas no alcanza.** Lo probé en ese mismo par y dejó 8 pendientes.
+
+### 2. Decisión 1: un método nuevo en `lock_d4`, con el índice a la fecha
+
+**El brief es `docs/builds/brief-lock-indice-157.md`.** Un registro local muestra el índice como era en T, con las retiradas habilitadas. Cargo resuelve todo de una vez.
+- El arreglo va en `lock_d4.py`, porque también lo usa el estrato de Eficiencia. El armado no cambia.
+- El método principal sigue primero, así que un par que ya se arma con él no cambia.
+- El chequeo contra T no se afloja.
+
+**En la prueba se armaron los locks de los 16 pares:**
+
+| Pares | Índice local | Qué vale la prueba |
+|---|---|---|
+| 4 | Completo | Lock real, sin paquetes posteriores a T |
+| 12 | Faltaban de 1 a 23 crates | Aproximación: esos crates entraron sin sus dependencias |
+
+**El lock es solo el primer paso del armado.** Después faltan el alcance y las tres vías, y ahí se puede caer algún par.
+
+**Cuántos pares recupera:**
+
+| Split | Fallan hoy | Estimo que arman | Aprobados que suman |
+|---|---|---|---|
+| Ajuste | 18: los 16 y 2 Fichas corregidas | de 15 a 18 | cerca de 4, con la tasa de 0,22 |
+| Final | 18 | de 14 a 18 | cerca de 7, con las tasas de la sección 3 |
+
+En el final, 17 de los 18 tienen `futures-*` o `pin-project-lite` entre los pendientes. Uno tiene además un pendiente sin fecha, que arregla el brief de la vuelta 155.
+
+### 3. Qué dicen los conteos de esta noche
+
+**El final va mejor que el ajuste: 13 aprobados de 29 verificados.** Los inyectados aprueban 12 de 24, y los minados 1 de 5.
+
+| Proyección del final | Aprobados |
+|---|---|
+| Con los 75 pendientes y sin arreglar el lock | cerca de 40 |
+| **Con el lock arreglado** | **cerca de 48, con un rango de 33 a 63** |
+
+La cuenta usa 0,5 en inyectados. En minados usa 0,18, que junta los dos splits.
+**El disparador de la vuelta 154 ya se cumplió, con 23 verificados más.** La proyección pasa de 41 solo con el arreglo del lock, así que no hay P161 hoy.
+
+**El ajuste termina cerca de 14, con un rango de 10 a 20.** Tiene 8 aprobados, 8 pendientes armados y 18 que esperan el lock.
+La opción D sigue preparada, con la misma regla: corre solo si esos pares no llegan a 15.
+
+### 4. Las 6 preguntas del informe 202
+
+**Las seis decisiones quedan, y no hace falta otra tarea.** Leí el diff de `validez.rs`, y coincide con el informe.
+
+| Pregunta | Por qué queda |
+|---|---|
+| 1. Los dos lados fijos | El kappa sale indefinido con su motivo. El aviso nombra un solo lado, y eso no cambia el resultado. |
+| 2. Aviso "sin nivel del usuario" | Cuenta más paquetes de lo justo, pero es solo un aviso. |
+| 3. Ítem repetido | La página guarda una nota por ítem. El paso 11 lo exige al pasar las notas. |
+| 4. `valor` con menos de 6 decididos | `cumple` en falso y el aviso evitan una lectura mala. |
+| 5. Aviso extra | Da más información y no decide nada. |
+| 6. Test de Eficiencia más estricto | Cubre el id y la dimensión, que es lo que el brief pedía. |
+
+### 5. Las 23 preguntas del estrato de Eficiencia
+
+**20 decisiones quedan como están. Las preguntas 5 y 6 quedan con un cambio, y la 20 pide una tarea.**
+
+| Pregunta | Decisión | Motivo |
+|---|---|---|
+| 1. Lugar de los clones | Queda | Los 12 clones nuevos ya están ahí. |
+| 2. Formato de `r00t.txt` | Queda | El archivo real trae ruta y hash. |
+| 3. Solo criterion | Queda | `divan` pide otro lector. Se suma solo si faltan pares. |
+| 4. `-p` en lugar de `[alcance]` | Queda | Es la forma de D4. Un archivo detrás de una feature sale sin regresión vista, y el piloto lo muestra. |
+| 5. Cargo fuera de podman | **Queda, con la regla corregida** | Resolver un lock no corre `build.rs` ni código del repo. El guion excluye la config propia y las dependencias de git. La regla pasa a ser: fuera de podman, solo git y la resolución del lock. |
+| 6. `lock_de` directo | **Queda, con el lock nuevo** | El arreglo de la sección 2 vive en `lock_de`, así que llega solo. |
+| 7. `SPEC.md` en los cuatro árboles | Queda | Evita una diferencia fuera de producción. |
+| 8. Qué árbol evalúa cada caso | Queda | Coincide con la tabla del brief. |
+| 9. Qué benchmark corre | Queda | Un benchmark de libtest no da `estimates.json`. |
+| 10. Respuesta faltante | Queda | Son 4 candidatos. El benchmark decide. |
+| 11. Las 08:00 | Queda | Coincide con el turno de noche. |
+| 12. "Otro proceso mide" | Queda | `medir_marca.py` busca un `r00t` ajeno solo al arrancar. El paso 15 exige la máquina quieta. |
+| 13. Tope de 5 en la marca | Queda | Ahorra podman. Se quita solo si faltan pares después de 60 candidatos. |
+| 14. Copia del repo | Queda | Es la forma de D4. |
+| 15. Pares excluidos | Queda | Ningún par sale por lo que dijo Root. |
+| 16. Qué acierta cada caso | Queda | La tolerancia cubre solo el redondeo de `f32`. |
+| 17. Piloto con menos de 8 | Queda | Sin 8 pares no hay decisión. |
+| 18. Bootstrap por pares | Queda | Es lo que pedía el brief. |
+| 19. Solo `HEAD` | Queda | Alcanza con 167 candidatos. |
+| 20. `tests.rs` como producción | **Tarea: Parte 2 del brief** | Ver abajo. |
+| 21. Extracción con `read-tree` | Queda | Un `export-ignore` escondería un benchmark. |
+| 22. `tope_lints` apagado | Queda | Si más de 3 pares del piloto no compilan, se rearman con el flag. |
+| 23. Hooks | Queda | El builder respondió lo que el hook pedía. |
+
+**La pregunta 20 esconde un defecto mayor.** El brief prometía tests iguales en los dos árboles, y no se cumple si F cambia tests dentro de `src/`.
+- Pasa en 30 de los 167 candidatos, y en 5 de los 29 pares armados.
+- En `httparse-24c723adc8`, F suma 10 tests. El árbol rápido corre más tests que el lento, y Root mide ese tiempo.
+
+**El lock también frena al estrato:** sacó 17 de los primeros 46 candidatos. No medí cuántos recupera el arreglo, pero el motivo de la falla es el mismo.
+
+**Las capas no piden una tarea.** Con `capas = []`, Root puede sumar hallazgos en Arquitectura, y el estrato lee solo Eficiencia (`perfiles/rust.rs:142`).
+El paso 16 de la vuelta 156 lo confirma con un par real.
+
+### 6. Preguntas para el usuario
+
+**No hay P163 hoy.** Todo cuesta 0 USD y respeta las respuestas anteriores. P161 y P162 siguen reservadas.
+
+### 7. La cola de podman
+
+| Turno | Tarea |
+|---|---|
+| 16, noche, hasta las 08:00 | 1. `noche-154b` sigue con el final |
+| 16, día | 2. Graft, ronda 2. La suite de la 202, en un hueco |
+| 16, noche | 3. Ajuste: los pendientes y los rearmados. Cerca de 3 h, a 7 min por par. Después, el final |
+| 17, noche, y las que sigan | 4. El ajuste D, si hace falta, y el final |
+| Primera noche después de D5 | 5. Piloto de Eficiencia |
+| Después | 6. El resto de Eficiencia, y Seguridad si P162 sale a |
+
+### 8. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan el ajuste, el final, las notas del usuario, la mezcla de la 202 y el estrato de Eficiencia. |
+| 2. Graft | Sigue como en la vuelta 154 | La ronda 2 corre el 16, de día. |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 15, con Z17. |
+| 4. Cada criterio tiene su medición en el plan | **Depende de P162** | Falta la medición de Seguridad. |
+
+### 9. Pasos del orquestador
+
+**Ya:**
+
+1. Commitear esta vuelta y `docs/builds/brief-lock-indice-157.md`.
+2. Dejar correr `noche-154b`. Frenar `armar_lentos.py`: sus pares se arman otra vez en el paso 8.
+
+**El 16, desde las 08:00, sin podman:**
+
+3. Verificar que no corre `armar_d5.py`, `verificar_d5.py` ni `armar_lentos.py`.
+4. Lanzar el builder por cupo con `brief-lock-indice-157.md`, como `builder-lock-d5.sh`. Leer su informe, y exigir las tres autopruebas en 0.
+5. Lanzar después el builder de `brief-armado-d5-155.md`. **Nunca los dos a la vez:** editan `lock_d4.py`. Seguir los pasos 5 a 8 de la vuelta 155.
+6. Rearmar con `--lock-fechado` los 18 pares del ajuste que tienen `lock-falla.json`.
+   **Con menos de 12 armados,** leer sus `lock-falla.json` y llamar al planner.
+7. Rearmar los 18 del final que fallan por lock. Imprimir solo el total.
+8. En `mineria-lentitud/`, mover `pares/`, `home-lentitud/oraculos/` y `descartados.jsonl` a nombres con `.v-157`.
+   Correr otra vez `armar_lentos.py --max 60`. Anotar los motivos de descarte.
+
+**La Tarea 202:**
+
+9. Correr la suite con podman en un hueco de Graft. Comparar `r00t esquema fila` con Z17, y exigir un diff vacío.
+10. Mezclar la 202 como Z18 y compilar su binario. Z18 solo corre el `validar` del set gold.
+11. Con las 24 notas, seguir los pasos 8 a 10 de la vuelta 156. Exigir un solo nivel por ítem en cada `formulario.toml`.
+
+**El 16, de noche, con podman:**
+
+12. Verificar el ajuste: los 8 pendientes y los pares de los pasos 5 y 6. Usar un archivo de relista, como `noche-154b`.
+    Cinco de los 18 ya tienen filas en `verif.jsonl`, y `repartir` no los encola.
+13. Seguir con el final hasta la mañana. Anotar solo conteos.
+14. **Con 15 o más en el ajuste,** seguir el paso 15 de la vuelta 154. **Con menos,** hacer D, como dice su paso 16.
+    Proyectar el final otra vez. **Con menos de 41,** llamar al planner, para P161.
+
+**El estrato de Eficiencia, con la cola de D5 vacía:**
+
+15. Seguir los pasos 16 a 19 de la vuelta 156. Antes de medir, exigir que no corra ningún armado, builder ni `r00t`.
+16. Seguir el paso 19 de la vuelta 154.
