@@ -44,9 +44,8 @@ const ARCHIVO_FORMULARIO: &str = "formulario.toml";
 const CARPETA_REPO: &str = "repo";
 const ARCHIVO_ORDEN: &str = "orden.toml";
 const ARCHIVO_DEFECTOS: &str = "defectos.toml";
-/// Niveles de la rúbrica: 0 a 3, cuatro categorías para el kappa.
+/// Nivel más alto de la rúbrica: los niveles van de 0 a 3.
 const NIVEL_MAXIMO: u8 = 3;
-const NIVELES: usize = 4;
 
 /// Una medida de validez. Sin casos válidos, `valor` es `None` y `motivo` dice por qué.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -69,11 +68,13 @@ pub struct Metrica {
 }
 
 /// Kappa de Cohen con pesos cuadráticos. `clave` es una dimensión (`seguridad`) o un ítem (`seguridad.secretos`).
+/// En una dimensión, cada par es (nivel del usuario, `3·valor` de Root), con el nivel del usuario como promedio
+/// pesado de sus ítems. Eficiencia no se mide aquí.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Kappa {
     pub clave: String,
     pub valor: Option<f32>,
-    /// Pares de niveles (usuario, Root) que entraron al kappa.
+    /// Pares de niveles (usuario, Root) que entraron al kappa. En una dimensión, cuenta paquetes.
     pub casos: u32,
     /// Umbral de la dimensión (0,6). `None` en los ítems, que solo son diagnóstico de anclas.
     #[serde(default)]
@@ -112,9 +113,12 @@ pub struct Validez {
     pub defectos: Vec<DetalleDefecto>,
     /// Paquetes con la misma `Decision` que el usuario. `cumple`: 5 de 6 (decisión 13).
     pub acuerdo_decision: Metrica,
-    /// Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. `cumple`: kappa >= 0,6.
+    /// Una entrada por dimensión, en el orden de `TODAS_LAS_DIMENSIONES`. Compara el nivel del usuario (promedio
+    /// pesado de sus ítems) con `3·valor` de Root, paquete a paquete; `casos` cuenta paquetes. Eficiencia sale sin
+    /// medir. `cumple`: kappa >= 0,6.
     pub kappa_dimension: Vec<Kappa>,
-    /// Una entrada por ítem de los formularios. Sin umbral: un kappa bajo marca un ancla ambigua.
+    /// Una entrada por ítem de los formularios (diagnóstico, sin Eficiencia). Sin umbral: un kappa bajo marca un
+    /// ancla ambigua.
     pub kappa_item: Vec<Kappa>,
     /// Spearman entre el `orden` de los formularios y el orden de Root. Sin umbral.
     pub spearman: Metrica,
@@ -494,7 +498,9 @@ fn validar_nucleo(
                 )
             }
             Some(paquetes) => {
-                let (dimension, item) = medir_kappas(&paquetes, &mut avisos);
+                let rubricas = rubrica::cargar_embebidas()
+                    .map_err(|e| ErrorOraculo::Infra(format!("rúbricas embebidas: {e}")))?;
+                let (dimension, item) = medir_kappas(&paquetes, &rubricas, &mut avisos);
                 (
                     medir_decision(&paquetes, &mut avisos),
                     dimension,
@@ -690,31 +696,27 @@ pub fn semilla_del_reloj() -> u64 {
         .map_or(0, |d| d.as_nanos() as u64)
 }
 
-/// Kappa ponderado (pesos cuadráticos sobre los niveles 0 a 3) de pares (usuario, Root).
-/// `Err` con el motivo si no hay pares o si los niveles no varían (kappa indefinido).
-fn kappa_ponderado(pares: &[(u8, u8)]) -> Result<f64, &'static str> {
+/// Kappa ponderado (pesos cuadráticos sobre los niveles 0 a 3) de pares (usuario, Root). Los niveles no se
+/// redondean: un nivel promediado (2,5) entra como 2,5. `Err` con el motivo si no hay pares, si un nivel
+/// queda fuera de 0 a 3 (o no es finito), o si los niveles no varían (kappa indefinido).
+fn kappa_ponderado(pares: &[(f64, f64)]) -> Result<f64, &'static str> {
     if pares.is_empty() {
         return Err("sin pares de niveles");
     }
+    let nivel_valido = |x: f64| x.is_finite() && (0.0..=f64::from(NIVEL_MAXIMO)).contains(&x);
     if pares
         .iter()
-        .any(|&(u, r)| u > NIVEL_MAXIMO || r > NIVEL_MAXIMO)
+        .any(|&(u, r)| !nivel_valido(u) || !nivel_valido(r))
     {
         return Err("hay un nivel fuera de 0 a 3");
     }
     let n = pares.len() as f64;
-    let mut a = [0.0_f64; NIVELES];
-    let mut b = [0.0_f64; NIVELES];
-    let mut observado = 0.0;
-    for &(usuario, root) in pares {
-        a[usize::from(usuario)] += 1.0;
-        b[usize::from(root)] += 1.0;
-        observado += peso(usuario, root);
-    }
+    let observado: f64 = pares.iter().map(|&(u, r)| peso(u, r)).sum();
+    // Esperado: promedio sobre todas las combinaciones de un nivel del usuario y uno de Root.
     let mut esperado = 0.0;
-    for (i, ai) in a.iter().enumerate() {
-        for (j, bj) in b.iter().enumerate() {
-            esperado += peso(i as u8, j as u8) * ai * bj;
+    for &(u, _) in pares {
+        for &(_, r) in pares {
+            esperado += peso(u, r);
         }
     }
     let desacuerdo_observado = observado / n;
@@ -726,8 +728,8 @@ fn kappa_ponderado(pares: &[(u8, u8)]) -> Result<f64, &'static str> {
 }
 
 /// Peso de desacuerdo cuadrático: (diferencia / 3)^2 con niveles de 0 a 3.
-fn peso(usuario: u8, root: u8) -> f64 {
-    let d = f64::from(usuario.abs_diff(root)) / f64::from(NIVEL_MAXIMO);
+fn peso(usuario: f64, root: f64) -> f64 {
+    let d = (usuario - root).abs() / f64::from(NIVEL_MAXIMO);
     d * d
 }
 
@@ -805,6 +807,43 @@ fn nivel_de(v: &Veredicto, item: &str) -> Option<u8> {
         .flat_map(|p| p.items.iter())
         .find(|n| n.item == item)
         .map(|n| n.nivel)
+}
+
+/// Nivel del usuario en `dimension`: promedio pesado de sus ítems con nivel, con los pesos de la rúbrica
+/// embebida (suma sobre todas las rúbricas con el id de la dimensión). Los ítems con nivel deben cubrir dos
+/// tercios del peso total; si no, `None`. Los ítems del formulario fuera de la rúbrica no cuentan.
+fn nivel_del_usuario(f: &Formulario, dimension: Dimension, rubricas: &[Rubrica]) -> Option<f64> {
+    let clave = dimension.clave();
+    let items: Vec<(&str, u32)> = rubricas
+        .iter()
+        .filter(|r| r.id == clave)
+        .flat_map(|r| r.item.iter())
+        .map(|it| (it.id.as_str(), u32::from(it.peso)))
+        .collect();
+    let total: u32 = items.iter().map(|(_, peso)| peso).sum();
+    let mut suma = 0.0;
+    let mut medido: u32 = 0;
+    for (id, peso) in &items {
+        let nivel = f.items.iter().find(|i| i.id == *id).and_then(|i| i.nivel);
+        if let Some(nivel) = nivel {
+            suma += f64::from(*peso) * f64::from(nivel);
+            medido += peso;
+        }
+    }
+    if medido == 0 || !super::cubre_dos_tercios(medido, total) {
+        return None;
+    }
+    Some(suma / f64::from(medido))
+}
+
+/// Nivel de Root en `dimension`: 3 veces el valor del puntaje (0 a 1). `None` sin puntaje o sin valor. No mira
+/// `calibrada`.
+fn nivel_de_root(v: &Veredicto, dimension: Dimension) -> Option<f64> {
+    let puntaje = v.puntajes.iter().find(|p| p.dimension == dimension)?;
+    if puntaje.sin_valor() {
+        return None;
+    }
+    Some(f64::from(NIVEL_MAXIMO) * f64::from(puntaje.valor))
 }
 
 /// Decide si Root pone `mejor` por encima de `peor`, y con qué criterio. Primero la decisión; a igual
@@ -1122,7 +1161,7 @@ impl Kappa {
         }
     }
 
-    fn de_pares(clave: &str, pares: &[(u8, u8)], umbral: Option<f32>) -> Kappa {
+    fn de_pares(clave: &str, pares: &[(f64, f64)], umbral: Option<f32>) -> Kappa {
         match kappa_ponderado(pares) {
             Ok(k) => Kappa {
                 clave: clave.to_string(),
@@ -1859,15 +1898,29 @@ fn medir_decision(paquetes: &[Paquete], avisos: &mut Vec<String>) -> Metrica {
     }
 }
 
-/// Kappa por ítem y por dimensión. Un par entra solo si el usuario y Root dan nivel al ítem.
-fn medir_kappas(paquetes: &[Paquete], avisos: &mut Vec<String>) -> (Vec<Kappa>, Vec<Kappa>) {
-    let mut por_item: BTreeMap<String, (Dimension, Vec<(u8, u8)>)> = BTreeMap::new();
+/// Motivo fijo del kappa de Eficiencia: esa dimensión se valida con commits reales, no con el set gold.
+const MOTIVO_EFICIENCIA: &str =
+    "Eficiencia se valida con commits reales, no con el set gold (P160 a)";
+
+/// Kappa por dimensión y por ítem (diagnóstico). Por dimensión, un paquete entra si el usuario da nivel a la
+/// dimensión y Root tiene valor en ella. Por ítem, un par entra si el usuario y Root dan nivel al ítem.
+/// Eficiencia no entra en ninguno de los dos.
+fn medir_kappas(
+    paquetes: &[Paquete],
+    rubricas: &[Rubrica],
+    avisos: &mut Vec<String>,
+) -> (Vec<Kappa>, Vec<Kappa>) {
+    let mut por_item: BTreeMap<String, (Dimension, Vec<(f64, f64)>)> = BTreeMap::new();
     for p in paquetes {
         let Some(f) = &p.formulario else {
             continue;
         };
         let (mut sin_usuario, mut sin_root) = (0, 0);
-        for it in &f.items {
+        for it in f
+            .items
+            .iter()
+            .filter(|it| it.dimension != Dimension::Eficiencia)
+        {
             let entrada = por_item
                 .entry(it.id.clone())
                 .or_insert_with(|| (it.dimension, Vec::new()));
@@ -1879,7 +1932,9 @@ fn medir_kappas(paquetes: &[Paquete], avisos: &mut Vec<String>) -> (Vec<Kappa>, 
                 sin_root += 1;
                 continue;
             };
-            entrada.1.push((nivel_usuario, nivel_root));
+            entrada
+                .1
+                .push((f64::from(nivel_usuario), f64::from(nivel_root)));
         }
         if sin_usuario > 0 {
             avisos.push(format!(
@@ -1900,24 +1955,65 @@ fn medir_kappas(paquetes: &[Paquete], avisos: &mut Vec<String>) -> (Vec<Kappa>, 
         .collect();
     let dimensiones = TODAS_LAS_DIMENSIONES
         .iter()
-        .map(|&dim| {
-            let hay_items = por_item.values().any(|(d, _)| *d == dim);
-            if !hay_items {
-                return Kappa::sin_medir(
-                    dim.clave(),
-                    Some(UMBRAL_KAPPA),
-                    "ningún formulario tiene ítems de esta dimensión",
-                );
-            }
-            let pares: Vec<(u8, u8)> = por_item
-                .values()
-                .filter(|(d, _)| *d == dim)
-                .flat_map(|(_, p)| p.iter().copied())
-                .collect();
-            Kappa::de_pares(dim.clave(), &pares, Some(UMBRAL_KAPPA))
-        })
+        .map(|&dim| kappa_de_dimension(dim, paquetes, rubricas, avisos))
         .collect();
     (dimensiones, items)
+}
+
+/// Kappa de una dimensión: un par por paquete con formulario si el usuario da nivel a la dimensión
+/// (`nivel_del_usuario`) y Root tiene valor en ella (`nivel_de_root`). Eficiencia sale sin medir. Con dos o más
+/// pares, avisa si un lado no varía: el kappa no puede pasar de 0.
+fn kappa_de_dimension(
+    dim: Dimension,
+    paquetes: &[Paquete],
+    rubricas: &[Rubrica],
+    avisos: &mut Vec<String>,
+) -> Kappa {
+    if dim == Dimension::Eficiencia {
+        return Kappa::sin_medir(dim.clave(), Some(UMBRAL_KAPPA), MOTIVO_EFICIENCIA);
+    }
+    let mut pares = Vec::new();
+    let (mut sin_usuario, mut sin_root) = (0, 0);
+    let mut hay_nivel = false;
+    for p in paquetes {
+        let Some(f) = &p.formulario else {
+            continue;
+        };
+        hay_nivel |= f
+            .items
+            .iter()
+            .any(|i| i.dimension == dim && i.nivel.is_some());
+        let usuario = nivel_del_usuario(f, dim, rubricas);
+        let root = nivel_de_root(&p.veredicto, dim);
+        if usuario.is_none() {
+            sin_usuario += 1;
+        }
+        if root.is_none() {
+            sin_root += 1;
+        }
+        if let (Some(u), Some(r)) = (usuario, root) {
+            pares.push((u, r));
+        }
+    }
+    if hay_nivel && (sin_usuario > 0 || sin_root > 0) {
+        avisos.push(format!(
+            "kappa {}: {sin_usuario} paquetes sin nivel del usuario, {sin_root} sin valor de Root",
+            dim.clave()
+        ));
+    }
+    if pares.len() >= 2 {
+        let usuario_fijo = pares.iter().all(|(u, _)| *u == pares[0].0);
+        let root_fijo = pares.iter().all(|(_, r)| *r == pares[0].1);
+        if usuario_fijo || root_fijo {
+            let quien = if usuario_fijo { "el usuario" } else { "Root" };
+            avisos.push(format!(
+                "kappa {}: {quien} da el mismo nivel en los {} paquetes; el kappa no puede pasar de 0",
+                dim.clave(),
+                pares.len()
+            ));
+        }
+    }
+    Kappa::de_pares(dim.clave(), &pares, Some(UMBRAL_KAPPA))
 }
 
 /// Spearman entre el `orden` del usuario (1 es el mejor) y el orden de Root. Root ordena por decisión y
@@ -2904,7 +3000,14 @@ fuente = "fixture"
 
     #[test]
     fn validez_kappa_niveles_iguales_dan_1() {
-        let pares = [(0, 0), (1, 1), (2, 2), (3, 3), (2, 2), (1, 1)];
+        let pares = [
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (2.0, 2.0),
+            (3.0, 3.0),
+            (2.0, 2.0),
+            (1.0, 1.0),
+        ];
         let k = kappa_ponderado(&pares).expect("kappa definido");
         assert!((k - 1.0).abs() < 1e-9, "kappa {k}");
     }
@@ -2916,14 +3019,375 @@ fuente = "fixture"
         // Marginales: a = [1,1,1,1] (usuario), b = [1,0,2,1] (Root).
         // Esperado: sum d(i,j) a_i b_j = 40/9, D_e = (40/9) / 16 = 5/18.
         // kappa = 1 - D_o / D_e = 1 - (1/36) / (5/18) = 1 - 1/10 = 0,9.
-        let k = kappa_ponderado(&[(0, 0), (1, 2), (2, 2), (3, 3)]).expect("kappa definido");
+        let k = kappa_ponderado(&[(0.0, 0.0), (1.0, 2.0), (2.0, 2.0), (3.0, 3.0)])
+            .expect("kappa definido");
         assert!((k - 0.9).abs() < 1e-9, "kappa {k}");
     }
 
     #[test]
     fn validez_kappa_sin_variacion_queda_sin_medir() {
-        assert!(kappa_ponderado(&[(2, 2), (2, 2), (2, 2)]).is_err());
+        assert!(kappa_ponderado(&[(2.0, 2.0), (2.0, 2.0), (2.0, 2.0)]).is_err());
         assert!(kappa_ponderado(&[]).is_err());
+    }
+
+    #[test]
+    fn validez_kappa_niveles_fraccionarios_dan_36_37() {
+        // Pares (usuario, Root): (0;0), (1,5;2), (3;3). N = 3.
+        // Observado: solo (1,5;2) discrepa, d = 0,5/3, D_o = (1/36) / 3 = 1/108.
+        // Esperado: sobre las 9 combinaciones usuario-Root, sum d^2 = 111/36, D_e = (111/36) / 9 = 111/324.
+        // kappa = 1 - (1/108) / (111/324) = 1 - 1/37 = 36/37.
+        let k = kappa_ponderado(&[(0.0, 0.0), (1.5, 2.0), (3.0, 3.0)]).expect("kappa definido");
+        assert!((k - 36.0 / 37.0).abs() < 1e-9, "kappa {k}");
+    }
+
+    #[test]
+    fn validez_kappa_nivel_fuera_de_0_a_3_da_error() {
+        let error = Err("hay un nivel fuera de 0 a 3");
+        assert_eq!(kappa_ponderado(&[(3.1, 3.0)]), error);
+        assert_eq!(kappa_ponderado(&[(1.0, -0.5)]), error);
+        assert_eq!(kappa_ponderado(&[(f64::NAN, 3.0)]), error);
+        assert_eq!(kappa_ponderado(&[(2.0, f64::INFINITY)]), error);
+    }
+
+    /// Formulario armado en memoria: `(id del ítem, nivel)`. Todos los ítems son de seguridad.
+    fn formulario_en_memoria(niveles: &[(&str, Option<u8>)]) -> Formulario {
+        Formulario {
+            decision: None,
+            orden: None,
+            items: niveles
+                .iter()
+                .map(|(id, nivel)| ItemFormulario {
+                    id: (*id).to_string(),
+                    dimension: Dimension::Seguridad,
+                    nivel: *nivel,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn validez_nivel_del_usuario_seguridad_pondera_por_peso() {
+        // Pesos reales de seguridad: secretos 3, dependencias 3, pánico 2, unsafe 1 (suman 9).
+        // (3·3 + 3·3 + 0·2 + 3·1) / 9 = 21/9. El ítem ajeno a la rúbrica no cuenta.
+        let f = formulario_en_memoria(&[
+            ("seguridad.secretos", Some(3)),
+            ("seguridad.dependencias", Some(3)),
+            ("seguridad.panico_en_entrada", Some(0)),
+            ("seguridad.unsafe", Some(3)),
+            ("seguridad.inventado", Some(0)),
+        ]);
+        let rubricas = crate::oracle::rubrica::cargar_embebidas().expect("rúbricas embebidas");
+        let n = nivel_del_usuario(&f, Dimension::Seguridad, &rubricas).expect("hay nivel");
+        assert!((n - 21.0 / 9.0).abs() < 1e-9, "nivel {n}");
+    }
+
+    #[test]
+    fn validez_nivel_del_usuario_sin_panico_da_3() {
+        // Sin pánico quedan secretos 3, dependencias 3 y unsafe 3: cobertura 7 de 9, promedio 3.
+        let f = formulario_en_memoria(&[
+            ("seguridad.secretos", Some(3)),
+            ("seguridad.dependencias", Some(3)),
+            ("seguridad.unsafe", Some(3)),
+        ]);
+        let rubricas = crate::oracle::rubrica::cargar_embebidas().expect("rúbricas embebidas");
+        let n = nivel_del_usuario(&f, Dimension::Seguridad, &rubricas).expect("hay nivel");
+        assert!((n - 3.0).abs() < 1e-9, "nivel {n}");
+    }
+
+    #[test]
+    fn validez_nivel_del_usuario_cobertura_de_dos_tercios_decide() {
+        let rubricas = crate::oracle::rubrica::cargar_embebidas().expect("rúbricas embebidas");
+        // Sin secretos: dependencias 3 y pánico 2 con nivel, unsafe 1 con nivel: 6 de 9 llega a dos tercios.
+        let sin_secretos = formulario_en_memoria(&[
+            ("seguridad.dependencias", Some(3)),
+            ("seguridad.panico_en_entrada", Some(0)),
+            ("seguridad.unsafe", Some(3)),
+        ]);
+        let n = nivel_del_usuario(&sin_secretos, Dimension::Seguridad, &rubricas);
+        assert!(n.is_some_and(|x| (x - 2.0).abs() < 1e-9), "nivel {n:?}");
+        // Sin secretos ni unsafe: 5 de 9 no llega a dos tercios.
+        let sin_dos = formulario_en_memoria(&[
+            ("seguridad.dependencias", Some(3)),
+            ("seguridad.panico_en_entrada", Some(0)),
+        ]);
+        assert_eq!(
+            nivel_del_usuario(&sin_dos, Dimension::Seguridad, &rubricas),
+            None
+        );
+    }
+
+    #[test]
+    fn validez_nivel_del_usuario_sin_rubrica_o_sin_niveles_da_none() {
+        let rubricas = crate::oracle::rubrica::cargar_embebidas().expect("rúbricas embebidas");
+        let con_niveles = formulario_en_memoria(&[("seguridad.secretos", Some(3))]);
+        assert_eq!(
+            nivel_del_usuario(&con_niveles, Dimension::Seguridad, &[]),
+            None
+        );
+        let sin_niveles = formulario_en_memoria(&[("seguridad.secretos", None)]);
+        assert_eq!(
+            nivel_del_usuario(&sin_niveles, Dimension::Seguridad, &rubricas),
+            None
+        );
+    }
+
+    /// Puntaje de seguridad con `valor` y sin calibrar, sin ítems.
+    fn seguridad_sin_calibrar(valor: f32) -> Puntaje {
+        Puntaje {
+            calibrada: false,
+            ..puntaje(Dimension::Seguridad, valor, Vec::new())
+        }
+    }
+
+    #[test]
+    fn validez_nivel_de_root_es_3_veces_el_valor_sin_mirar_calibrada() {
+        let v = Veredicto {
+            puntajes: vec![seguridad_sin_calibrar(0.5)],
+            ..Veredicto::default()
+        };
+        assert_eq!(nivel_de_root(&v, Dimension::Seguridad), Some(1.5));
+    }
+
+    #[test]
+    fn validez_nivel_de_root_sin_valor_o_sin_puntaje_da_none() {
+        let sin_veredicto = Veredicto {
+            puntajes: vec![Puntaje {
+                sin_veredicto: Some("sin sonda".into()),
+                ..seguridad_sin_calibrar(0.0)
+            }],
+            ..Veredicto::default()
+        };
+        assert_eq!(nivel_de_root(&sin_veredicto, Dimension::Seguridad), None);
+        let no_aplica = Veredicto {
+            puntajes: vec![puntaje_no_aplica(Dimension::Seguridad)],
+            ..Veredicto::default()
+        };
+        assert_eq!(nivel_de_root(&no_aplica, Dimension::Seguridad), None);
+        assert_eq!(
+            nivel_de_root(&Veredicto::default(), Dimension::Seguridad),
+            None
+        );
+    }
+
+    /// Escribe `formulario.toml` con ítems crudos: `(id, dimensión, nivel en TOML)`.
+    fn formulario_con_items(casos: &Path, id: &str, items: &[(&str, &str, &str)]) {
+        let mut texto = format!("id = \"{id}\"\ndecision = \"listo\"\norden = \"\"\n");
+        for (item, dimension, nivel) in items {
+            texto += &format!(
+                "\n[[item]]\nid = \"{item}\"\ndimension = \"{dimension}\"\nnivel = {nivel}\n"
+            );
+        }
+        escribir(
+            &casos.join("ciego").join(id).join("formulario.toml"),
+            &texto,
+        );
+    }
+
+    /// Los cuatro ítems de seguridad de la rúbrica embebida, todos con el mismo `nivel` en TOML.
+    fn cuatro_de_seguridad(nivel: &str) -> [(&str, &str, &str); 4] {
+        [
+            ("seguridad.secretos", "seguridad", nivel),
+            ("seguridad.dependencias", "seguridad", nivel),
+            ("seguridad.panico_en_entrada", "seguridad", nivel),
+            ("seguridad.unsafe", "seguridad", nivel),
+        ]
+    }
+
+    #[test]
+    fn validez_kappa_seguridad_mide_con_los_cuatro_items_y_puntaje_sin_items() {
+        let dir = TempDir::new().expect("temporal");
+        let (casos, ids) = preparar_seis(dir.path());
+        // Nivel del usuario por paquete (los cuatro ítems igual) y valor de Root: 3·valor es el nivel de Root.
+        let niveles = [0, 1, 2, 3, 1, 2];
+        let valores = [0.0_f32, 0.3, 0.7, 1.0, 0.6, 0.6];
+        let mut mapa = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            let nivel = niveles[i].to_string();
+            formulario_con_items(&casos, id, &cuatro_de_seguridad(&nivel));
+            mapa.push(clave(
+                &clave_de_ciego(id),
+                veredicto_con(
+                    Decision::Listo,
+                    0.5,
+                    vec![seguridad_sin_calibrar(valores[i])],
+                ),
+            ));
+        }
+        let v = validar_con(&casos, &falso(mapa)).expect("mide");
+        let seguridad = kappa_de(&v.kappa_dimension, "seguridad");
+        assert_eq!(seguridad.casos, 6, "los seis paquetes entran");
+        assert!(seguridad.valor.is_some(), "motivo: {:?}", seguridad.motivo);
+        assert_eq!(seguridad.motivo, None);
+    }
+
+    #[test]
+    fn validez_eficiencia_sale_sin_medir_aunque_haya_niveles() {
+        let dir = TempDir::new().expect("temporal");
+        let (casos, ids) = preparar_seis(dir.path());
+        let mut mapa = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            let nivel = (i % 4).to_string();
+            formulario_con_items(
+                &casos,
+                id,
+                &[("eficiencia.tiempo", "eficiencia", nivel.as_str())],
+            );
+            mapa.push(clave(
+                &clave_de_ciego(id),
+                veredicto(
+                    Some(Decision::Listo),
+                    None,
+                    None,
+                    &[("eficiencia.tiempo", (i % 4) as u8)],
+                ),
+            ));
+        }
+        let v = validar_con(&casos, &falso(mapa)).expect("mide");
+        let eficiencia = kappa_de(&v.kappa_dimension, "eficiencia");
+        assert_eq!(eficiencia.valor, None);
+        assert_eq!(
+            eficiencia.motivo.as_deref(),
+            Some("Eficiencia se valida con commits reales, no con el set gold (P160 a)")
+        );
+        assert!(
+            v.kappa_item
+                .iter()
+                .all(|k| !k.clave.starts_with("eficiencia.")),
+            "los ítems de eficiencia no entran al kappa por ítem"
+        );
+        assert!(
+            v.avisos.iter().all(|a| !a.contains("eficiencia")),
+            "eficiencia no genera avisos: {:?}",
+            v.avisos
+        );
+    }
+
+    #[test]
+    fn validez_kappa_root_con_mismo_nivel_avisa_y_da_cero() {
+        let dir = TempDir::new().expect("temporal");
+        let (casos, ids) = preparar_seis(dir.path());
+        // Usuario 1, 2 y 3 con Root siempre en 3 (valor 1): tres pares, sin variación de Root.
+        let mut mapa = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            if i < 3 {
+                let nivel = (i + 1).to_string();
+                formulario_con_items(&casos, id, &cuatro_de_seguridad(&nivel));
+            }
+            mapa.push(clave(
+                &clave_de_ciego(id),
+                veredicto_con(Decision::Listo, 0.5, vec![seguridad_sin_calibrar(1.0)]),
+            ));
+        }
+        let v = validar_con(&casos, &falso(mapa)).expect("mide");
+        let k = kappa_de(&v.kappa_dimension, "seguridad");
+        assert_eq!(k.casos, 3);
+        assert!(
+            k.valor.is_some_and(|x| cerca(x, 0.0)),
+            "kappa {:?}",
+            k.valor
+        );
+        assert_eq!(k.cumple, Some(false));
+        let aviso = "kappa seguridad: Root da el mismo nivel en los 3 paquetes; el kappa no puede pasar de 0";
+        assert_eq!(
+            v.avisos.iter().filter(|a| a.as_str() == aviso).count(),
+            1,
+            "avisos: {:?}",
+            v.avisos
+        );
+    }
+
+    #[test]
+    fn validez_kappa_cuenta_paquetes_sin_nivel_del_usuario_ni_valor_de_root() {
+        let dir = TempDir::new().expect("temporal");
+        let (casos, ids) = preparar_seis(dir.path());
+        let valores = [0.3_f32, 0.6, 0.9];
+        let mut mapa = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            let (puntaje_seguridad, nivel) = match i {
+                0..=2 => (
+                    seguridad_sin_calibrar(valores[i]),
+                    Some((i + 1).to_string()),
+                ),
+                // Sin valor de Root por `no_aplica`.
+                3 => (
+                    puntaje_no_aplica(Dimension::Seguridad),
+                    Some("1".to_string()),
+                ),
+                // Sin valor de Root por `sin_veredicto`.
+                4 => (
+                    Puntaje {
+                        sin_veredicto: Some("sin sonda".into()),
+                        ..seguridad_sin_calibrar(0.0)
+                    },
+                    Some("2".to_string()),
+                ),
+                // Sin nivel del usuario: solo dependencias, que no llega a dos tercios.
+                _ => (seguridad_sin_calibrar(0.5), None),
+            };
+            match nivel {
+                Some(n) => formulario_con_items(&casos, id, &cuatro_de_seguridad(&n)),
+                None => formulario_con_items(
+                    &casos,
+                    id,
+                    &[("seguridad.dependencias", "seguridad", "1")],
+                ),
+            }
+            mapa.push(clave(
+                &clave_de_ciego(id),
+                veredicto_con(Decision::Listo, 0.5, vec![puntaje_seguridad]),
+            ));
+        }
+        let v = validar_con(&casos, &falso(mapa)).expect("mide");
+        let k = kappa_de(&v.kappa_dimension, "seguridad");
+        assert_eq!(k.casos, 3, "solo los tres pares completos entran");
+        assert!(k.valor.is_some(), "motivo: {:?}", k.motivo);
+        let avisos: Vec<&String> = v
+            .avisos
+            .iter()
+            .filter(|a| a.starts_with("kappa seguridad:"))
+            .collect();
+        assert_eq!(
+            avisos,
+            vec!["kappa seguridad: 1 paquetes sin nivel del usuario, 2 sin valor de Root"],
+            "avisos: {:?}",
+            v.avisos
+        );
+    }
+
+    #[test]
+    fn validez_kappa_pares_con_root_fijo_dan_cero_y_no_cambian_con_el_aviso() {
+        // Mismo caso que el aviso de Root: el kappa 0 y el cumple false no dependen del aviso.
+        let pares = [(1.0, 3.0), (2.0, 3.0), (3.0, 3.0)];
+        let k = kappa_ponderado(&pares).expect("kappa definido");
+        assert!(cerca(k as f32, 0.0), "kappa {k}");
+    }
+
+    #[test]
+    fn validez_kappa_eficiencia_no_entra_en_avisos_de_items() {
+        // Un ítem de eficiencia sin nivel del usuario no suma al aviso de ítems sin nivel.
+        let dir = TempDir::new().expect("temporal");
+        let (casos, ids) = preparar_seis(dir.path());
+        let mut mapa = Vec::new();
+        for id in &ids {
+            formulario_con_items(&casos, id, &[("eficiencia.escalado", "eficiencia", "\"\"")]);
+            mapa.push(clave(
+                &clave_de_ciego(id),
+                veredicto(
+                    Some(Decision::Listo),
+                    None,
+                    None,
+                    &[("eficiencia.escalado", 1)],
+                ),
+            ));
+        }
+        let v = validar_con(&casos, &falso(mapa)).expect("mide");
+        assert!(
+            v.avisos
+                .iter()
+                .all(|a| !a.contains("sin nivel") && !a.contains("Root no dio")),
+            "avisos: {:?}",
+            v.avisos
+        );
     }
 
     #[test]
