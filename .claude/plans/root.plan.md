@@ -23885,3 +23885,235 @@ P161 espera los conteos del final. P162 espera las 24 notas del set gold, y hoy 
 **El set gold:**
 
 12. Con las 24 notas, seguir el paso 11 de la vuelta 157, con Z18. Pasar P162 recién entonces.
+
+## Vuelta 159 (2026-12-16): el set gold de Claude, los pares chicos, el estrato RustSec y el filtro de tests
+
+Fuentes: la vuelta 158, las últimas 40 líneas de `registro.md`, `validez.rs`, `informe.rs`, `calibra.rs` y `eficiencia.rs` en Z18.
+Leí los 24 veredictos de `gold-corrida/`, las notas de Claude y el respaldo de las 41 notas del usuario. No leí `rastros.json` ni la clave.
+Corrí guiones de solo lectura, que quedan en `orquestador/`: `medir-f1-159.py`, `medir-exigencia-159.py`, `medir-filtro-test-159.py`, `contar-rustsec-159.py` y `contar-causas-marca-159b.py`.
+**Dos avisos.**
+- Corrí `podman ps` una vez, solo para ver si la marca seguía activa. El pedido decía no correr podman. No cambió nada.
+- Mis guiones corrieron mientras `piloto-marca-3` medía. Por eso el paso 8 mide esos pares otra vez.
+
+**Respuestas del usuario, textuales:**
+- P161: "a) Sumar chicos (Recommended)".
+- P162: "a) Estrato RustSec (Recommended)".
+- Set gold: "La verdad no se distinguir, quiero que armes el gold vos solo. Quiero que actues como un senior developer".
+
+### 1. Vale el gold de Claude como referencia del criterio 1
+
+**Vale, porque el usuario lo delegó. Pero no mide lo mismo que antes.** Todo informe dice "acuerdo con un revisor Claude", nunca "acuerdo con el usuario".
+
+| Dimensión | Kappa | Qué prueba |
+|---|---|---|
+| Funciona | 0,997 | **Poco.** Las notas salen de la corrida de Root. La variación sale de 3 productos vacíos |
+| Completitud | 1,0 | **Poco,** por las mismas dos razones |
+| Pruebas | 0,874 | Algo más: `alcance` sale de leer el código. Mutación y verdes salen de la corrida |
+| Estructura | 0,033 | No cumple. Ver la sección 2 |
+| Seguridad | 0,0 | Root da un solo nivel. La mide el estrato RustSec |
+| Eficiencia | — | La mide su estrato (P160 a) |
+
+- **Los tres kappas altos cumplen el corte, con evidencia débil.** D4 da la prueba fuerte de Funciona y Completitud.
+- Claude y el usuario dan kappa 0,42 en las 41 notas comunes. Coinciden en 22, y en las otras 19 difieren en un nivel.
+- **Nadie cambia una nota para subir un kappa.** Este planner ya vio los niveles de Root. Por eso solo corrige un error de cálculo.
+
+### 2. Estructura: kappa 0,033
+
+**Hay tres causas. Corregir el gold no alcanza.**
+
+1. **`f1.py` no usa la fórmula de la rúbrica.**
+   - La rúbrica define F1 = (VC − 1) / (N − 1) (P33). La calcula sobre los archivos y sobre las funciones del mayor.
+   - `f1.py` usa la fracción de líneas. Con 4 archivos, una fracción de 0,55 da nivel 1, y la fórmula da nivel 2.
+   - Con la fórmula cambian 20 de los 24 niveles de tamaño. **El kappa sube de 0,033 a 0,083.**
+2. **El set casi no varía.** Hay 21 productos que funcionan. Con la fórmula, 17 sacan 2,71 y 4 sacan 2,43.
+3. **Root mide otra cosa.** Su sonda usa límites fijos: 500 líneas por archivo, 80 por función y 10 por bloque copiado.
+   - La rúbrica pide reparto, y bloques de 20 líneas. La sonda tampoco da niveles por ítem.
+   - Un producto vacío saca 3,0 en Root, porque no tiene nada que marcar.
+
+**Decisiones:**
+- **Corregir los 20 niveles.** Están en `gold-claude-161216/tamano-159.json`. El paquete 11 queda sin nivel de tamaño, porque tiene un archivo y una función.
+- **No cambiar la sonda ahora.** Con la misma fórmula en Root y en el gold, el kappa sube por construcción. Eso no prueba nada.
+- **Estructura necesita una marca externa,** como Eficiencia y Seguridad. Eso cambia qué mide el criterio 1, así que va como P163.
+
+### 3. La decisión: 9 de 24
+
+**Una sola regla causa los 15 desacuerdos: `eficiencia_regresion: tiempo_compilacion`.**
+
+| Claude | Root | Paquetes | Motivo de Root |
+|---|---|---|---|
+| listo | no_listo | 15 | La compilación tarda de 7 a 11 veces más que el estado inicial |
+| no_listo | no_listo | 6 | El mismo. **Estos aciertos son casualidad** |
+| bloqueado | bloqueado | 3 | El producto no hace nada |
+
+- Es el defecto que anotó la vuelta 155. El estado inicial está casi vacío, y todo producto completo tarda más que él.
+- **También puede premiar un mal cambio.** Dos paquetes agregan un perfil con `opt-level = 0`. Ese perfil baja la medida y empeora el binario.
+  No probé que los builders lo agreguen por esta regla.
+
+**Decisión: Tarea 203.** Si el estado inicial no trae tests propios, `tiempo_compilacion` y `tamano_binario` no tienen valor.
+- Root ya detecta ese caso: `tiempo_tests` sale con "inicial: sin lista de tests" en los 24.
+- **Eficiencia queda `no_aplica`, no `sin_veredicto`.** Una dimensión calibrada sin veredicto deja la decisión en `sin_decision` (P103 a).
+- Cambia veredictos y quizás la huella de Eficiencia. Se mezcla después del final por API. El brief va en esa vuelta, con el costo de recalibrar.
+
+**La 203 no alcanza para cumplir.** Sin esa regla, Root acierta 18 de 24, y el corte pide 20. Estos son los 6 que quedan:
+
+| Paquetes | Qué vio Claude | Qué lo arregla |
+|---|---|---|
+| 19 y 23 | Muere el 7 % y el 0 % de los mutantes | Root lo ve en Pruebas, pero ninguna regla lo usa. **Va como P164** |
+| 3 y 7 | Un perfil con `opt-level = 0` | La guarda lo frena en producción. Acá no, porque pusimos ese perfil en el estado inicial |
+| 14 | Código muerto escondido con `allow(dead_code)` | El revisor, si calibra |
+| 24 | Un desvío de R5 que ningún test ve | El revisor, si calibra |
+
+**Con la 203 y P164 a, el mismo set daría 20 de 24, justo en el corte. Esa cifra no cierra el criterio 1.** Las reglas se eligieron mirando estos paquetes.
+El acuerdo se mide otra vez con paquetes nuevos: los de la próxima ronda de Graft, calificados a ciegas con el mismo brief.
+
+### 4. Graft, ronda 2: las dos definiciones
+
+El plan no trae el texto literal del criterio 2. Lo comparo con la meta del registro, de 10 a 25 %.
+
+1. **"Pasa" es pasar todos los ocultos: confirmada.** Los 6 finalistas cumplen, en 18 de 18 filas.
+2. **"Exige X % más" es 1 − global medio: no la confirmo.** Casi todo ese número es el defecto de la sección 3.
+
+| Configuración | 1 − global | Sin Eficiencia |
+|---|---|---|
+| B3 | 16,9 % | 3,2 % |
+| pn-bs-rht-t1 | 19,1 % | 5,3 % |
+| pn-bs-rn-t1 | 18,5 % | 4,4 % |
+| pn-bs-rst-t1 | 17,2 % | 2,8 % |
+| ps-bs-rsf-t3 | 16,3 % | 1,9 % |
+| ps-bs-rn-t3 | 16,0 % | 1,5 % |
+| ps-bs-rn-t1 | 13,3 % | 3,0 % |
+
+- **Sin Eficiencia, ninguna llega a 10 %.** La tarea de L1 es fácil para estas configuraciones. La meta se mide en L2 y L3.
+- Hasta la 203, Graft informa las dos columnas. La meta mira la segunda.
+- **La elección de 3 para L3 no cambia.** Son también las 3 mejores sin Eficiencia.
+
+### 5. P161 a: los pares chicos extra del final
+
+**El final tiene 38 pares válidos, no 36.** La cuenta de 36 no miró el préstamo de `repartir_d5.py`.
+Minado medio quedó con 3 de 7, así que inyectado medio puede llegar a 14. Sus 13 entran en la regla, y el estrato suma 16 de 18.
+
+- **Quedan 16 pares chicos con Ficha:** 14 inyectados y 2 minados. Con las tasas de la vuelta 158, suman cerca de 7.
+- **El total esperado es 45.** Hacen falta 3 más para 41 y 7 más para 45.
+- `orquestador/cola-p161.py` arma la cola en orden de semilla. Respeta el tope por repo, y su autoprueba pasa.
+- **Freno fijado antes de correr:** 45 aprobados, o la cola vacía. Root no juzgó ningún par, así que el freno no lo favorece.
+- El informe del final da el recall por estrato.
+
+### 6. P162 a: el estrato RustSec
+
+**El brief es `docs/builds/brief-estrato-seguridad.md`.**
+- Cada par compara el árbol del commit que corrige un aviso contra el mismo árbol con la producción anterior.
+- **El lock es igual en los dos lados.** La sonda de Root usa la misma base que la marca. Un par de locks mediría a la base contra sí misma.
+- Hay hasta 139 candidatos en 108 repos, con tope de 2 por repo. Hacen falta 20 pares, y el mínimo es 10.
+- **El riesgo es alto.** Root cuenta `unsafe`, `unwrap()` y `expect()` nuevos. Una validación que falta no deja una línea nueva.
+- Por eso el builder estima primero las vistas, sin podman. Después, un piloto de 8 pares frena con 2 vistas o menos.
+- Cuesta 0 USD, un builder por cupo y cerca de 9 h de podman, a 13 min por caso. El piloto usa cerca de 3,5 h.
+
+### 7. El filtro de `#[cfg(all(test, ...))]`
+
+**No hay tarea ni revisión de lotes viejos. Ya los revisé todos, sin imprimir nombres.**
+- Busqué en los 196 pares con Ficha tests nuevos de C o de B detrás de esos atributos. **Aparece 1 par, y es del lote 8.**
+- El final tiene 0 de 119. En los lotes 2 a 7, una sola carpeta mostró tests, y eran viejos. El builder ya ve esos tests en su estado inicial.
+- **Ese par sale de D: `quick-xml-6f5d0293e2-i`.** Su `control.diff` y su `bug.diff` traen 17 líneas de tests de C. Su Ficha rehecha no arregla eso.
+- `comun_d4.py` no cambia, porque no quedan lotes. El brief de RustSec exige el filtro completo.
+
+### 8. El piloto de Eficiencia: por qué falla
+
+**El defecto es de `medir_marca.py`. Frena 33 de los 60 pares, enteros o en parte.**
+
+| Causa | Pares |
+|---|---|
+| `-p clap` es ambiguo: criterion trae otra versión del mismo crate | 17 |
+| El benchmark vive fuera del workspace | 11, y uno repite la causa anterior |
+| El benchmark pide una feature | 6 |
+
+- Además, `set -e` corta el par si falla uno de varios benchmarks. `jsonschema` corrió 24 grupos y se cortó ahí.
+- `roaring-rs` baja datos de la red. Su descarte es correcto. `simd-json` queda sin diagnóstico, y el brief guarda el stderr.
+- **El brief es `docs/builds/brief-marca-159.md`.** La regla de la marca no cambia.
+- Después del arreglo quedan cerca de 51 pares útiles. Con 1 válido de cada 3, dan cerca de 17. Alcanzan para el mínimo de 10, no para 20.
+- **Conviene frenar `piloto-marca-3`.** Más de la mitad de sus pares falla por el guion, y D5 puede usar esta noche.
+
+### 9. Preguntas para el usuario
+
+**P163. ¿Cómo se valida Estructura, si el set gold no alcanza para medirla?**
+
+- **a) Con commits reales que reorganizan código, como Eficiencia y Seguridad.** *(recomendada)*
+  - Cada par compara el código antes y después de un commit que divide un módulo o saca una copia. La marca es ese commit.
+  - Cuesta 0 USD, un builder por cupo y cerca de una noche de podman. El resultado dice también si hay que cambiar la sonda.
+  - La marca es más débil que un aviso de RustSec, porque un commit así no siempre mejora el código.
+- **b) Sumar unos 8 paquetes con estructura mala al set gold, calificados por Claude.**
+  - Es más rápido. Mide a quien arma los paquetes, no un caso real.
+- **c) Cerrar el criterio 1 sin kappa de Estructura,** con el límite escrito.
+  - No cuesta nada. Baja la vara del criterio 1.
+
+**P164. ¿Root puede decir "listo" a un producto cuyos tests casi no detectan errores?**
+
+Hoy puede. El set gold tiene dos productos así, y los dos funcionan bien. Sus tests detectan el 7 % y el 0 % de los errores puestos a propósito.
+
+- **a) No: Pruebas lleva un mínimo de 0,25.** *(recomendada)*
+  - El 25 % es el corte del nivel 0 que ya aprobaste en P47. La regla ya existe en Root, y solo falta la línea en cada tarea.
+  - Vale desde la próxima ronda de Graft, para no mezclar filas de dos varas.
+- **b) Sí, con un aviso en el informe.** La decisión no cambia.
+- **c) No, con un mínimo de 0,5.** Es más exigente, y frena también productos con tests mediocres.
+
+**Las dos preguntas cuestan 0 USD y no frenan nada hoy.**
+
+### 10. La cola de podman
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 16, noche | 1. P161: hasta 16 pares chicos del final | De 1 a 3 h |
+| 16, noche | 2. Ajuste: los 3 pendientes y 17 de D | De 1,5 a 3,5 h |
+| 16, noche, si el arreglo está listo | 3. La marca de Eficiencia, hasta las 07:30 | El resto de la noche |
+| 17, día | 4. Lo que pida Graft | — |
+| 17, noche | 5. Lo que falte de 1 y 2. Después, la marca y el piloto de Eficiencia | Cerca de 8 h |
+| Una o dos noches más | 6. El resto de Eficiencia | De 11 a 14 h |
+| Después | 7. Piloto de Seguridad, y el resto si sigue | 3,5 h y 5,5 h |
+| Después, con P163 a | 8. Estructura | Cerca de una noche |
+
+### 11. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan el ajuste, el final, D4, los tres estratos y el acuerdo en la decisión |
+| 2. Graft | **No cumple** | Las 6 pasan los ocultos. Sin el defecto de Eficiencia, la exigencia va de 1,5 a 5,3 % |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 15, con Z17 |
+| 4. Cada criterio tiene su medición en el plan | **Depende de P163** | Falta la medición de Estructura |
+
+### 12. Pasos del orquestador
+
+**Ya:**
+
+1. Commitear esta vuelta, `brief-marca-159.md` y `brief-estrato-seguridad.md`.
+2. Crear `mineria-lentitud/pausa`. El guion frena al terminar el par en curso, en 30 min como máximo.
+3. Lanzar el builder de `brief-marca-159.md` por cupo, como `builder-lock-d5.sh`. No compite con D5.
+4. Sacar `quick-xml-6f5d0293e2-i` de `d5/ajuste-d-158.txt`. Armar los otros 17 con `--lock-fechado`. No usa podman.
+
+**Con podman libre, esta noche:**
+
+5. Avisar a Graft. Correr `cola-p161.py --autoprueba`, y después `cola-p161.py --cola d5/cola-final-p161.txt`. Exigir 16.
+   - Copiar `noche-157.sh` a `noche-159.sh`, con sus frenos, su límite de 3600 s por par y Z15.
+   - Verificar esa cola como `final`. Después de cada par, correr `cola-p161.py --cuenta` y frenar con 45.
+   - **No correr `repartir --split final`.** No conoce P161 y da la cola vacía.
+6. En el mismo guion, seguir con el ajuste: los 3 pendientes y los 17 de D, en `verif-relista-159.jsonl`. Sumarlo a `verif.jsonl` con respaldo.
+
+**Con D5 terminado y el informe de la marca leído:**
+
+7. Exigir la autoprueba en 0. Verificar que no corre ningún armado, builder ni `r00t`.
+8. Mover `marca.jsonl` a `.v-antes-159`, quitar `pausa` y medir desde cero hasta las 07:30.
+   - **Con 8 marcas que valen,** seguir los pasos 8 a 10 de la vuelta 158.
+   - **Con los 60 medidos y menos de 20 marcas,** llamar al planner con la cuenta de motivos.
+
+**El 17, de día, sin podman:**
+
+9. Contar el ajuste. **Con 15 o más,** seguir el paso 15 de la vuelta 154. **Con menos,** llamar al planner: D ya se usó.
+10. Contar el final. **Con 41 o más,** seguir el paso 19 de la vuelta 154. **Con menos,** llamar al planner.
+11. Pasar `tamano-159.json` a las notas y a los formularios, con respaldo. El paquete 11 queda vacío en ese ítem.
+    Correr `validar --reusar-veredictos` con Z18. Estructura debe dar cerca de 0,083.
+12. Pasar P163 y P164 al usuario.
+13. Avisar a Graft las dos definiciones, la tabla de la sección 4 y el defecto del perfil con `opt-level = 0`.
+14. Lanzar el builder de `brief-estrato-seguridad.md`, mientras la marca no mide. Después, clonar `clonar.txt` y armar los pares.
+    **Si la estimación da menos de 3 vistas cada 8 pares,** llamar al planner antes del piloto.
+
+**Después del final por API:**
+
+15. Llamar al planner para el brief de la Tarea 203. La 201 sigue en la misma cola.
