@@ -24444,3 +24444,257 @@ El ajuste por cupo, el sellado y el final por API no usan podman. Corren de día
 
 16. Verificar que ningún contenedor existe con `podman ps -a`. Borrar los volúmenes elegidos con `podman volume rm`.
     Anotar en el registro el espacio sin asignar antes y después.
+
+## Vuelta 161 (2026-12-21): el final que no pasa, Seguridad y Estructura debajo del corte, y la Tarea 203
+
+Fuentes: la vuelta 160, las últimas 30 líneas de `registro.md`, `informe-seguridad.md` e `informe-estructura.md`.
+También leí `revisor.rs`, `validez.rs`, `config.rs`, `eficiencia.rs`, `mutacion.rs`, `calibra.rs` y `track/stats.rs` con Z18.
+Leí los dos `estimacion-vistas.json` y los veredictos de los 18 controles del ajuste en `ajuste-cupo-160/ruteo/`. El ajuste está abierto.
+No leí `d5/`, `home-d5/`, `calibracion-revisor.json`, `rastros.json`, la clave ni nada sellado.
+No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API. Mis cuentas corrieron con `python3` sobre cifras del registro.
+
+**Hechos desde la vuelta 160, solo cifras agregadas:**
+- El ajuste por cupo eligió `ruteo` con la regla E: neto 13, contra 11 y 11.
+- El final quedó sellado con sha `d762c93b…bf2bb8`. Al abrirlo, pasan 45 pares.
+- **El final por API no pasa.** Falsos positivos del control: 7 de 45, cota 0,237 > 0,165. Recall: 31 de 45, cota 0,595. Orden: 29 de 32, cota 0,819.
+- La primera corrida del final mandó 0 llamadas por el tope por lado. La segunda gastó 0,4466 USD.
+- Seguridad: 34 pares armados, kappa máximo 0,059. Estructura: 71 pares armados, kappa máximo 0,338.
+- P165 a está hecho. El disco tiene 305 GB libres y 64 GiB sin asignar.
+
+### 1. Qué significa que el final no pase
+
+**El revisor queda informativo. Esa regla se fijó en la vuelta 144, antes de armar D5.**
+- Sus hallazgos salen en el veredicto y no deciden. La regla `revisor_defecto` no dispara.
+- **No hace falta código.** La compuerta lee `pasa` en `calibracion-revisor.json`. Con `pasa = false`, queda cerrada.
+- El home de Graft no tiene ese archivo. Allí el revisor tampoco decide.
+- **Los cortes no cambian.** Moverlos después de ver 7 de 45 sería ajustar la vara al resultado.
+- **El final no se repite con los mismos pares.** Ya se abrió una vez.
+
+**Hallazgo 1. El ajuste ya anunciaba el fallo, y la vuelta 160 no lo miró.**
+- En el ajuste, `ruteo` dio 8 controles con severidad 3 de 18. Su cota superior es 0,593.
+- La regla E comparó solo el orden. No traía un freno por falsos positivos.
+- **Es un error de este planner.** El costo fue bajo en dinero, 0,45 USD. El costo real es el final, que ya no sirve para el revisor.
+- **Regla para cualquier final futuro:** el ajuste debe dar 0 controles con severidad 3 de 18 antes de abrir el final.
+  Con 1 de 18, la cota ya es 0,169 y no cumple.
+
+**Hallazgo 2. La cota usa z = 1,2816, no 1,96.** El código manda.
+- `cota_superior` llama a `track::stats::wilson_inferior`, que usa `Z_90` (`src/track/stats.rs:4`). Es así desde la Tarea 193, parte 7.
+- La vuelta 151 escribió "Wilson al 95 % con z = 1,96". Por eso su tabla de conteos estaba corrida.
+- **El veredicto no cambia con ninguna de las dos.** Con z = 1,96, el control da 0,288 y no cumple. Recall y orden cumplen igual.
+- La vara del código queda como está. Con ella, 45 pares toleran 4 falsos positivos, 60 toleran 6 y 100 toleran 11.
+
+**Hallazgo 3. Un final más grande no arregla nada.** La tasa medida es 15,6 %.
+- Con esa tasa, el corte pasa cerca de 15 de cada 100 veces, con 45 pares o con 100.
+- Para pasar 9 de cada 10 veces con 45 pares, la tasa real debe bajar a cerca de 5 %. Eso pide cambiar el revisor.
+
+**Qué muestran los 8 controles del ajuste.** Los leí sin nombres del final. Hay cuatro clases de hallazgo:
+
+| Clase | Controles | Ejemplo |
+|---|---|---|
+| La misma afirmación, repetida en un control | 1 | 20 hallazgos iguales sobre un `downgrade` de `parking_lot` |
+| Una afirmación sobre la semántica de una API, sin verificar | 3 | "NUM_LOCK usa el mismo bit que CAPS_LOCK" |
+| Costo o estilo con severidad 3 | 2 | "reserva un String nuevo y copia todo el texto" |
+| Quizás un defecto real del código original | 2 | La normalización de `\r` en `quick-xml` |
+
+- La métrica no separa la cuarta clase. El control es el código original, y se supone sano. Eso no cambia la vara.
+- Las tres primeras clases dan la dirección de un arreglo. Va como P166 b.
+
+**Lo que sí cambia hoy:**
+1. **El `validar` de D4 corre sin `--revisor-todo`.** La pérdida del ruteo importa solo si el revisor decide. Ahorra API y una corrida.
+2. **La calibración del revisor rechaza los lados cortados por el tope.** Es la parte 3 de la Tarea 203. Ver la sección 3.
+3. **D5 no se borra.** El ajuste abierto sirve para P166 b. `d5/final-api-160/` entra en la segunda tanda de disco.
+
+### 2. La doble corrida del final por API es válida
+
+**Decisión: el final se midió una sola vez. La primera corrida no midió nada.**
+1. **La primera corrida mandó 0 llamadas.** El modelo no vio ningún par del final. No existe un resultado del revisor de esa corrida.
+2. **El cambio no toca el juicio.** `tope_usd_lado` no entra en la huella. El prompt, los focos, el ruteo y el modelo quedan iguales.
+3. **El cambio responde a una falla de infraestructura, no a un resultado.** Las cifras de la primera corrida no dependen de las etiquetas.
+4. **La evidencia quedó guardada** en los archivos `*.v-tope-005`.
+
+**Una condición, que verifica el orquestador:** la segunda corrida debe tener 0 lados con `saltado_por_tope` y 0 con `saltado_por_fallo`.
+- `calibrar_revisor` ya cuenta los fallos. No cuenta los topes. Por eso hace falta contarlos aparte (paso 3).
+- **Si algún lado quedó cortado, el veredicto igual no cambia.** Un trozo sin revisar no suma falsos positivos. Entonces 7 de 45 es un piso.
+
+**Texto para el registro:** "Final por API: la corrida 160 (0 llamadas, tope 0,05) no midió. La 160b es la única medición. Vale (vuelta 161, sección 2)."
+
+### 3. El tope por lado: sí, es un defecto de Root
+
+**Con los valores por defecto, el revisor por API no puede enviar ninguna llamada.**
+- `tope_usd_lado` vale 0,05 (`src/config.rs:260`).
+- El peor caso de una llamada es 3 intentos por el costo máximo (`src/oracle/mod.rs:533`).
+- Con `claude-haiku-5-5` a 0,10 y 0,50 USD por millón, 60 000 tokens de entrada y 32 000 de salida dan 3 × 0,022 = 0,066 USD.
+- El revisor usa el tope de salida del juez, 32 000 tokens, aunque devuelve 5 hallazgos como máximo.
+
+**Hay un segundo defecto, más grave: la calibración no avisa.**
+- `calibrar_con` suma un motivo por `SaltadoPorFallo`, y no por `SaltadoPorTope` (`src/oracle/validez.rs`, cerca de la línea 1660).
+- La primera corrida dio "no pasa" por recall, en lugar de "nadie revisó nada". Un corte parcial podría pasar sin aviso.
+
+**El arreglo va como parte 3 de la Tarea 203:**
+1. La calibración no pasa si algún lado tiene trozos `SaltadoPorTope`, y su motivo cuenta los lados.
+2. El aviso del tope dice el peor caso de una llamada y el tope, con la sugerencia de subirlo.
+3. El valor por defecto sube a 0,15. El final gastó cerca de 0,005 USD por lado. El tope es un techo, y el tope global no cambia.
+- **No se baja el tope de salida del revisor.** Ese valor viaja en el prompt, y podría cambiar la huella.
+
+### 4. La Tarea 203
+
+**Sigue siendo el paso correcto.** No depende del revisor. Saca los 15 desacuerdos del set gold y la distorsión de la exigencia de Graft.
+**El brief es `docs/builds/brief-tarea-203-161.md`.** La base es Z18. Se construye en Colab, como la 202. Tiene tres partes:
+1. **Eficiencia queda `no_aplica` si el estado inicial compila y no tiene tests.** Ninguna de las cuatro medidas corre.
+   - El caso pide una señal positiva de nextest: 0 tests. Cualquier otro "sin lista de tests" sigue como hoy.
+   - La regla copia la de "el inicial no compila", que ya da `no_aplica` (`src/oracle/mod.rs`, `puntaje_de_eficiencia`).
+2. **La Tarea 201 entra en el mismo build.** `sin_correr` se separa de `fuera_de_la_muestra`, con su propio aviso. Así hay un solo binario nuevo.
+3. **El tope por lado del revisor,** de la sección 3.
+
+**Tres decisiones del brief:**
+- **No se sube `version_de_sondas`.** Las tareas calibradas de D4 y del banco tienen tests en su inicial. Su medida no cambia.
+  Si una fila calibrada sale de un inicial sin tests, queda hasta la próxima calibración. El riesgo es bajo: Graft no calibra sus tareas.
+- **La calibración de una tarea con inicial sin tests da una fila `no_aplica`.** Si eso pide más que un cambio chico, el builder lo pregunta.
+- **La huella del revisor no cambia.** Las partes 2 y 3 no tocan el prompt.
+
+**Costo:** 0 USD, un builder en Colab y una suite con podman. La mezcla da Z19.
+- **Z19 es el binario de la próxima ronda de Graft.** Esa ronda mide juntas la 203 y P164 a.
+- El acuerdo en la decisión se mide otra vez con esos paquetes, calificados a ciegas (vuelta 159, sección 3).
+- Los estratos siguen con Z16, y D4 sigue con Z18. La 203 no cambia sus medidas, porque sus iniciales tienen tests.
+
+### 5. Seguridad: debajo del piso, sin piloto
+
+**Decisión: el piloto de Seguridad no corre.** La estimación ya responde.
+- `estimar_vistas.py` cuenta las mismas líneas que la sonda de Root: `unsafe`, `.unwrap()` y `.expect(`.
+- Root no puede ver más de lo que esa cuenta ve, salvo por comentarios. Entonces 6 vistas de 34 es un techo fiel.
+- Para un kappa de 0,6 con 34 pares harían falta cerca de 21 vistas sin falsas alarmas. Es 3,5 veces el techo.
+- **Es una medición, y dice esto:** la sonda de Seguridad mide higiene. No ve las vulnerabilidades que RustSec corrige en el código propio.
+- Los 34 pares quedan en disco, 9,6 GB. Sirven si P167 elige c. La política de disco los protege hasta otra pregunta.
+
+**Las 8 preguntas del informe.** Valen las 8 decisiones del builder:
+1. **La primera categoría en orden alfabético** vale. No cambia nada sin piloto.
+2. **El par con el id del aviso en un `CHANGELOG`** se queda. Root corre sin juez, y ninguna sonda lee ese texto.
+3. **F no se filtra por fecha.** Vale. El brief pedía la fecha solo para el aviso.
+4. **Los shas cortos se unen por prefijo.** Vale.
+5. **Un `mod x;` de test se reconoce por nombre.** Vale. El riesgo es chico, y no cambia el techo.
+6. **Los clones se comparten entre estratos.** Vale. Ahorra disco y red.
+7. **El tope de 20 GB incluye las cachés de `lock_d4`.** Vale. Hoy la carpeta usa 9,6 GB.
+8. **La estimación no es la medida de Root.** Es cierto. Para Seguridad, la estimación copia la regla de la sonda. El piloto de Estructura prueba el método.
+
+### 6. Estructura: un piloto para probar la estimación
+
+**La estimación dice que el estrato no llega al corte.** El kappa máximo es 0,338 con 71 pares. El piloto dice "sigue", con 3 vistas de 8.
+- La estimación de Estructura imita la sonda en Python. Puede fallar en casos límite, como bloques de test y cadenas crudas.
+- **Decisión: correr solo el piloto de 8 pares, una noche, a 0 USD.** Mide si la estimación acierta. Su resultado vale para cerrar el estrato.
+
+**Regla fijada antes de correr:**
+- **Si Root ve 4 pares o menos de los 8,** la estimación vale. El estrato no corre más. Estructura queda como dice P167.
+- **Si Root ve 5 pares o más,** la estimación subestima. Corre el resto de los pares, según el brief, en otra noche.
+- El orquestador anota también las falsas alarmas del piloto.
+
+**`r00t.txt` de Estructura apunta a Z16. Vale.** Entre Z16 y Z18 solo cambian `track` (Tarea 198) y `validez` (Tarea 202). El veredicto es el mismo.
+
+**Las 8 preguntas del informe.** Valen las 8 decisiones del builder:
+1. **¿Alcanzan 13 repos?** Ya no importa. Salieron 71 pares.
+2. **Las líneas triviales entran en "divide".** Se quedan. Cambiar la regla después de ver la estimación sería ajustarla al resultado.
+3. **"Deduplica" cuenta copias en todo el árbol.** Vale. Es más estricto.
+4. **Un par con el contrato roto en los dos lados se queda.** Vale. La sonda de Estructura es estática.
+5. **Un `no_compila` en un solo lado saca el par.** Vale.
+6. **Un commit con las dos formas cuenta como "divide".** Vale. El informe del piloto da la cuenta por forma.
+7. **La legibilidad queda sin medir.** Vale, como dijo la vuelta 160.
+8. **Los dos builders no usaron Haiku.** Se acepta. Las autopruebas pasan. Los briefs próximos mantienen el reparto de roles.
+
+**Una nota sin tarea:** el builder de Seguridad dejó `/tmp/impl1.py` a `/tmp/impl5.py`, `/tmp/elegir_avisos.v-antes-160.py` y un `__pycache__/`. El hook le negó el borrado. Son chicos. Los borra el usuario, si quiere.
+
+### 7. P164 a: la verificación de Graft
+
+**`r00t oraculo estado` no existe en Z18.** La vuelta 160 lo nombró mal.
+- La calibración de Pruebas se lee en cada veredicto: el puntaje con `dimension` igual a `pruebas` trae `calibrada`.
+- **Graft cuenta, en cada ronda, los veredictos con Pruebas sin calibrar.** Con 1 o más, el orquestador llama al planner.
+- El mínimo rige solo sobre dimensiones calibradas (`informe.rs:647`). Sin calibrar, la regla no dispara.
+
+### 8. Preguntas para el usuario
+
+**P166. El revisor de código no pasó su examen final. ¿Qué hacemos con él?**
+
+El revisor marcó como grave un problema inexistente en 7 de 45 códigos sanos. El corte toleraba 4. Hoy solo informa: sus hallazgos se ven y no deciden.
+
+- **a) Dejarlo informativo, sin un examen nuevo.** *(recomendada)*
+  - Cuesta 0 USD. El criterio 1 no lo necesita: el set gold llega a 20 de 24 con la 203 y P164 a.
+  - Se retoma si el acuerdo con los paquetes nuevos de Graft falla por casos que solo el revisor ve.
+- **b) Bajar sus falsos positivos con una tarea nueva, y armar un examen final nuevo.**
+  - Cada hallazgo grave pasa por una segunda llamada que debe confirmarlo, y los repetidos se juntan. Se ajusta con los 18 pares abiertos.
+  - El examen nuevo pide 45 pares nuevos, sellados. Cuesta 2 o 3 noches de podman, cerca de 20 GB y cerca de 1 USD.
+  - Tarda semanas, y puede no pasar: hace falta bajar la tasa de 15,6 % a cerca de 5 %.
+- **c) Exigir un test que falle para cada hallazgo grave.**
+  - El revisor escribe un test, y Root lo corre en el contenedor. Solo un test que falla en el producto y pasa en el inicial decide.
+  - Es lo más firme y lo más caro: varias tareas, podman por hallazgo y también un examen final nuevo.
+
+**P167. Las medidas de Seguridad y de Estructura no ven la mayoría de los casos reales. ¿Cómo queda el criterio 1?**
+
+Seguridad ve como máximo 6 de 34 vulnerabilidades reales. Estructura ve como máximo 28 de 71 reorganizaciones, si el piloto lo confirma. Ninguna puede llegar al corte de 0,6.
+
+- **a) Cerrarlas como "medidas, no cumplen", con el límite escrito en el informe de Root.** *(recomendada)*
+  - Cuesta 0 USD y no cambia Root. El informe dice que Seguridad mide higiene, y Estructura, tamaños fijos.
+  - El criterio 1 queda con cuatro dimensiones que cumplen y dos con su límite medido.
+- **b) Rehacer las dos medidas, y validarlas con estratos nuevos.**
+  - Estructura usaría el reparto de la rúbrica. Su estrato actual elige commits con esa misma regla, así que haría falta otra marca.
+  - Seguridad necesita un revisor calibrado, o sea P166 b o c. Tarda semanas o meses.
+- **c) Como a, y además medir el revisor sobre los 34 pares de Seguridad, sin que decida.**
+  - Cuesta cerca de 0,35 USD de API y no usa podman. Dice si un revisor arreglado podría ver vulnerabilidades reales.
+  - Ayuda a decidir P166 más adelante. No cierra nada por sí sola.
+
+**Las dos preguntas no frenan nada hoy.** P167 se aplica a Estructura después de su piloto.
+
+### 9. La cola de podman
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 21, noche | 1. La marca de Eficiencia, ya programada, con la guardia nueva | Hasta las 07:30 |
+| 22, día | 2. Lo que pida Graft | — |
+| 22, noche | 3. Lo que falte de la marca | Cerca de 8 h |
+| Noche siguiente | 4. `validar` de D4 sin juez y con juez, con Z18 | Cerca de una noche |
+| Noche siguiente | 5. Piloto de Estructura, 8 pares, con la regla de la sección 6 | Cerca de 3,5 h |
+| Si el piloto lo pide | 6. El resto de Estructura | Cerca de 5,5 h |
+
+- Seguridad no usa podman. La 203 se construye en Colab. La suite con podman de la 203 corre de día.
+- D4 va antes que Estructura: da la prueba fuerte de Funciona y Completitud. El piloto solo confirma una estimación.
+
+### 10. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan D4, el piloto de Estructura, P167 y el acuerdo con paquetes nuevos. El revisor queda informativo |
+| 2. Graft | **No cumple** | La 203 saca la distorsión de Eficiencia desde la ronda con Z19 |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 15, con Z17 |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | La pérdida del ruteo se mide solo si el revisor vuelve a decidir |
+
+### 11. Pasos del orquestador
+
+**Ya, el 21 de día:**
+
+1. Commitear esta vuelta, `brief-tarea-203-161.md` y `brief-ataque-lock-160.md`, que quedó sin commitear en la 160.
+2. Anotar en el registro el texto de la sección 2, y "revisor informativo: compuerta cerrada, P166 pendiente".
+3. Contar los lados cortados del final, solo cifras:
+   `grep -l '"saltado_por_tope"' $R/d5/final-api-160/veredictos/*.json | wc -l`, y lo mismo con `"saltado_por_fallo"`.
+   Se esperan dos ceros. Con otro número, anotarlo. El veredicto no cambia (sección 2).
+4. Pasar P166 y P167 al usuario.
+5. Lanzar el builder de `brief-tarea-203-161.md` en Colab, como el de la 202.
+6. Avisar a Graft tres cosas: el revisor no decide, la verificación de P164 a de la sección 7 y la llegada de Z19.
+
+**Esta noche, el 21:**
+
+7. Correr la marca como está programada. No cambia nada de la vuelta 160.
+
+**El 22:**
+
+8. Leer el informe de la 203. Con la suite en verde, correr la suite con podman de día y mezclar como Z19. Anotar su sha256.
+   Con una pregunta del builder sobre la calibración, llamar al planner antes de mezclar.
+9. Pasar Z19 a Graft para su próxima ronda. Esa ronda trae `[decision.minimo]` y cuenta Pruebas sin calibrar.
+10. De noche, seguir la marca.
+
+**Las noches siguientes:**
+
+11. Correr el `validar` de D4 sin juez y con juez, con Z18. El tope sigue en 1 USD. No correr `--revisor-todo`.
+12. Correr `correr_root.py --piloto` de Estructura. Aplicar la regla de la sección 6 y anotar vistas y falsas alarmas.
+
+**Con las respuestas del usuario:**
+
+13. **P167 a o c:** cerrar Seguridad ya, y Estructura después del piloto. Con c, llamar al planner para los comandos del revisor sobre los 34 pares.
+14. **P166 b o c:** llamar al planner para el brief. Con a, no hacer nada.
+15. Después de D4, llamar al planner para la segunda tanda de disco: `home-d5/cache`, `d5/final-api-160/` y, según P167, `mineria-seguridad/`.
