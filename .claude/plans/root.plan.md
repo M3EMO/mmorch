@@ -24117,3 +24117,330 @@ Hoy puede. El set gold tiene dos productos así, y los dos funcionan bien. Sus t
 **Después del final por API:**
 
 15. Llamar al planner para el brief de la Tarea 203. La 201 sigue en la misma cola.
+
+## Vuelta 160 (2026-12-21): el ajuste por cupo, el estrato de Estructura, el mínimo de Pruebas y el disco
+
+Fuentes: la vuelta 159, las últimas 25 líneas de `registro.md`, `para-planner-160.md` y la nota del mapa de bugs en la bóveda.
+También leí `casos_d5.py`, `sellar_d5.py`, `ataque_d5.py`, `tools/revisor-cupo.sh`, `cli.rs`, `config.rs`, `informe.rs` y `validez.rs` con Z18.
+Leí `informe-seguridad.md` e `informe-marca-159.md`. No leí `d5/`, `rastros.json`, la clave ni nada sellado.
+No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API. Medí el disco con `du`, `btrfs filesystem du` y `/sys/fs/btrfs`.
+**Tres avisos.**
+- Un `grep` de `decision.minimo` sobre `~/.local/share/root` tocó un archivo de `oraculos/graft-lector-planes/oculto/`. Mostró dos líneas de una copia vieja de este plan. No usé nada de ahí.
+- `du` y `btrfs filesystem du` recorrieron `d5/` para sumar bytes. No imprimieron nombres.
+- Un guion del scratchpad contó avisos de RustSec con un solo commit. No lee `d5/`.
+
+**Respuestas del usuario, textuales:**
+- P163: "a) Commits reales (Recommended)".
+- P164: "a) Mínimo 0,25 (Recommended)".
+- Mapa de bugs: "Pásalo al planner".
+- El usuario avisó que su computadora tiene poco espacio en disco.
+
+### 1. Tres hallazgos que cambian pasos
+
+1. **El mínimo de Pruebas va en `root.toml`, no en cada tarea.** `[decision.minimo]` vive en `ReglasDecision` (`src/config.rs:101`). La vuelta 159 decía "la línea en cada tarea". El código manda.
+2. **El mínimo rige solo sobre dimensiones calibradas** (`informe.rs:647`). En la corrida del set gold, Pruebas sale sin calibrar en los 24 paquetes.
+   - Los dos paquetes con tests débiles dan Pruebas 0,068 y 0,0. El mínimo los frena solo si Pruebas está calibrada en ese home.
+3. **El builder de Seguridad no terminó.** El registro dice "exit 0", pero el informe dice que frenó en la Parte 1 por falta de disco.
+   - `elegir_avisos.py` tiene solo la autoprueba, en rojo. Ningún guion funciona. Hay que relanzar el builder.
+
+### 2. El ajuste por cupo: los comandos
+
+**Por qué Z18.** El ajuste y el final usan el mismo binario, porque la huella del revisor incluye el prompt.
+`revisor.rs`, `revisor_cupo.rs` y `juez.rs` no cambian entre Z15 y Z18. `tools/revisor-cupo.sh` no cambia desde la Tarea 195.
+
+**Cómo armar el ajuste sin abrir el final.** Sin `--pares`, `casos_d5.py` toma todos los pares válidos, también los del final.
+Con `--pares` y la lista del ajuste, nunca toca el final. Su salida debe decir `final: 0 procesados, 0 pasan`.
+Sin `--por-par`, escribe una sola carpeta con `orden.toml` y `defectos.toml`. `validar` necesita esa forma.
+
+**Por qué tres copias.** `validar` escribe `veredictos/` y `validez.json` dentro de la carpeta de casos. Cada brazo necesita la suya.
+`cp --reflink=always` las copia sin ocupar disco nuevo, porque `/home` es btrfs.
+
+**A. Variables y binario.**
+
+```bash
+R=/home/mpera/.cache/root-wt; M=$R/mineria-d5; A=$R/ajuste-cupo-160; O=$R/orquestador
+H=$R/colab-pruebas/home-d5; BIN=$R/colab-pruebas/congelado-70f4573/r00t
+T=/home/mpera/.claude/orchestration/.claude/worktrees/root-e7813e/tools/revisor-cupo.sh
+sha256sum $BIN    # anotar en el registro
+```
+
+**B. Los casos del ajuste.**
+
+```bash
+python3 -I $M/casos_d5.py --autoprueba
+python3 -I -c 'import json,sys; print("\n".join(f["par"] for f in json.load(open(sys.argv[1])) if f.get("split") == "ajuste"))' \
+  $M/pares.json > $O/ajuste-160.txt
+cp $R/d5/indice.json $R/d5/indice.json.v-antes-160
+python3 -I $M/casos_d5.py $A/ruteo $R/d5/verif.jsonl --pares $(cat $O/ajuste-160.txt) > $O/casos-ajuste-160.out 2>&1
+grep -c ' ok$' $O/casos-ajuste-160.out    # se esperan 18; con menos de 15, llamar al planner
+grep '^final:' $O/casos-ajuste-160.out     # debe decir "final: 0 procesados, 0 pasan"
+cp -a --reflink=always $A/ruteo $A/general
+cp -a --reflink=always $A/ruteo $A/cuatro
+```
+
+**C. La primera pasada de los tres brazos.** Solo escribe pedidos. No llama a ningún modelo.
+
+```bash
+for b in ruteo general cuatro; do
+  mkdir -p $A/cupo-$b
+  env -u ANTHROPIC_API_KEY -u DEEPSEEK_API_KEY ROOT_HOME=$H $BIN oraculo validar --casos $A/$b \
+    --solo-revisor --revisor-focos $b --revisor-cupo $A/cupo-$b --revisor-cupo-modelo haiku \
+    > $A/validar-$b-1.out 2>&1; echo "$b rc=$?"    # se espera rc=4
+done
+for b in ruteo general cuatro; do echo "$b $(ls $A/cupo-$b/pedidos | wc -l)"; done
+```
+
+- **Freno fijado antes de correr:** con más de 1500 pedidos entre los tres brazos, llamar al planner. El cupo es compartido con Graft.
+- Un `rc` distinto de 4 también va al planner, con las últimas líneas de su `.out`.
+
+**D. El ciclo.** `revisor-cupo.sh` responde con `claude -p`. Sin `ANTHROPIC_API_KEY`, `claude` usa el cupo y no la API.
+
+```bash
+for b in ruteo general cuatro; do
+  for i in 2 3 4 5; do
+    env -u ANTHROPIC_API_KEY -u DEEPSEEK_API_KEY bash $T $A/cupo-$b
+    env -u ANTHROPIC_API_KEY -u DEEPSEEK_API_KEY ROOT_HOME=$H $BIN oraculo validar --casos $A/$b \
+      --solo-revisor --revisor-focos $b --revisor-cupo $A/cupo-$b --revisor-cupo-modelo haiku \
+      > $A/validar-$b-$i.out 2>&1; rc=$?
+    [ $rc -ne 4 ] && break
+  done
+  echo "$b rc=$rc fallos=$(wc -l < $A/cupo-$b/fallos.txt)"
+done
+```
+
+- Con `rc=0`, el brazo deja `$A/<brazo>/validez.json`. Con `rc=4` después de 5 pasadas, llamar al planner con la cuenta de `fallos.txt`.
+- **El ciclo corre de día.** `medir_marca.py` frena si ve un `r00t`. Cortar entre brazos antes de las 22:45 y seguir al otro día.
+
+**E. La regla del brazo, fijada antes de ver un resultado.**
+
+```bash
+for b in ruteo general cuatro; do
+  python3 -I -c 'import json,sys; v=json.load(open(sys.argv[1])); o=v["orden_revisor"]
+print(sys.argv[2], "neto", o["bien"]-o["invertidos"], "empates", o["empates"], "fp3", v["fp_control_revisor"]["con_severidad_3"])' \
+    $A/$b/validez.json $b
+done
+```
+
+1. El neto de un brazo es `bien − invertidos` de `orden_revisor`.
+2. **Gana `ruteo`, salvo que otro brazo le saque 2 de neto o más.** Con 18 pares, un par es ruido. Además, `ruteo` no pide una tarea nueva.
+3. Si `general` y `cuatro` superan a `ruteo` por 2 o más, gana el de mayor neto.
+   - Con empate, gana el de menos controles con severidad 3. Si sigue el empate, gana `general`, que pide menos pedidos.
+4. **Si gana `ruteo`,** anotar en el registro el brazo, el sha del binario y el modelo `claude-haiku-5-5` de `[ruteo.revisa]`.
+   - Desde ahí, no se mezcla ningún cambio de `revisor.rs` ni del ruteo hasta el final.
+5. **Si gana `general` o `cuatro`,** llamar al planner. Su huella no abre la compuerta en producción (vuelta 146, paso 9). El final espera esa tarea.
+
+### 3. El sellado y el final por API
+
+**El sellado no depende del brazo.** Va apenas existan los casos del ajuste, para cerrar el final cuanto antes.
+
+```bash
+python3 -I $M/ataque_d5.py --autoprueba && python3 -I $M/ataque_d5.py
+python3 -I $M/sellar_d5.py --autoprueba && python3 -I $M/sellar_d5.py > $O/sellar-160.out 2>&1
+```
+
+- `sellar_d5.py` imprime el sha256 del tar y conteos por fuente y estrato. Anotar el sha en el registro.
+- **Un cambio respecto de la vuelta 146: los casos del final se arman al abrir, no antes de sellar.**
+  - `validar --calibrar-revisor` necesita una sola carpeta con todos los pares. `--por-par` da una carpeta por par, y ningún guion las junta.
+  - El tar ya guarda los insumos de `casos_d5.py`: `pares/`, los oráculos y las filas de verif del final. Los clones no cambian.
+  - Armar al abrir da los mismos casos y ahorra el tamaño de los repos dentro del tar. No hace falta código nuevo.
+
+**El final por API, una sola vez, con el brazo `ruteo` elegido:**
+
+```bash
+python3 -I $M/sellar_d5.py --abrir $H --sha <sha del registro>
+python3 -I $M/casos_d5.py $R/d5/final-api-160 $R/d5/verif-final.sellado.jsonl --pares $(python3 -I -c \
+  'import json,sys; print(" ".join(json.loads(l)["par"] for l in open(sys.argv[1])))' $R/d5/pares-final.sellado.jsonl) \
+  > $O/casos-final-160.out 2>&1
+grep '^final' $O/casos-final-160.out    # solo totales; los nombres no salen
+```
+
+- **Con menos de 41 pares que pasan, sin contar los ataques,** llamar al planner antes de gastar API. Se esperan 45.
+- **Estimar el costo antes de correr.** El tope de P152 a es 5 USD. Con más de 4 USD estimados, llamar al planner.
+
+```bash
+python3 -I -c 'import json,glob,sys
+ps=[json.load(open(f)) for f in glob.glob(sys.argv[1]+"/pedidos/*.json")]
+c=sum(len(p["usuario"])+len(p["sistema"]) for p in ps)
+print(round((c/4*0.10e-6 + len(ps)*1000*0.50e-6)*int(sys.argv[2])/18, 2), "USD")' $A/cupo-ruteo <pares que pasan>
+```
+
+```bash
+env -u DEEPSEEK_API_KEY ROOT_HOME=$H $BIN oraculo validar --casos $R/d5/final-api-160 \
+  --solo-revisor --calibrar-revisor --revisor-focos ruteo > $O/final-api-160.out 2>&1
+```
+
+- La salida es `$H/calibracion-revisor.json`. El orquestador lee solo `pasa`, las cotas y los conteos. No imprime detalles por par.
+- Después sigue el `validar` de D4 sin juez, con juez y con `--revisor-todo` (vuelta 146, paso 12). El tope sigue en 1 USD.
+
+### 4. P163 a: el estrato de Estructura
+
+**El brief es `docs/builds/brief-estrato-estructura-160.md`.**
+- Cada par compara el árbol de un commit que reorganiza código contra el árbol de su padre. Tests, manifiestos y lock son iguales.
+- **La marca tiene dos formas:** "divide", que parte un archivo grande, y "deduplica", que saca un bloque copiado de 20 líneas o más.
+- Además, el mensaje del commit debe nombrar un refactor. Eso baja el riesgo de una marca débil. No lo elimina.
+- **La forma usa la rúbrica, no los límites de la sonda.** La sonda usa 500, 80 y 10 líneas. Elegir con esos números mediría la sonda contra sí misma.
+- **Root corre sin juez,** a 0 USD. El ítem de legibilidad del juez queda sin medir, y el informe lo dice.
+- **No clona nada.** Usa los clones de `mineria-lentitud/` y los que clone Seguridad. Por eso su builder va después del de Seguridad.
+- Hacen falta 20 pares y 32 aciertos de 40. El mínimo es 10 pares. El piloto de 8 pares frena con 2 vistas o menos.
+- Cuesta 0 USD, un builder por cupo y cerca de una noche de podman. El piloto usa cerca de 3,5 h.
+- **Lectura del piloto:** si frena, la sonda no ve reorganizaciones reales. Cambiarla a la fórmula de la rúbrica sería una pregunta futura.
+
+### 5. P164 a: el mínimo de Pruebas
+
+**No hace falta brief.** Root ya tiene la regla y valida su rango (`config.rs:553`). Falta escribirla en el `root.toml` de cada home de Graft:
+
+```toml
+[decision.minimo]
+pruebas = 0.25
+```
+
+- **Rige desde la próxima ronda de Graft.** Las filas de rondas viejas no se recalculan, para no mezclar dos varas.
+- **Graft verifica con `r00t oraculo estado` que Pruebas sale calibrada** en cada tarea de la ronda. Sin calibrar, la regla no dispara.
+- Si Pruebas no está calibrada en alguna tarea, el orquestador llama al planner. Calibrarla tiene costo propio, y sería otra pregunta.
+- El acuerdo de decisión se mide otra vez con paquetes nuevos de esa ronda, calificados a ciegas (vuelta 159, sección 3).
+
+### 6. Las preguntas de los informes
+
+**Seguridad:**
+1. **El tope de 2 por repo va después del filtro con clones.** El clone es por repo, así que las reservas no cuestan red. El orden sigue fijado por la semilla.
+2. **Quedan como máximo 134 candidatos, y cerca de 131 sin D5.** Conté 218 avisos con un solo commit, en 104 repos. Alcanzan para 20 pares.
+3. **Un hallazgo de `configs-secretos` en los dos lados también saca el par.** El código trata igual a `gitleaks`, `configs-secretos` y `descarga` (`previos.rs:272`).
+   - Un secreto previo de cualquiera de los tres baja el puntaje del caso sano. El builder eligió solo `gitleaks`. El código manda.
+
+Las tres respuestas ya están en `brief-estrato-seguridad.md`, marcadas con "(v160)". El brief suma un tope de disco de 20 GB.
+
+**La marca de Eficiencia:**
+1. **Un benchmark que falla después de la primera corrida sigue corriendo.** Criterion no escribe estimaciones de un benchmark que falla, así que ese benchmark no entra en la comparación. Vale la decisión del builder.
+2. **Un par sin `Cargo.lock` cuenta como "fuera del workspace".** Sin lock, Root no arma la caché (`descarga.rs:125`), y el par no se mide sin red. Vale la decisión del builder.
+
+**La marca vuelve a medir esta noche, el 21, de 23:00 a 07:30.**
+- Los dos pares medidos el 17 quedan en `marca.jsonl` y no se repiten.
+- **El ciclo del cupo no corre de noche,** porque `medir_marca.py` frena si ve un `r00t`.
+- **Arranque:** 20 GiB o más sin asignar en btrfs, y 40 GB o más libres en `df`.
+- **Guardia nueva en `marca-160.sh`.** El bucle de `df` no ve el disco sin asignar, que fue la causa del 17. La guardia lee `/sys/fs/btrfs`:
+
+```bash
+B=/sys/fs/btrfs/4a196363-f3f8-40bb-9dd7-22123a1ec0f9
+sin_asignar() { a=$(cat $B/allocation/{data,metadata,system}/disk_total | awk '{s+=$1} END {printf "%d", s}')
+  echo $(( ($(cat $B/devices/dm-0/size) * 512 - a) / 1073741824 )); }    # GiB; hoy da 64
+```
+
+- Con menos de 8 GiB sin asignar, o menos de 20 GB en `df`, la guardia crea `mineria-lentitud/pausa`. El par en curso termina.
+- Con menos de 3 GiB sin asignar, la guardia también frena el contenedor.
+- **Freno nuevo, fijado antes de correr:** con 10 pares medidos y 0 válidos, crear `pausa` y llamar al planner con la cuenta de motivos.
+- Los frenos de la vuelta 159, paso 8, siguen iguales.
+
+### 7. El mapa de bugs
+
+**Decisión: no entra en el criterio 1, y queda para después del final por API.**
+- El criterio 1 pregunta si Root juzga bien. El mapa pregunta si la muestra representa a Rust. Son preguntas distintas.
+- **El examen con bugs reales de otra fuente ya está en marcha,** para tres dimensiones. Seguridad usa RustSec, y Eficiencia y Estructura usan commits reales.
+- La variante 1 pide embeddings, y eso cuesta API o Colab. D5 ya está armado, así que sumar tipos a `inyectar_d5` solo sirve para un D6.
+- **La nota de la bóveda queda como semilla.** Se retoma al planear un D6, o al cerrar el criterio 1. El usuario puede adelantarla.
+
+### 8. La política de disco
+
+**El problema no está donde parecía.** `du` cuenta dos veces los bloques compartidos por reflink. `btrfs filesystem du` cuenta cada bloque una vez.
+
+| Lugar | Tamaño según `du` | Tamaño real | Qué es |
+|---|---|---|---|
+| 29 volúmenes de podman `mineria-t-*` | 445 GiB, sin comprimir | **La mayor parte de los 353 GiB usados** | `target/` de cargo de la minería de noviembre. Último uso: 16 de noviembre |
+| `~/.cache/root-wt` | 117 GiB | 41 GiB: 28 exclusivos y 13 compartidos | Homes, minerías y copias con reflink |
+| `cache/` de los homes viejos | De 2 a 11 GiB cada una | Casi 0 exclusivo | Borrarlas libera casi nada |
+| `~/.local/share/graft` | 15 GiB | 15 GiB | Graft. No se toca |
+
+- Los volúmenes los usaban `mineria/base.py`, `mineria/s2_*.py` y `orquestador/build-ajuste-real.sh`. Ningún guion activo, Root ni Graft los nombra.
+- **El tamaño real de los volúmenes no está medido.** btrfs los comprime con zstd. `sudo compsize ~/.local/share/containers/storage/volumes` lo mide.
+
+**Las reglas:**
+1. **Una caché regenerable se borra sin respaldo.** Son `target/` y `cache/rust`. Un respaldo ocuparía lo mismo.
+2. **Los homes viejos de `root-wt` no se tocan ahora.** Comparten bloques por reflink, así que borrarlos libera poco. Si hace falta, se archivan sin `cache/` en un `tar.zst`.
+3. **Nunca se borran sin una pregunta propia:** `d5/`, `home-d5`, `home-d4`, `home-gold*`, `mineria-lentitud`, `mineria-seguridad`, `congelado-*`, `~/.local/share/root` y `~/.local/share/graft`.
+   - Tampoco los volúmenes `mineria-cargo`, `mineria-rustup` y `mina-hf`.
+4. **Topes por estrato, medidos con `du -s` antes de cada noche:**
+
+| Estrato | Carpeta | Tope |
+|---|---|---|
+| Eficiencia | `mineria-lentitud/` | 50 GB. Hoy usa 22 GB, y cada par deja cerca de 0,5 GB de `target/` |
+| Seguridad | `mineria-seguridad/` | 20 GB |
+| Estructura | `mineria-estructura/` | 15 GB |
+| Ajuste por cupo | `ajuste-cupo-160/` | 5 GB |
+
+   - Con un tope superado, el guion crea `pausa`, y el orquestador llama al planner.
+5. **Toda noche con podman usa la guardia de la sección 6.** La de `df` sola no alcanza.
+6. **Segunda tanda, con otra pregunta:** después del final por API y del `validar` de D4. Entran `home-d5/cache` y `d5/final-api-160/`.
+
+### 9. Pregunta para el usuario
+
+**P165. ¿Borramos los volúmenes de podman de la minería de noviembre?**
+
+Son 29 volúmenes `mineria-t-*` con carpetas `target/` de cargo. Ocupan la mayor parte del disco usado. Nadie los usa desde el 16 de noviembre.
+
+- **a) Borrar los 29 volúmenes `mineria-t-*`.** *(recomendada)*
+  - No hace falta respaldo: son resultados de compilar, y se regeneran compilando otra vez.
+  - Se conservan `mineria-cargo`, `mineria-rustup` y `mina-hf`. Así la minería vieja puede volver sin bajar todo.
+  - Libera la mayor parte de 445 GiB sin comprimir. El número real sale de `compsize`.
+- **b) Borrar solo los 6 más grandes:** `iwe`, `farm`, `sea-orm`, `ractor`, `watchexec` e `ironcalc`.
+  - Suman 336 GiB sin comprimir. Deja los repos chicos por si la minería vieja vuelve.
+- **c) No borrar nada.**
+  - Hoy quedan 64 GiB sin asignar. Alcanzan para la marca y los estratos, con la guardia nueva. Una corrida larga sin guardia puede llenar el disco otra vez.
+
+**Borrar un volumen no se puede deshacer.** Cuesta 0 USD. No frena nada hoy.
+
+### 10. La cola de podman
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 21, noche | 1. La marca de Eficiencia, con la guardia nueva | Hasta las 07:30 |
+| 22, día | 2. Lo que pida Graft | — |
+| 22, noche | 3. Lo que falte de la marca | Cerca de 8 h |
+| Después | 4. Piloto de Seguridad, y el resto si sigue | 3,5 h y 5,5 h |
+| Después | 5. Piloto de Estructura, y el resto si sigue | 3,5 h y 5,5 h |
+| Después del final por API | 6. `validar` de D4 sin juez, con juez y con `--revisor-todo` | Cerca de una noche |
+
+El ajuste por cupo, el sellado y el final por API no usan podman. Corren de día.
+
+### 11. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Por qué |
+|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | Faltan el ajuste por cupo, el final, D4, los tres estratos y el acuerdo en la decisión |
+| 2. Graft | **No cumple** | Sin Eficiencia, la exigencia va de 1,5 a 5,3 %. P164 a rige desde la próxima ronda |
+| 3. Sin mmorch | **Cumple** | `sin_mmorch.py` salió con 0 el 15, con Z17 |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | P163 a da la medición de Estructura: `brief-estrato-estructura-160.md` |
+
+### 12. Pasos del orquestador
+
+**Ya, el 21 de día:**
+
+1. Commitear esta vuelta, `brief-estrato-estructura-160.md` y los cambios de `brief-estrato-seguridad.md`.
+2. Pasar P165 al usuario.
+3. Anotar el sha256 de Z18. Armar los casos del ajuste con los pasos A y B de la sección 2.
+   **Con menos de 15 `ok`, o sin `final: 0 procesados`,** llamar al planner.
+4. Correr `ataque_d5.py` y `sellar_d5.py` (sección 3). Anotar el sha del tar en el registro.
+5. Correr la primera pasada de los tres brazos (paso C). **Con más de 1500 pedidos,** llamar al planner.
+6. Correr el ciclo del paso D. Cortarlo entre brazos antes de las 22:45.
+7. Relanzar el builder de `brief-estrato-seguridad.md` por cupo, en `mineria-seguridad/`. Exigir las autopruebas en verde.
+8. Avisar a Graft P164 a: la línea de la sección 5, la verificación de calibración y la ronda desde la que rige.
+
+**Esta noche, el 21:**
+
+9. Sumar la guardia de la sección 6 a `marca-160.sh`. Verificar el arranque: 20 GiB sin asignar y 40 GB libres.
+   Correr la marca hasta las 07:30. **Con 10 pares medidos y 0 válidos,** crear `pausa` y llamar al planner.
+
+**El 22, de día:**
+
+10. Seguir el ciclo del cupo. Elegir el brazo con la regla del paso E. Anotar el resultado en el registro.
+11. Con el builder de Seguridad listo, seguir el paso 14 de la vuelta 159: clonar `clonar.txt`, armar los pares y estimar las vistas.
+12. Lanzar el builder de `brief-estrato-estructura-160.md` por cupo, después del de Seguridad.
+
+**Con `ruteo` elegido:**
+
+13. Abrir el final, armar sus casos, estimar el costo y correr el final por API (sección 3). Anotar solo cifras agregadas.
+14. Correr el `validar` de D4 de noche, sin juez, con juez y con `--revisor-todo`. El tope sigue en 1 USD.
+15. Llamar al planner para el brief de la Tarea 203 y la segunda tanda de disco. La 201 sigue en la misma cola.
+
+**Con el sí de P165:**
+
+16. Verificar que ningún contenedor existe con `podman ps -a`. Borrar los volúmenes elegidos con `podman volume rm`.
+    Anotar en el registro el espacio sin asignar antes y después.

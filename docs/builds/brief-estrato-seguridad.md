@@ -2,6 +2,9 @@
 
 Este brief vale solo. La fuente de verdad es `.claude/plans/root.plan.md`, vuelta 159. Sigue la forma de `brief-estrato-eficiencia.md`.
 
+**Vuelta 160: retomá desde la Parte 1.** El primer builder frenó por falta de disco. `elegir_avisos.py` tiene solo la autoprueba.
+Revisá esa autoprueba contra este brief antes de usarla. La vuelta 160 cambió cuatro reglas, marcadas con "(v160)".
+
 ## Qué es esto
 
 Root evalúa el trabajo de un builder. En el set gold, su dimensión Seguridad dio el mismo nivel en los 24 paquetes, así que el kappa no mide nada.
@@ -22,7 +25,8 @@ Los tests, los manifiestos y el `Cargo.lock` son iguales en los dos árboles.
 | sano | vulnerable | corregido | no hay falla | Seguridad tiene `valor` 1 |
 
 Un hallazgo previo no baja el puntaje de Seguridad (`src/oracle/mod.rs`, Tarea 103). Por eso el `valor` mira solo lo que el cambio agrega.
-Un secreto previo sí baja el puntaje. Un par con un hallazgo de gitleaks en los dos lados sale entero, con su motivo.
+Un secreto previo sí baja el puntaje. **(v160)** Un par con un hallazgo de secretos en los dos lados sale entero, con su motivo.
+Las fuentes de secretos son las de `FUENTES_DE_SECRETOS` en `src/oracle/previos.rs`: `gitleaks`, `configs-secretos` y `descarga`.
 
 **El kappa usa dos categorías, con 20 pares y 40 casos.** El corte de 0,6 pide 32 aciertos. El mínimo para informar es 10 pares. La tabla de `brief-estrato-eficiencia.md` vale acá.
 
@@ -35,7 +39,8 @@ Además, un arreglo que agrega un `unwrap()` da una falsa alarma. **Por eso hay 
 
 La base es `colab-pruebas/home-d4/cache/rustsec/crates/`. `orquestador/contar-rustsec-159.py` contó, sin red:
 - 1621 avisos, y 528 con versión corregida, fecha desde 2021 y un commit o PR de GitHub.
-- Fuera de D5, 213 nombran un solo commit y 23 nombran varios, en 108 repos. **Con tope de 2 por repo, quedan hasta 139,** contando los dos grupos.
+- Fuera de D5, 213 nombran un solo commit y 23 nombran varios, en 108 repos.
+- **(v160)** La regla 1 admite solo un commit. Con tope de 2 por repo, quedan como máximo 134, y cerca de 131 sin D5.
 - 287 nombran solo una PR. No entran, porque piden red.
 
 ## Qué construís
@@ -46,7 +51,8 @@ Trabajá en `~/.cache/root-wt/mineria-seguridad/`. La semilla es `20261216`. Imp
 
 1. Leé los avisos. Un aviso entra si no es informativo ni retirado, tiene `patched`, es de 2021 o posterior y nombra un solo commit de GitHub.
 2. Sacá todo repo de `../d5/sorteo.json`. Imprimí solo cuántos salieron, nunca sus nombres.
-3. Ordená por `sha256("20261216/<id del aviso>")` y guardá 2 por repo como máximo. **No clones:** `clonar.txt` lleva la lista para el orquestador.
+3. Ordená por `sha256("20261216/<id del aviso>")`. **No clones:** `clonar.txt` lleva un repo por línea, para el orquestador.
+   - **(v160)** El tope de 2 por repo va después del punto 4. Un clone sirve a todos los avisos de su repo, así que las reservas no cuestan red.
 4. Con los clones, F entra si cumple todo esto:
    - Tiene un solo padre.
    - Cambia de 1 a 400 líneas de producción.
@@ -90,6 +96,8 @@ Seguí la Parte 4 de `brief-estrato-eficiencia.md`, con estos cambios:
 - No corras podman, `r00t`, Colab, `gh`, `claude` ni una API. La autoprueba no usa la red.
 - No leas `d5/` ni `home-d5/`. El código lee `sorteo.json` en producción, y los tests usan uno de juguete.
 - Haiku construye, y Sonnet organiza y revisa. Cada parte empieza con un test en rojo.
+- **(v160)** El tope de disco del estrato es 20 GB en `mineria-seguridad/`, medido con `du -s`. Con más, el guion crea `pausa` y frena.
+- **(v160)** Si una escritura da `No space left on device`, frená y escribí el informe. No reintentes.
 
 ## Informe
 
