@@ -257,7 +257,7 @@ pub struct Revisor {
 impl Default for Revisor {
     fn default() -> Self {
         Revisor {
-            tope_usd_lado: 0.05,
+            tope_usd_lado: 0.15,
             max_tokens_entrada: 60000,
             max_hallazgos_llamada: 5,
             alto_con_mutacion: false,
@@ -1595,7 +1595,7 @@ tope_usd = 200.0
     fn config_sin_ruteo_revisa_deja_revisor_apagado_y_defaults() {
         let c = Config::desde_texto("umbral_wilson = 0.6\n").expect("carga");
         assert!(c.ruteo.revisa.is_none(), "revisor apagado por defecto");
-        assert_eq!(c.revisor.tope_usd_lado, 0.05);
+        assert_eq!(c.revisor.tope_usd_lado, 0.15);
         assert_eq!(c.revisor.max_tokens_entrada, 60000);
         assert_eq!(c.revisor.max_hallazgos_llamada, 5);
         assert!(!c.revisor.alto_con_mutacion);
