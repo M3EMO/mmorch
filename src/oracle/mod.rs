@@ -2489,6 +2489,24 @@ fn puntaje_de_eficiencia(
     if auto.is_empty() {
         return puntaje_de(DIMENSION, sondas, extra, tarea);
     }
+    // Sin `[eficiencia]` y sin línea base (el inicial no compila) o sin tests, la dimensión no aplica. El motivo es
+    // el de la primera medida. Un motivo distinto (como un plazo vencido) sigue siendo sin veredicto.
+    let sin_base_o_tests = |motivo: &str| {
+        [
+            eficiencia::MOTIVO_SIN_LINEA_BASE,
+            eficiencia::MOTIVO_INICIAL_SIN_TESTS,
+        ]
+        .contains(&motivo)
+    };
+    let motivo_no_aplica = auto.first().and_then(|m| m.motivo.clone()).filter(|_| {
+        tarea.eficiencia.is_none()
+            && auto
+                .iter()
+                .all(|m| m.motivo.as_deref().is_some_and(sin_base_o_tests))
+    });
+    if let Some(motivo) = motivo_no_aplica {
+        return puntaje_no_aplica(DIMENSION, motivo, Vec::new());
+    }
     let auto_min = auto.iter().filter_map(valor_de_medida).reduce(f32::min);
     let banco = sondas.into_iter().next();
     let valor_banco = banco.as_ref().and_then(|s| s.valor);
@@ -2510,18 +2528,6 @@ fn puntaje_de_eficiencia(
             puntaje_de(DIMENSION, vec![sonda], extra, tarea)
         }
         None => {
-            // Sin `[eficiencia]` y con el estado inicial sin compilar, ninguna medida tiene línea base: la
-            // dimensión no aplica. Un motivo distinto (como un plazo vencido) sigue siendo sin veredicto.
-            let sin_linea_base = auto
-                .iter()
-                .all(|m| m.motivo.as_deref() == Some(eficiencia::MOTIVO_SIN_LINEA_BASE));
-            if tarea.eficiencia.is_none() && sin_linea_base {
-                return puntaje_no_aplica(
-                    DIMENSION,
-                    eficiencia::MOTIVO_SIN_LINEA_BASE.into(),
-                    Vec::new(),
-                );
-            }
             // El motivo del banco va primero. Después, los de cada medida, sin repetir.
             let mut motivos: Vec<String> = banco.and_then(|s| s.motivo).into_iter().collect();
             for motivo in auto.iter().filter_map(|m| m.motivo.clone()) {
@@ -2677,6 +2683,7 @@ fn es_no_aplica(motivo: &str) -> bool {
         entrega::MOTIVO_SIN_ITEMS,
         MOTIVO_SIN_REQUISITOS,
         eficiencia::MOTIVO_SIN_LINEA_BASE,
+        eficiencia::MOTIVO_INICIAL_SIN_TESTS,
         mutacion::MOTIVO_SIN_CODIGO_REPO,
         mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
         mutacion::MOTIVO_SIN_VIABLES,
@@ -2695,6 +2702,7 @@ fn sumar_avisos_de_no_aplica(v: &mut Veredicto) {
             let motivo = p.no_aplica.as_deref()?;
             let de_ausencia = [
                 eficiencia::MOTIVO_SIN_LINEA_BASE,
+                eficiencia::MOTIVO_INICIAL_SIN_TESTS,
                 mutacion::MOTIVO_SIN_CODIGO_REPO,
                 mutacion::MOTIVO_SIN_CODIGO_CAMBIO,
                 mutacion::MOTIVO_SIN_VIABLES,
@@ -4537,6 +4545,106 @@ mod tests {
         let p = puntaje_de_eficiencia(&tarea, Vec::new(), Vec::new(), &auto, true);
         assert!(p.sin_veredicto.is_some());
         assert_eq!(p.no_aplica, None);
+    }
+
+    /// Las cuatro medidas de eficiencia sin tests en el estado inicial.
+    fn las_cuatro_sin_tests_iniciales() -> Vec<MedidaEficiencia> {
+        [
+            "tiempo_tests",
+            "memoria_pico",
+            "tiempo_compilacion",
+            "tamano_binario",
+        ]
+        .iter()
+        .map(|m| medida_eficiencia_sin_valor(m, eficiencia::MOTIVO_INICIAL_SIN_TESTS))
+        .collect()
+    }
+
+    #[test]
+    fn eficiencia_con_las_cuatro_medidas_sin_tests_iniciales_es_no_aplica() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut tarea = tarea_rust(tmp.path());
+        tarea.eficiencia = None;
+        let p = puntaje_de_eficiencia(
+            &tarea,
+            Vec::new(),
+            Vec::new(),
+            &las_cuatro_sin_tests_iniciales(),
+            true,
+        );
+        assert_eq!(
+            p.no_aplica.as_deref(),
+            Some(eficiencia::MOTIVO_INICIAL_SIN_TESTS)
+        );
+        assert_eq!(p.sin_veredicto, None);
+    }
+
+    #[test]
+    fn eficiencia_con_medidas_mezcladas_de_sin_base_y_sin_tests_da_el_motivo_de_la_primera() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut tarea = tarea_rust(tmp.path());
+        tarea.eficiencia = None;
+        let mut primera_sin_base = las_cuatro_sin_linea_base();
+        primera_sin_base[1] =
+            medida_eficiencia_sin_valor("memoria_pico", eficiencia::MOTIVO_INICIAL_SIN_TESTS);
+        let p = puntaje_de_eficiencia(&tarea, Vec::new(), Vec::new(), &primera_sin_base, true);
+        assert_eq!(
+            p.no_aplica.as_deref(),
+            Some(eficiencia::MOTIVO_SIN_LINEA_BASE)
+        );
+        let mut primera_sin_tests = las_cuatro_sin_linea_base();
+        primera_sin_tests[0] =
+            medida_eficiencia_sin_valor("tiempo_tests", eficiencia::MOTIVO_INICIAL_SIN_TESTS);
+        let p = puntaje_de_eficiencia(&tarea, Vec::new(), Vec::new(), &primera_sin_tests, true);
+        assert_eq!(
+            p.no_aplica.as_deref(),
+            Some(eficiencia::MOTIVO_INICIAL_SIN_TESTS)
+        );
+        assert_eq!(p.sin_veredicto, None);
+    }
+
+    #[test]
+    fn eficiencia_con_sin_tests_iniciales_y_un_plazo_vencido_sigue_sin_veredicto() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let mut tarea = tarea_rust(tmp.path());
+        tarea.eficiencia = None;
+        let mut auto = las_cuatro_sin_tests_iniciales();
+        auto[0] = medida_eficiencia_sin_valor("tiempo_tests", "superó el plazo de 1 s");
+        let p = puntaje_de_eficiencia(&tarea, Vec::new(), Vec::new(), &auto, true);
+        assert!(p.sin_veredicto.is_some());
+        assert_eq!(p.no_aplica, None);
+    }
+
+    #[test]
+    fn eficiencia_con_eficiencia_declarada_y_sin_tests_iniciales_no_pasa_a_no_aplica() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let tarea = tarea_rust(tmp.path());
+        assert!(tarea.eficiencia.is_some());
+        let p = puntaje_de_eficiencia(
+            &tarea,
+            Vec::new(),
+            Vec::new(),
+            &las_cuatro_sin_tests_iniciales(),
+            true,
+        );
+        assert_eq!(p.no_aplica, None);
+        assert_eq!(
+            p.sin_veredicto.as_deref(),
+            Some(eficiencia::MOTIVO_INICIAL_SIN_TESTS)
+        );
+    }
+
+    #[test]
+    fn no_aplica_eficiencia_sin_tests_iniciales_deja_listo_sin_regla_de_regresion() {
+        let base = tempfile::tempdir().expect("base");
+        let motivo = eficiencia::MOTIVO_INICIAL_SIN_TESTS;
+        let mut v = veredicto_con_no_aplica(Dimension::Eficiencia, motivo);
+        sumar_avisos_de_no_aplica(&mut v);
+        let i = informe_de_no_aplica(&v, base.path());
+        assert_eq!(i.decision, Decision::Listo, "{}", i.motivo);
+        assert!(!i.motivo.contains("eficiencia_regresion"), "{}", i.motivo);
+        let aviso = format!("Eficiencia no aplica: {motivo}");
+        assert!(v.avisos.contains(&aviso), "{:?}", v.avisos);
     }
 
     #[test]
