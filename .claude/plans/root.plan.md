@@ -24827,3 +24827,155 @@ No leí `d5/`, `home-d5/`, el final por API ni nada sellado. No corrí podman, `
 
 14. Seguir los pasos 13 a 15 de la vuelta 161, con P166 a y P167 a: cerrar Estructura después de su piloto y llamar al planner para la segunda tanda de disco.
 15. En el próximo pedido de build de Root, llamar al planner para el brief de la Tarea 204.
+
+## Vuelta 163 (2026-12-22): la marca de Eficiencia no da pares, el medidor se arregla y la elección de pares va a P168
+
+Fuentes: las vueltas 161 y 162, las últimas 15 líneas de `registro.md`, `informe-marca-159.md`, `informe-lentitud.md` y `medir_marca.py`.
+También leí `marca.jsonl`, los cuatro logs de esta noche en `logs-marca/`, `marca-160.sh`, `guardia-marca-160.sh` y su salida.
+Leí `par.json`, los manifiestos y los `Cargo.lock` de `pares/`, y un `estimates.json` de `tinyvec`.
+Leí la nota de la bóveda `root-por-qué-la-marca-de-eficiencia-no-da-pares-válidos-y-có.md`, pedida por el usuario.
+No leí `d5/`, `home-d5/` ni nada sellado. No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API.
+
+**Hechos desde la vuelta 162:**
+- Z19 está mezclado: PR #24, commit `5db24886`. La suite con podman dio 4835 verdes y 0 fallos.
+- El release de Z19 está congelado en `colab-pruebas/congelado-5db2488/r00t`, sha256 `c108ba5e…82bb8`. Graft está avisado.
+- `marca.jsonl` tiene 14 filas, todas con `vale false`. Dos son del 17 y doce de la noche del 21.
+- La guardia puso `pausa` a las 00:36, con 10 medidos y 0 válidos. El par en curso terminó a las 01:02.
+- El par `chumsky` se midió con la suite de Root en paralelo. Su resultado puede tener ruido.
+
+### 1. Diagnóstico: cinco defectos del medidor, cuatro pares sin medida posible y cuatro pares que no se mueven
+
+**Cada fila tiene una causa leída en disco, no supuesta.**
+
+| Clase | Filas | Pares | Causa |
+|---|---|---|---|
+| Defecto del medidor | 2 | `tinyvec` ×2 | criterion 0.3.0 escribe `"Median"`. `leer_medianas` busca `"median"` y no ve nada |
+| Defecto del medidor | 1 | `jsonschema-7bd9654c68` | Un contenedor del 17 quedó con el mismo nombre. Podman sale con 125 |
+| Defecto del medidor | 1 | `simd-json` | El rustc de la imagen trae lints nuevos. El repo tiene `deny(warnings)` y no compila |
+| Defecto del medidor | 1 | `jsonschema-5773229ed0` | Corre 12 benchmarks y pasa el plazo. Solo 4 son del paquete cambiado |
+| Error del orquestador | 1 | `chumsky` | Razón 0,999, medida con la suite en paralelo |
+| Sin medida posible hoy | 2 | `datafusion-sqlparser-rs` ×2 | El benchmark vive fuera del workspace, como decidió la vuelta 159 |
+| Sin medida posible hoy | 1 | `roaring-rs` | El benchmark baja datos de github. Sin red falla, y es correcto |
+| Sin medida posible hoy | 1 | `itertools` | 9 benchmarks no entran en 30 min. Arreglarlo pide más plazo |
+| Comparan y no se mueven | 4 | `clap` ×2, `httparse`, `ahash` | Razón mayor 1,022, 1,013, 0,978 y 0,838 |
+
+- **El defecto de `tinyvec` no deja log.** El contenedor sale con 0, y el guion no anota nada. Lo encontré en `estimates.json`.
+- **Los cuatro defectos tienen arreglo chico.** Afectan también a pares sin medir: `roaring-rs` tiene otros dos con criterion 0.3.0.
+- **`ahash` comparó lo correcto.** Su benchmark `ahash` muere al empezar, porque pide AES. El benchmark `map` usa el hash cambiado y no mejora.
+- La nota de la bóveda cuenta 9 filas de infraestructura y 5 que comparan. Coincide: de esas 9, 5 se arreglan y 4 no.
+
+**Las cuatro filas que comparan dicen lo importante: el commit no acelera lo que miden los benchmarks.**
+- Sus razones están cerca de 1,0. Un ruido de 10 % no explica eso. La regla de 1,10 no es el problema.
+- La literatura da la misma causa. Un microbenchmark solo ve un cambio si cubre ese código (Grambow, Laaber y Leitner, 2022).
+- Elegir commits por el mensaje da muchos falsos positivos (PerfCurator, 2024). Esta marca elige así.
+- **Contar instrucciones con callgrind no ayuda acá.** Baja el ruido, y estas razones no son ruido.
+
+**Proyección, solo con cuentas sobre `pares/`:**
+- Quedan 46 pares sin medir. Cerca de 12 no tienen medida posible: 3 de `datafusion`, 3 de `roaring-rs` y 6 de `itertools`.
+- Con los 6 pares que se miden otra vez, quedan cerca de 40 comparaciones posibles, más las 4 de hoy.
+- El mínimo del estrato es 10 pares válidos. Pide una tasa de 25 % o más.
+- Con 0 de 4, la cota superior al 90 % es 0,29. Todavía no descarta el estrato.
+
+### 2. Decisión: la marca sigue esta noche con el medidor arreglado y con un corte nuevo
+
+**No sigue tal cual.** Los cinco defectos volverían a gastar la noche. `jsonschema` tiene 4 pares más, y `tinyvec` falla siempre.
+**No cambia el criterio de elección esta noche.** Pide API y cambia la dirección del estrato. Va como P168.
+
+**El brief es `docs/builds/brief-marca-163.md`.** Tiene cinco puntos y seis tests en rojo:
+1. `leer_medianas` acepta `"median"` y `"Median"`.
+2. Cada contenedor corre con `--replace`.
+3. El `cargo bench` corre con `RUSTFLAGS=--cap-lints=warn`. Ningún par fija `rustflags` para x86, así que la variable no pisa nada.
+4. Si algún benchmark es del paquete cambiado, corren solo esos.
+5. Los pares de un repo con "marca sin tiempo" van al final de la cola.
+- **La regla de la marca no cambia.** Root todavía no vio ningún par, así que el arreglo no ajusta nada a un resultado.
+- Cuesta 0 USD de API y un builder por cupo, como el de la 159. El builder no usa podman.
+
+**Seis filas se miden otra vez:** `tinyvec-db5465a108`, `tinyvec-1624ff22e3`, `jsonschema-7bd9654c68`, `simd-json-c32089ad8a`, `jsonschema-5773229ed0` y `chumsky-c388f628b2`.
+- Las otras 8 filas quedan. Contienen 4 comparaciones limpias: `clap` ×2, `httparse` y `ahash`.
+
+**Corte nuevo, fijado antes de medir.** Reemplaza al de "10 medidos y 0 válidos" de la vuelta 160.
+- Una comparación limpia es una fila con `benchmarks` mayor que 0. Se cuentan en todo `marca.jsonl`.
+- **Con 12 comparaciones limpias y 0 válidas, la guardia crea `pausa`.** La cota superior al 90 % de 0 en 12 es 0,12.
+  Con 40 comparaciones posibles, eso da cerca de 5 válidos. No llega al mínimo de 10.
+- **Con una fila nueva "sin estimaciones", o un log con "código 125", la guardia también crea `pausa`.** Esas filas indican un defecto que el arreglo no cubrió.
+- Los frenos de disco de la vuelta 160 no cambian.
+
+**Si la guardia corta antes de las 03:30, corre el piloto de Estructura en el resto de la noche.** Es estático y no tiene ruido de tiempo.
+- Usa Z16 y la regla de la vuelta 161, sección 6. `correr_root.py` retoma si llega a las 07:30.
+- El piloto no corre en paralelo con la marca. La marca mide tiempos, y el caso de `chumsky` ya lo mostró.
+
+**Si el builder no termina, o su autoprueba falla, la marca no corre esta noche.** En su lugar corre el `validar` de D4.
+
+### 3. Un conflicto de fuentes: la marca toca el criterio 1, no el 2
+
+- El pedido dice que el criterio 2 depende de la marca. El plan dice otra cosa.
+- La marca alimenta el kappa de Eficiencia, y ese kappa es del criterio 1 (vuelta 157: "Eficiencia no cumple el criterio 1").
+- El criterio 2 es Graft. La vuelta 159, sección 4, lo mide en la columna "sin Eficiencia".
+- **Sigo el plan.** P168 habla del criterio 1.
+
+### 4. Preguntas para el usuario
+
+**P168. Si la marca de esta noche corta por el corte nuevo, ¿cómo se eligen los pares de Eficiencia?**
+
+Los commits elegidos por su mensaje casi nunca aceleran lo que miden los benchmarks del repo. En 4 comparaciones limpias, la mejor razón fue 1,022, y el corte pide 1,10.
+
+- **a) Cerrar Eficiencia como "sin marca suficiente", con el límite escrito en el informe de Root.**
+  - Cuesta 0 USD. El criterio 1 queda con Eficiencia sin kappa medido, igual que Seguridad y Estructura con P167 a.
+- **b) Elegir los pares por medición, como GSO.** *(recomendada)*
+  - Haiku lee el diff y escribe un benchmark de criterion que llama a la función cambiada. Corre en los dos lados con el medidor arreglado.
+  - Entra solo el par cuyo benchmark mejora 1,10 o más. El commit es real; solo la carga se escribe. Sigue la idea de P163 a.
+  - El benchmark escrito sirve solo de marca. Root no lo ve.
+  - Cuesta API de Haiku para unos 60 pedidos, menos de 0,5 USD según la tarifa de la vuelta 161, sin medir. Suma un builder por cupo y 1 o 2 noches de podman.
+  - Un benchmark que no compila en el lado lento saca el par.
+- **c) Inyectar lentitud sintética en el código, como el inyectado de D5.**
+  - La marca es segura por construcción. Mide un caso armado, no uno real, y va contra la idea de P163 a.
+  - Cuesta un builder por cupo y cerca de una noche de podman.
+
+**La pregunta no frena nada hoy.** La marca corre esta noche con el medidor arreglado. Si da pares válidos, P168 no aplica.
+
+### 5. La cola de podman
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 22, día | 1. La ronda de Graft con Z19 | Lo que pida Graft |
+| 22, noche | 2. La marca arreglada, con el corte nuevo | Hasta el corte o las 07:30 |
+| 22, noche, si la marca corta antes de las 03:30 | 3. Piloto de Estructura, 8 pares, con Z16 | Cerca de 3,5 h |
+| 23, noche | 4. `validar` de D4 sin juez y con juez, con Z18 | Cerca de una noche |
+| 24, noche, si no corrió el 22 | 5. Piloto de Estructura | Cerca de 3,5 h |
+| Si el piloto lo pide | 6. El resto de Estructura | Cerca de 5,5 h |
+| Con P168 b o c | 7. La marca nueva | 1 o 2 noches |
+
+- El builder de la marca no usa podman. Corre de día junto a Graft.
+- **D4 pasa a la noche del 23.** La marca y el piloto entran juntos en una noche; D4 pide una noche entera.
+
+### 6. Pasos del orquestador
+
+**El 22, de día:**
+
+1. Commitear esta vuelta y `docs/builds/brief-marca-163.md`.
+2. Anotar en el registro: "Marca 21-22: 5 defectos del medidor, 1 par con ruido, 4 sin medida posible, 4 que no se mueven. Brief marca-163; corte de 12 limpias (vuelta 163)". Pasar P168 al usuario.
+3. Lanzar el builder de `brief-marca-163.md` por cupo, como `builder-marca-159.sh`. No usa podman.
+4. Leer `informe-marca-163.md`. Con la autoprueba en verde:
+   - Copiar `marca.jsonl` a `marca.jsonl.v-antes-163`.
+   - Dejar en `marca.jsonl` solo las 8 filas que no se miden otra vez (sección 2).
+5. Escribir `marca-163.sh` y `guardia-marca-163.sh` como copias de las de la 160, con el corte nuevo de la sección 2.
+   - La guardia cuenta las filas de todo `marca.jsonl` con `benchmarks` mayor que 0. Arranca con 4 limpias.
+   - Programar el timer de las 23:00. El arranque pide lo mismo que en la 160: 20 GiB sin asignar y 40 GB libres.
+6. Seguir los pasos 8 y 9 de la vuelta 162: la ronda de Graft con Z19 y la guardia de `oraculo calibrar` de Eficiencia.
+
+**La noche del 22:**
+
+7. Correr `marca-163.sh` de 23:00 a 07:30.
+8. Si la guardia corta antes de las 03:30, correr `correr_root.py --piloto` de Estructura con Z16. Aplicar la regla de la vuelta 161, sección 6.
+9. Si el builder no terminó o falló, correr en su lugar el `validar` de D4 con Z18, sin `--revisor-todo` y con tope de 1 USD.
+
+**El 23:**
+
+10. Contar las filas de la marca por motivo, solo cifras. Llamar al planner con la cuenta y la respuesta de P168.
+    - Con 8 marcas válidas, seguir los pasos 8 a 10 de la vuelta 158: el piloto de Eficiencia.
+11. De noche, correr el `validar` de D4, si no corrió el 22.
+
+**Las noches siguientes:**
+
+12. Correr el piloto de Estructura, si no corrió el 22. Si da 5 vistas o más, correr el resto otra noche.
+13. Con P168 b o c, llamar al planner para el brief de la marca nueva.
