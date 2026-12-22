@@ -24979,3 +24979,83 @@ Los commits elegidos por su mensaje casi nunca aceleran lo que miden los benchma
 
 12. Correr el piloto de Estructura, si no corrió el 22. Si da 5 vistas o más, correr el resto otra noche.
 13. Con P168 b o c, llamar al planner para el brief de la marca nueva.
+
+### 7. Brief de P168 b, escrito por adelantado
+
+El usuario respondió P168: "b) Por medición, estilo GSO (Recommended)". Aplica solo si la marca del 22 no da 8 válidos.
+El brief es `docs/builds/brief-marca-gso-164.md`. Si la marca da 8 válidos, el brief queda sin usar.
+Fuentes: la nota de la bóveda, `elegir_lentos.py`, `armar_lentos.py`, `medir_marca.py`, `correr_root.py` y los dos informes.
+También conté manifiestos y `Cargo.lock` de `pares/`. No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API.
+
+**Qué hace el brief:**
+- Un guion nuevo, `escribir_carga.py`, arma un pedido para Haiku por par, con el diff del par.
+- Haiku escribe un benchmark de criterion que llama a la función cambiada.
+- El guion lo inserta en una copia, `carga/pares/<par>/`, en los dos lados. Root lee `pares/` y `home-lentitud/`, y no ve la copia.
+- `medir_marca.py` mide la copia sin cambios, con `principal(argv, RAIZ / "carga")`. Solo corre la carga.
+- Una carga que no compila en el lado lento saca el par.
+
+**Cuentas sobre `pares/`:**
+- Entran 49 de 60 pares. Los otros 11 no tienen criterion en el paquete cambiado, y sumarlo cambiaría el `Cargo.lock`.
+- La carga rescata pares sin medida posible hoy: `itertools` corre un solo benchmark, y `roaring-rs` ya no baja datos.
+- **Costo estimado:** cerca de 0,02 USD de entrada y 0,10 USD de salida máxima. Sale de contar caracteres, sin llamar a la API.
+  El guion se niega a escribir los pedidos si el máximo pasa 0,5 USD.
+- El disco alcanza: hay 304 GB libres, y un `target/` de un par ocupa cerca de 1 GB.
+- Con unos 10 minutos por par, 49 pares piden cerca de 8 horas. Entran en una noche larga o en dos.
+
+**Corte de la marca nueva, fijado antes de medir:**
+- La guardia cuenta en `carga/marca.jsonl`. Una comparación limpia es una fila con `benchmarks` mayor que 0.
+- Con 12 comparaciones limpias y 0 válidas, la guardia crea `carga/pausa`. Es el mismo corte de la sección 2.
+- La guardia también crea `carga/pausa` si los válidos ya no pueden llegar a 10.
+  La cuenta suma los válidos de la carga, los válidos del 22 (con P170 a) y los pares de carga sin fila.
+- Los frenos de disco de la vuelta 160 no cambian.
+
+**Pasos del orquestador el 23, si la marca corta sin 8 válidos:**
+
+1. Contar las filas de la marca del 22 por motivo, solo cifras (paso 10 de la sección 6).
+2. Lanzar el builder de `brief-marca-gso-164.md` por cupo, como `builder-marca-159.sh`. No usa podman ni API.
+3. Leer `informe-carga-164.md`. Pedir la autoprueba en verde y la salida de `--estimar` bajo 0,5 USD.
+4. Correr `python3 -I escribir_carga.py --pedidos`. Leer la estimación impresa antes de seguir.
+   - Si pasa 0,5 USD, el guion sale con 5. Frenar y preguntar al usuario.
+5. Mandar los pedidos a Haiku por API, de a uno, en una subshell. La clave vive solo dentro de esa subshell:
+   ```sh
+   ( # cargar la clave acá, solo en esta subshell
+     cd ~/.cache/root-wt/mineria-lentitud/carga && mkdir -p respuestas-crudas
+     for f in pedidos/*.json; do
+       p=$(basename "$f" .json); [ -s "respuestas-crudas/$p.json" ] && continue
+       curl -sS https://api.anthropic.com/v1/messages \
+         -H @<(printf 'x-api-key: %s\n' "$ANTHROPIC_API_KEY") \
+         -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+         --data-binary @"$f" -o "respuestas-crudas/$p.json"
+     done )
+   ```
+   - El encabezado sale de `printf`, que es interno del shell. Así la clave no queda en la lista de procesos.
+   - El hook `curl-guard` frena curl con operadores de shell. Si frena este paso, el usuario agrega el permiso en `settings.local.json`.
+6. Correr `python3 -I escribir_carga.py --respuestas`. Anotar el costo real que imprime y los pares que salen, por motivo.
+7. Verificar que `grep -rl root_carga pares home-lentitud` no da nada.
+8. Escribir `marca-164.sh` y `guardia-marca-164.sh` como copias de las de la 163.
+   - La marca corre `escribir_carga.py --medir --hasta 07:30`. La guardia usa `carga/pausa` y el corte de arriba.
+   - El arranque pide lo mismo que en la 160: 20 GiB sin asignar y 40 GB libres.
+9. **Si los pasos 2 a 8 terminan antes de las 22:30,** programar `marca-164.sh` a las 23:00 del 23.
+   El `validar` de D4 pasa a la noche del 24. Si no terminan, D4 corre el 23 y la marca nueva el 24.
+10. La marca nueva no corre en paralelo con nada. El caso de `chumsky` mostró el ruido.
+11. Al terminar, contar las filas de `carga/marca.jsonl` por motivo. Llamar al planner con la cuenta y las respuestas de P169 y P170.
+
+### 8. Preguntas para el usuario
+
+**P169. Si la marca por carga da menos de 10 pares válidos, ¿qué hace Eficiencia?**
+
+- **a) Cerrar Eficiencia como "sin marca suficiente", como P168 a.**
+  - Cuesta 0 USD. El criterio 1 queda sin kappa de Eficiencia, con el límite escrito en el informe de Root.
+- **b) Una segunda ronda de Haiku solo para los pares cuya carga no compiló en ningún lado.** *(recomendada)*
+  - El pedido suma las últimas 40 líneas del error de compilación. GSO también itera sobre el error.
+  - Cuesta menos de 0,15 USD de API y una noche de podman. Si sigue sin llegar a 10, se aplica a.
+- **c) Bajar el umbral a 1,05.**
+  - Gana pares, pero la auditoría de Chen y otros (2026) muestra que las ganancias chicas no se repiten en otra máquina.
+
+**P170. Si la marca del 22 da entre 1 y 7 pares válidos, ¿se suman a los válidos de la carga?**
+
+- **a) Sumar, con el origen anotado en cada fila.** *(recomendada)*
+  - Las dos marcas usan la misma regla de 1,10 sobre el mismo commit real. Solo cambia la carga.
+  - Un par que vale en las dos cuenta una vez.
+- **b) Usar solo la carga.**
+  - El estrato queda con un solo origen de marca. Pierde hasta 7 pares válidos.
