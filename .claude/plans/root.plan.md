@@ -24698,3 +24698,132 @@ Seguridad ve como máximo 6 de 34 vulnerabilidades reales. Estructura ve como m�
 13. **P167 a o c:** cerrar Seguridad ya, y Estructura después del piloto. Con c, llamar al planner para los comandos del revisor sobre los 34 pares.
 14. **P166 b o c:** llamar al planner para el brief. Con a, no hacer nada.
 15. Después de D4, llamar al planner para la segunda tanda de disco: `home-d5/cache`, `d5/final-api-160/` y, según P167, `mineria-seguridad/`.
+
+## Vuelta 162 (2026-12-21): la Tarea 203 se mezcla como Z19, y la calibración de Eficiencia queda para la 204
+
+Fuentes: la vuelta 161, `brief-tarea-203-161.md`, `informe-local-203.md` y `git diff laptop/base-203 laptop/tarea-203`.
+También leí `calibra.rs`, `tipos.rs` e `imagenes/oraculo-rust/Containerfile` en la rama de la 203.
+No leí `d5/`, `home-d5/`, el final por API ni nada sellado. No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API.
+
+**Hechos:**
+- La rama `laptop/tarea-203` tiene 4 commits sobre Z18: las tres partes y el informe. Toca 8 archivos.
+- La suite sin podman da 4178 verdes, 0 rojos y 1 ignorado.
+- El orquestador verificó la señal en `localhost/root-oraculo-rust:4`: un crate sin tests da código 4 y `error: no tests to run`.
+- `cmd_lista` conserva el código de nextest y no redirige su salida. La señal b llega entera al lector.
+- La imagen no fija `no-tests` en `/etc/root-oraculo/nextest.toml`. Nextest usa su valor por defecto, que falla con código 4.
+
+### 1. Las 5 preguntas del informe
+
+**1. La calibración de Eficiencia con un inicial sin tests. Se construye aparte, como Tarea 204.**
+- Leí qué pasa hoy con Z19. La base de la calibración da Eficiencia `no_aplica`, con `sin_veredicto` vacío.
+- `motivo_de_juicio_base` mira solo `sin_veredicto` (`calibra.rs:3376`). Entonces la base pasa, y corren todos los casos.
+- Cada caso da `no_aplica`. `Puntaje::sin_valor` lo cuenta sin valor (`tipos.rs:282`), y `motivo_de_deteccion` da "no detecta".
+- **Resultado: la fila no sale `no_aplica`.** Sale con casos que no detectan nada, y gasta una calibración entera de podman.
+- **Ninguna de las dos opciones del organizador hace falta.** La evaluación ya decide `no_aplica`, y la base ya corre.
+- **El arreglo lee la decisión de la base.** En `calibrar_medida_con_defectos`, después de la base y antes de las bases repetidas:
+  con Eficiencia y la base en `no_aplica`, la fila sale `no_aplica` con ese motivo. No corre ningún caso.
+- Es una señal positiva: la misma regla de `puntaje_de_eficiencia`, sin heurística de archivos. Cuesta una sola evaluación, la base.
+- Cubre también "el inicial no compila", que hoy tiene el mismo defecto.
+- El atajo de `motivo_eficiencia_no_aplica` queda igual. Sigue evitando la base cuando el disco ya decide.
+
+**2. El aviso "Eficiencia no aplica: ..." con el motivo nuevo. Vale.**
+- Es la misma forma que con `MOTIVO_SIN_LINEA_BASE`. Graft necesita ver por qué Eficiencia no cuenta.
+
+**3. El aviso del tope imposible va concatenado. Vale.**
+- Un solo aviso por corte es más fácil de leer. El test pide los dos números y la sugerencia.
+
+**4. "lados" en plural siempre. Vale.**
+- Copia la forma del motivo de fallo. El plural con 1 es un defecto de estilo de los dos motivos. Lo anoto y no lo arreglo.
+
+**5. `tools/test-seguro.sh` escribe en `~/.cache/root-tests/`. Vale.**
+- Es el comportamiento del guion. Los logs de `target/tarea203/` estaban en una carpeta ignorada.
+
+### 2. Decisión: la 203 se mezcla como Z19 tal cual
+
+**No hace falta una parte 4 antes de mezclar.**
+1. **El defecto no tiene usuario hoy.** Las tareas calibradas de D4 y del banco tienen tests en su inicial. Graft no calibra.
+2. **El defecto no toca un veredicto.** La evaluación da `no_aplica`, y un `no_aplica` no frena la decisión. Solo falla `calibrar`.
+3. **Una parte 4 frena a Graft.** Pide otro builder en Colab y otra suite con podman. Z19 es el binario de su próxima ronda.
+4. **El resto del diff está bien.** Leí las tres partes. Mover la regla de `no_aplica` antes del banco no cambia nada:
+   sin `[eficiencia]`, `puntaje_de_eficiencia` vacía las sondas del banco al empezar.
+
+**Una guardia hasta la Tarea 204:** no correr `oraculo calibrar` de Eficiencia con Z19.
+- D4 sigue con Z18 y los estratos con Z16. La guardia no frena nada de la cola.
+
+**La Tarea 204 no tiene brief todavía.** Entra en el próximo build de Root, junto a otra tarea. Su contenido es este:
+- **Código:** la regla de la sección 1, pregunta 1, en `src/oracle/calibra.rs`. Solo ese archivo.
+- **Test en rojo:** calibrar Eficiencia con un evaluador falso cuya base da `no_aplica`.
+  La fila sale `no_aplica` con el motivo de la base, y el evaluador corre una sola vez.
+- **Test de regresión:** con la base con valor, la calibración corre los casos como hoy.
+- **Invariantes:** sin subir `version_de_sondas`, sin tocar otra dimensión y sin cambiar el esquema de `Fila`.
+
+### 3. Qué mide la ronda de Graft con Z19
+
+**La señal de nextest solo se probó con un crate suelto.** La ronda de Graft es la prueba de punta a punta. Cuesta 0 USD extra.
+- **Graft cuenta, en los 24 paquetes del set gold, el motivo de Eficiencia.** Solo cifras, sin notas ni nombres.
+- **Se espera:** ningún paquete con "inicial: sin lista de tests" en `tiempo_tests`.
+  Los paquetes con inicial sin tests deben dar Eficiencia `no_aplica` con "el estado inicial no tiene tests".
+- **Con algún "inicial: sin lista de tests",** el orquestador llama al planner con la cuenta. La señal no alcanzó a ese caso.
+- La ronda mide también lo de la vuelta 161: la 203 junto a P164 a, y Pruebas sin calibrar.
+
+### 4. La cola de podman
+
+| Turno | Tarea | Duración |
+|---|---|---|
+| 21, noche | 1. La marca de Eficiencia, como está programada | Hasta las 07:30 |
+| 22, día | 2. La suite con podman de la 203. Después, la mezcla como Z19 | Cerca de 1 h |
+| 22, día | 3. La ronda de Graft con Z19 | Lo que pida Graft |
+| 22, noche | 4. Lo que falte de la marca | Cerca de 8 h |
+| Noche siguiente | 5. `validar` de D4 sin juez y con juez, con Z18 | Cerca de una noche |
+| Noche siguiente | 6. Piloto de Estructura, 8 pares, con Z16 y la regla de la vuelta 161, sección 6 | Cerca de 3,5 h |
+| Si el piloto lo pide | 7. El resto de Estructura | Cerca de 5,5 h |
+
+- **La suite con podman no se cruza con la marca.** `medir_marca.py` frena si ve un `r00t`, y la suite compila y corre `r00t`.
+- La duración de la suite es una estimación, sin medir. La ronda de Graft corre después de la suite, no a la par.
+
+### 5. Preguntas para el usuario
+
+**No hay preguntas nuevas.** Ninguna decisión de esta vuelta cambia dirección, dinero ni disco.
+- P166 y P167 ya tienen respuesta del usuario: P166 "a) Informativo (Recommended)" y P167 "a) Medidas, no cumplen (Recommended)" (registro, 21 de diciembre). No frenan nada de esta vuelta.
+
+### 6. Pasos del orquestador
+
+**Ya, el 21:**
+
+1. Commitear esta vuelta.
+2. Anotar en el registro: "Tarea 203: informe leído. Se mezcla como Z19 tal cual. La calibración de Eficiencia queda para la Tarea 204 (vuelta 162)".
+
+**Esta noche, el 21:**
+
+3. Correr la marca como está programada. No cambia nada.
+
+**El 22, de día, en este orden:**
+
+4. Con la marca quieta, correr la suite con podman sobre `867227ba`: `tools/test-seguro.sh`, sin `ROOT_SIN_PODMAN`.
+   - Con un rojo, no mezclar. Llamar al planner con el nombre del test y su salida.
+5. Con la suite en verde, mezclar `laptop/tarea-203` como Z19, como la 202 con el PR #23.
+6. Compilar Z19 en release y congelarlo en `$R/colab-pruebas/congelado-<sha corto de Z19>/r00t`.
+   Correr `sha256sum` sobre ese binario y anotar el sha de Z19 y el sha256 en el registro.
+7. Avisar a Graft cuatro cosas:
+   - Z19 está lista, con la ruta del binario congelado y su sha256.
+   - Eficiencia da `no_aplica` si el inicial no tiene tests, con el aviso "Eficiencia no aplica: el estado inicial no tiene tests...".
+   - El conteo de la sección 3, en los 24 paquetes, solo con cifras.
+   - `tope_usd_lado` vale 0,15 por defecto. El revisor sigue informativo, como dijo la vuelta 161.
+8. Correr la ronda de Graft con Z19. Esa ronda trae `[decision.minimo]` y cuenta Pruebas sin calibrar (vuelta 161, sección 7).
+   - Con algún "inicial: sin lista de tests" en el conteo, llamar al planner.
+9. No correr `oraculo calibrar` de Eficiencia con Z19 hasta la Tarea 204.
+
+**El 22, de noche:**
+
+10. Seguir la marca.
+
+**Las noches siguientes:**
+
+11. Correr el `validar` de D4 sin juez y con juez, con Z18. El tope sigue en 1 USD. No correr `--revisor-todo`.
+12. Correr `correr_root.py --piloto` de Estructura, con Z16. Aplicar la regla de la vuelta 161, sección 6. Anotar vistas y falsas alarmas.
+13. Si el piloto da 5 vistas o más, correr el resto de Estructura otra noche.
+
+**Con las respuestas del usuario:**
+
+14. Seguir los pasos 13 a 15 de la vuelta 161, con P166 a y P167 a: cerrar Estructura después de su piloto y llamar al planner para la segunda tanda de disco.
+15. En el próximo pedido de build de Root, llamar al planner para el brief de la Tarea 204.
