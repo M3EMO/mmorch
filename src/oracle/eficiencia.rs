@@ -391,6 +391,9 @@ const MOTIVO_SUSPENDIDO: &str = "el host se suspendió";
 /// Motivo de las cuatro medidas cuando el estado inicial no compila con los tests de la tarea.
 pub(crate) const MOTIVO_SIN_LINEA_BASE: &str =
     "el estado inicial no compila con los tests de la tarea: no hay línea base";
+/// Motivo de las cuatro medidas cuando el estado inicial compila pero no tiene tests: no hay contra qué comparar.
+pub(crate) const MOTIVO_INICIAL_SIN_TESTS: &str =
+    "el estado inicial no tiene tests: Eficiencia no tiene contra qué comparar";
 
 /// Dice si `nombre` no está vacío y solo tiene letras, dígitos y los `extra` permitidos.
 fn cabe(nombre: &str, extra: &[char]) -> bool {
@@ -618,6 +621,29 @@ fn leer_listas(lado: &Lado) -> Result<Listas, String> {
     leer_lista_y_causa(lado).0
 }
 
+/// Código de salida de `cargo nextest run` cuando no hay tests que correr (NO_TESTS_RUN). Fuente: cargo-nextest
+/// 0.9.100, la versión de imagenes/oraculo-rust/Containerfile.
+const CODIGO_NEXTEST_SIN_TESTS: i32 = 4;
+/// Texto que cargo-nextest 0.9.100 escribe en stderr cuando no hay tests (`error: no tests to run`). Misma fuente.
+const TEXTO_NEXTEST_SIN_TESTS: &str = "no tests to run";
+
+/// Causa de que un lado no deje lista de tests. `NoCompila`: no hay `lista.xml` y la salida trae un error de
+/// compilación. `SinTests`: el lado no tiene tests. `Ninguna`: cualquier otro caso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CausaSinLista {
+    NoCompila,
+    SinTests,
+    Ninguna,
+}
+
+/// Dice si nextest no tuvo tests que correr: código 4 y `no tests to run` en stdout o stderr.
+fn es_sin_tests_de_nextest(salida: &SalidaHerramienta) -> bool {
+    salida.codigo == CODIGO_NEXTEST_SIN_TESTS
+        && [&salida.stdout, &salida.stderr]
+            .iter()
+            .any(|texto| texto.contains(TEXTO_NEXTEST_SIN_TESTS))
+}
+
 /// Dice si la salida de cargo trae un error de compilación: `could not compile` o `error[E`, en stdout o stderr.
 fn es_error_de_compilacion(salida: &SalidaHerramienta) -> bool {
     [&salida.stdout, &salida.stderr]
@@ -625,19 +651,34 @@ fn es_error_de_compilacion(salida: &SalidaHerramienta) -> bool {
         .any(|texto| texto.contains("could not compile") || texto.contains("error[E"))
 }
 
-/// Lee la lista de tests de un lado. Dice además si el lado no compila: no deja lista y la salida trae un error
-/// de compilación. Un error del ejecutor, como un plazo vencido, no cuenta como no compilar.
-fn leer_lista_y_causa(lado: &Lado) -> (Result<Listas, String>, bool) {
+/// Lee la lista de tests de un lado. Dice además la causa de no tener lista. Sin `lista.xml`, no compila si la
+/// salida trae un error de compilación; si no, no tiene tests si nextest dice que no hay tests. Un `lista.xml`
+/// sin `testcase` es sin tests. Un error del ejecutor, como un plazo vencido, no cuenta como otra causa.
+fn leer_lista_y_causa(lado: &Lado) -> (Result<Listas, String>, CausaSinLista) {
     let salida = match lado.ejecutar(&cmd_lista(lado.alcance)) {
         Ok(salida) => salida,
-        Err(e) => return (Err(e.to_string()), false),
+        Err(e) => return (Err(e.to_string()), CausaSinLista::Ninguna),
     };
-    let no_compila = !salida.archivos.contains_key("lista.xml") && es_error_de_compilacion(&salida);
-    let lista = match salida.archivos.get("lista.xml") {
-        Some(xml) => parsear_lista(xml),
-        None => Err("sin lista de tests".into()),
-    };
-    (lista, no_compila)
+    match salida.archivos.get("lista.xml") {
+        Some(xml) => {
+            let lista = parsear_lista(xml);
+            let causa = match &lista {
+                Ok(l) if l.todos.is_empty() => CausaSinLista::SinTests,
+                _ => CausaSinLista::Ninguna,
+            };
+            (lista, causa)
+        }
+        None => {
+            let causa = if es_error_de_compilacion(&salida) {
+                CausaSinLista::NoCompila
+            } else if es_sin_tests_de_nextest(&salida) {
+                CausaSinLista::SinTests
+            } else {
+                CausaSinLista::Ninguna
+            };
+            (Err("sin lista de tests".into()), causa)
+        }
+    }
 }
 
 /// Arma el filtro `-E` de las corridas. Excluye los tests que no pasan en los dos lados.
@@ -1153,6 +1194,22 @@ pub(crate) fn cuatro_sin_linea_base() -> Vec<ResultadoMedida> {
     cuatro_sin_valor(MOTIVO_SIN_LINEA_BASE.into())
 }
 
+/// Las cuatro medidas sin valor con `motivo`, sin correr nada. La referencia guarda el mismo motivo en cada parte.
+fn sin_base_con(
+    motivo: &'static str,
+    meta: Result<Metadatos, String>,
+) -> (Vec<ResultadoMedida>, Referencia) {
+    let referencia = Referencia {
+        meta,
+        lista: Err(motivo.into()),
+        filtro: Err(motivo.into()),
+        compilacion: Err(motivo.into()),
+        tamano: Err(motivo.into()),
+        carga: None,
+    };
+    (cuatro_sin_valor(motivo.into()), referencia)
+}
+
 /// Escribe el guion de medición en la carpeta de cada lado. El runner de memoria lo ejecuta desde ahí.
 fn escribir_guion(raiz: &Path) -> std::io::Result<()> {
     ["inicial", "repo"]
@@ -1527,7 +1584,8 @@ fn medir_lados(inicial: &Lado, repo: &Lado, avisos: &mut Vec<String>) -> Vec<Res
 
 /// Mide la metadata, las listas y las corridas de los dos lados. Devuelve las cuatro medidas y lo que
 /// midió el lado inicial. Primero la metadata y las listas de cada lado. Luego las corridas. Suma a `avisos`
-/// la mayor carga ajena vista. Si el inicial no compila y el repo sí, las cuatro medidas van sin valor.
+/// la mayor carga ajena vista. Si el inicial no compila o no tiene tests, y el repo sí tiene lista, las cuatro
+/// medidas van sin valor con el motivo de la causa, sin correr nada.
 fn medir_los_dos_lados(
     inicial: &Lado,
     repo: &Lado,
@@ -1535,20 +1593,17 @@ fn medir_los_dos_lados(
 ) -> (Vec<ResultadoMedida>, Referencia) {
     let meta_i = leer_metadata(inicial).map_err(|m| format!("inicial: {m}"));
     let meta_r = leer_metadata(repo).map_err(|m| format!("repo: {m}"));
-    let (lista_i, inicial_no_compila) = leer_lista_y_causa(inicial);
+    let (lista_i, causa_i) = leer_lista_y_causa(inicial);
     let lista_i = lista_i.map_err(|m| format!("inicial: {m}"));
     let lista_r = leer_listas(repo).map_err(|m| format!("repo: {m}"));
-    if inicial_no_compila && lista_r.is_ok() {
-        // Sin línea base: no se corren tests ni compilaciones. La referencia guarda el mismo motivo.
-        let referencia = Referencia {
-            meta: meta_i,
-            lista: Err(MOTIVO_SIN_LINEA_BASE.into()),
-            filtro: Err(MOTIVO_SIN_LINEA_BASE.into()),
-            compilacion: Err(MOTIVO_SIN_LINEA_BASE.into()),
-            tamano: Err(MOTIVO_SIN_LINEA_BASE.into()),
-            carga: None,
-        };
-        return (cuatro_sin_valor(MOTIVO_SIN_LINEA_BASE.into()), referencia);
+    let motivo_sin_base = match causa_i {
+        CausaSinLista::NoCompila => Some(MOTIVO_SIN_LINEA_BASE),
+        CausaSinLista::SinTests => Some(MOTIVO_INICIAL_SIN_TESTS),
+        CausaSinLista::Ninguna => None,
+    };
+    // Sin línea base o sin tests: no se corren tests ni compilaciones. La referencia guarda el mismo motivo.
+    if let Some(motivo) = motivo_sin_base.filter(|_| lista_r.is_ok()) {
+        return sin_base_con(motivo, meta_i);
     }
     let filtro = preparar_filtro(&lista_i, &lista_r);
     let lados = [Some(inicial), Some(repo)];
@@ -1606,13 +1661,16 @@ fn medir_los_dos_lados(
 /// Mide el repo y el lado inicial en vivo, en tests. Tiempo y memoria salen de esas dos series, alternadas.
 /// Compilación: el repo contra el ancla, la corrida del lado inicial en el mismo caso. El repo compila
 /// `CORRIDAS_COMPILACION_DE_CASO` veces. Tamaño usa la serie de la base. Si el filtro del repo no es el de la
-/// referencia, los tests no tienen valor.
+/// referencia, los tests no tienen valor. Si la base es de un inicial sin tests, no corre nada.
 fn medir_contra_referencia(
     referencia: &Referencia,
     inicial: &Lado,
     repo: &Lado,
     avisos: &mut Vec<String>,
 ) -> Vec<ResultadoMedida> {
+    if matches!(&referencia.lista, Err(m) if m == MOTIVO_INICIAL_SIN_TESTS) {
+        return cuatro_sin_valor(MOTIVO_INICIAL_SIN_TESTS.into());
+    }
     let meta_r = leer_metadata(repo).map_err(|m| format!("repo: {m}"));
     let lista_r = leer_listas(repo).map_err(|m| format!("repo: {m}"));
     let filtro = preparar_filtro(&referencia.lista, &lista_r).and_then(|f| {
@@ -2343,6 +2401,154 @@ mod tests {
         let resultados = medir(&inicial, &repo, tmp.path(), &mut Vec::new());
         for r in &resultados {
             assert_ne!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_SIN_LINEA_BASE),
+                "medida {}",
+                r.medida.id()
+            );
+        }
+    }
+
+    /// Salida de nextest sin tests: código 4 y `no tests to run` en stderr, sin `lista.xml`.
+    fn sin_tests_de_nextest() -> Result<SalidaHerramienta, ErrorOraculo> {
+        Ok(SalidaHerramienta {
+            codigo: 4,
+            stderr: "error: no tests to run\n".into(),
+            ..Default::default()
+        })
+    }
+
+    /// Código 4 sin el texto de nextest: no es señal de sin tests.
+    fn codigo_4_sin_el_texto() -> Result<SalidaHerramienta, ErrorOraculo> {
+        Ok(SalidaHerramienta {
+            codigo: 4,
+            stderr: "error: otra cosa\n".into(),
+            ..Default::default()
+        })
+    }
+
+    /// Salida de cargo que no compila con código 4 y el texto de nextest: el error de compilación manda.
+    fn no_compila_con_codigo_4() -> Result<SalidaHerramienta, ErrorOraculo> {
+        Ok(SalidaHerramienta {
+            codigo: 4,
+            stderr: "error[E0425]: cannot find value `x`\nerror: no tests to run\n".into(),
+            ..Default::default()
+        })
+    }
+
+    /// Las cuatro medidas van sin valor con el motivo de estado inicial sin tests, y sin referencia.
+    fn assert_cuatro_sin_tests(resultados: &[ResultadoMedida]) {
+        assert_eq!(resultados.len(), 4);
+        for r in resultados {
+            assert_eq!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_INICIAL_SIN_TESTS),
+                "medida {}",
+                r.medida.id()
+            );
+            assert!(r.referencia.is_none() && r.repo.is_none() && r.comparacion.is_none());
+        }
+    }
+
+    /// Dice qué corrida de tiempo, memoria o compilación hay en `log`. Solo la metadata y la lista son válidas.
+    fn hubo_corridas(log: &RefCell<Vec<String>>) -> Option<String> {
+        log.borrow()
+            .iter()
+            .find(|l| {
+                matches!(
+                    l.split_whitespace().nth(1),
+                    Some("tests" | "memoria" | "compilar_tests" | "build")
+                )
+            })
+            .cloned()
+    }
+
+    #[test]
+    fn inicial_sin_tests_con_lista_vacia_da_sin_tests_sin_corridas() {
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &[]);
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir_de_prueba(&inicial, &repo);
+        assert_cuatro_sin_tests(&resultados);
+        assert_eq!(hubo_corridas(&log), None, "{:?}", log.borrow());
+    }
+
+    #[test]
+    fn inicial_sin_tests_con_salida_de_nextest_da_sin_tests_sin_corridas() {
+        let log = RefCell::new(Vec::new());
+        let inicial = ListaPropia {
+            falso: sano("inicial", &log, &[]),
+            respuesta: sin_tests_de_nextest,
+        };
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir_de_prueba(&inicial, &repo);
+        assert_cuatro_sin_tests(&resultados);
+        assert_eq!(hubo_corridas(&log), None, "{:?}", log.borrow());
+    }
+
+    #[test]
+    fn inicial_sin_tests_con_referencia_fijada_da_lo_mismo_sin_ejecutar_nada() {
+        let log_base = RefCell::new(Vec::new());
+        let inicial_base = ListaPropia {
+            falso: sano("inicial", &log_base, &[]),
+            respuesta: sin_tests_de_nextest,
+        };
+        let repo_base = sano("repo", &log_base, &["a"]);
+        let _ = medir_de_prueba(&inicial_base, &repo_base);
+        let referencia = tomar_referencia().expect("la medición dejó una referencia");
+        let log = RefCell::new(Vec::new());
+        let inicial = sano("inicial", &log, &[]);
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = con_referencia(Some(referencia), || medir_de_prueba(&inicial, &repo));
+        assert_cuatro_sin_tests(&resultados);
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    }
+
+    #[test]
+    fn inicial_con_codigo_4_sin_el_texto_sigue_sin_lista_de_tests() {
+        let log = RefCell::new(Vec::new());
+        let inicial = ListaPropia {
+            falso: sano("inicial", &log, &[]),
+            respuesta: codigo_4_sin_el_texto,
+        };
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir_de_prueba(&inicial, &repo);
+        for r in &resultados {
+            assert_ne!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_INICIAL_SIN_TESTS),
+                "medida {}",
+                r.medida.id()
+            );
+            assert_ne!(
+                r.motivo.as_deref(),
+                Some(MOTIVO_SIN_LINEA_BASE),
+                "medida {}",
+                r.medida.id()
+            );
+        }
+        let tiempo = por_medida(&resultados, Medida::TiempoTests);
+        assert!(
+            tiempo
+                .motivo
+                .as_deref()
+                .is_some_and(|m| m.contains("inicial: sin lista de tests")),
+            "{:?}",
+            tiempo.motivo
+        );
+    }
+
+    #[test]
+    fn inicial_que_no_compila_con_codigo_4_no_es_sin_tests() {
+        let log = RefCell::new(Vec::new());
+        let inicial = ListaPropia {
+            falso: sano("inicial", &log, &[]),
+            respuesta: no_compila_con_codigo_4,
+        };
+        let repo = sano("repo", &log, &["a"]);
+        let resultados = medir_de_prueba(&inicial, &repo);
+        for r in &resultados {
+            assert_eq!(
                 r.motivo.as_deref(),
                 Some(MOTIVO_SIN_LINEA_BASE),
                 "medida {}",

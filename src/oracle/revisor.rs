@@ -1182,13 +1182,20 @@ pub fn revisar(
             ));
             continue;
         };
-        let necesario = costo_usd + peor_caso(&prompt);
+        let peor = peor_caso(&prompt);
+        let necesario = costo_usd + peor;
         if necesario > tope {
-            avisos.push(format!(
+            let mut aviso = format!(
                 "tope por lado de {tope:.4} USD: no se envían {} llamadas desde la de {}",
                 grupos.len() - i,
                 foco.texto()
-            ));
+            );
+            if llamadas == 0 {
+                aviso.push_str(&format!(
+                    "; el peor caso de una sola llamada ({peor:.4} USD) supera tope_usd_lado ({tope:.4} USD): subí el tope en [revisor] de root.toml"
+                ));
+            }
+            avisos.push(aviso);
             break;
         }
         llamadas += 1;
@@ -2113,6 +2120,44 @@ mod tests {
         assert_eq!(estado_de(&r, "src/a.rs"), EstadoTrozo::Revisado);
         assert_eq!(estado_de(&r, "src/b.rs"), EstadoTrozo::SaltadoPorTope);
         assert!(!r.avisos.is_empty(), "{r:?}");
+        assert!(
+            !r.avisos.iter().any(|a| a.contains("subí el tope")),
+            "la llamada cortada no es la primera: {r:?}"
+        );
+    }
+
+    #[test]
+    fn el_tope_que_corta_la_primera_llamada_pide_subir_el_tope() {
+        let linea = |n: usize| format!("let valor{n} = {n} * 3; // {}", "x".repeat(60));
+        let grande: String = (1..=200).map(|n| linea(n) + "\n").collect();
+        let modelo = ModeloFalso::con(|_| Ok(respuesta(RESP_VACIA, 0.0)));
+        let cfg = crate::config::Revisor {
+            tope_usd_lado: 0.01,
+            max_tokens_entrada: 4000,
+            ..Default::default()
+        };
+        let r = correr(
+            &[("src/a.rs", grande.as_str())],
+            &[("src/a.rs", 100, 100)],
+            &modelo,
+            &cfg,
+            &[],
+            &|_: &Prompt| 0.05,
+        );
+        assert_eq!(modelo.llamadas(), 0, "{r:?}");
+        assert_eq!(r.llamadas, 0);
+        assert_eq!(estado_de(&r, "src/a.rs"), EstadoTrozo::SaltadoPorTope);
+        let aviso = r
+            .avisos
+            .iter()
+            .find(|a| a.contains("subí el tope"))
+            .unwrap_or_else(|| panic!("falta el aviso de subir el tope: {r:?}"));
+        assert!(aviso.contains("0.0500"), "{aviso}");
+        assert!(aviso.contains("0.0100"), "{aviso}");
+        assert!(
+            aviso.contains("subí el tope en [revisor] de root.toml"),
+            "{aviso}"
+        );
     }
 
     #[test]

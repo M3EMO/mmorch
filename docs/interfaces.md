@@ -1684,7 +1684,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
         "alto_con_mutacion": false,
         "max_hallazgos_llamada": 5,
         "max_tokens_entrada": 60000,
-        "tope_usd_lado": 0.05
+        "tope_usd_lado": 0.15
       }
     },
     "ruteo": {
@@ -2003,7 +2003,7 @@ Salida exacta de `r00t esquema <tipo>`, en orden alfabético. El test `tests/int
           "description": "Tope de gasto en USD por cada lado (entrada y salida) de una revisión.",
           "type": "number",
           "format": "double",
-          "default": 0.05
+          "default": 0.15
         }
       },
       "additionalProperties": false

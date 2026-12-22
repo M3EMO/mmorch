@@ -1673,6 +1673,22 @@ fn calibrar_con(
             "el modelo falló en {lados_con_fallo} lados: trozos saltados por fallo"
         ));
     }
+    let lados_con_tope = ev
+        .cache
+        .values()
+        .filter(|v| {
+            v.cobertura_revisor.as_ref().is_some_and(|c| {
+                c.trozos
+                    .iter()
+                    .any(|t| t.estado == EstadoTrozo::SaltadoPorTope)
+            })
+        })
+        .count();
+    if lados_con_tope > 0 {
+        motivos.push(format!(
+            "el tope por lado cortó {lados_con_tope} lados: trozos saltados por tope"
+        ));
+    }
     if !fp.cumple {
         motivos.push(format!(
             "fp_control_severidad_3: cota superior {:.3} supera {CORTE_FP_CONTROL_SUPERIOR}",
@@ -6181,6 +6197,32 @@ fuente = "fixture"
         assert!(!cal.pasa, "{cal:?}");
         let motivo = cal.motivo.expect("hay motivo");
         assert!(motivo.contains("el modelo falló en 1 lados"), "{motivo}");
+    }
+
+    #[test]
+    fn calibrar_con_trozo_saltado_por_tope_no_pasa() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0);
+        let mut con_tope = cobertura(true, &[(10, 12, false)]);
+        con_tope.trozos[0].estado = EstadoTrozo::SaltadoPorTope;
+        let mut v = con_hallazgos(Vec::new(), Some("h1"));
+        v.cobertura_revisor = Some(con_tope);
+        guardar_veredicto(&dir.path().join("veredictos"), &dir.path().join("a0"), &v)
+            .expect("guarda");
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
+        assert!(!cal.pasa, "{cal:?}");
+        let motivo = cal.motivo.expect("hay motivo");
+        assert!(
+            motivo.contains("el tope por lado cortó 1 lados"),
+            "{motivo}"
+        );
     }
 
     #[test]

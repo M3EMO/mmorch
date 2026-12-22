@@ -64,9 +64,12 @@ pub struct ResultadoMutacion {
     /// Duración de la fase Test del Baseline, en segundos. `None` si el reporte no la trae o es una sonda sin reporte.
     #[serde(default)]
     pub base_segundos: Option<f64>,
-    /// Mutantes del reporte que no estaban en la muestra pedida, en orden del reporte. No cuentan en el puntaje.
+    /// Mutantes que cargo-mutants corrió sin estar en la muestra pedida, en orden del reporte. No cuentan en el puntaje.
     #[serde(default)]
     pub fuera_de_la_muestra: Vec<String>,
+    /// Pedidos que no llegaron al reporte, en el orden de los pedidos. No cuentan en el puntaje ni como medidos.
+    #[serde(default)]
+    pub sin_correr: Vec<String>,
 }
 
 /// Multiplicador del plazo por mutante sobre la duración de la fase Test de la base. Cita de cargo-mutants:
@@ -586,19 +589,20 @@ pub fn parsear_outcomes(
             (viables, base_segundos, del_reporte)
         }
     };
-    let mut fuera_de_la_muestra = fuera_de(&del_reporte, pedidos);
+    let fuera_de_la_muestra = fuera_de(&del_reporte, pedidos);
     if faltan_todos(pedidos, &del_reporte) {
         // Ningún pedido llegó al reporte: no hay nada que medir.
         let motivo = format!("el reporte no trae el mutante pedido {}", pedidos[0]);
         return Ok(ResultadoMutacion {
             fuera_de_la_muestra,
+            sin_correr: faltantes(pedidos, &del_reporte),
             ..desde_sonda(sin_veredicto(DIMENSION, motivo))
         });
     }
     // cargo-mutants puede no correr un pedido por razón propia (chrono-557b: está en el listado y en el
-    // `-F`, pero no en el reporte). Eso no invalida el resto de la muestra: se mide lo que sí vino, y
-    // el faltante queda al final de `fuera_de_la_muestra`, sin contar como medido.
-    fuera_de_la_muestra.extend(faltantes(pedidos, &del_reporte));
+    // `-F`, pero no en el reporte). Eso no invalida el resto de la muestra: se mide lo que sí vino. El
+    // faltante va a `sin_correr`, aparte de `fuera_de_la_muestra`, y no cuenta como medido.
+    let sin_correr = faltantes(pedidos, &del_reporte);
     let viables = de_la_muestra(viables, pedidos);
     if viables.is_empty() {
         // Sin mutantes en el reporte es un caso distinto de "todos no compilan".
@@ -610,6 +614,7 @@ pub fn parsear_outcomes(
         return Ok(ResultadoMutacion {
             base_segundos,
             fuera_de_la_muestra,
+            sin_correr,
             ..desde_sonda(ResultadoSonda {
                 dimension: DIMENSION,
                 valor: None,
@@ -662,6 +667,7 @@ pub fn parsear_outcomes(
             .collect(),
         base_segundos,
         fuera_de_la_muestra,
+        sin_correr,
     })
 }
 
@@ -683,6 +689,20 @@ pub(crate) fn aviso_de_mas(fuera: &[String]) -> Option<String> {
             format!(
                 "cargo-mutants corrió {} mutantes que no estaban en la muestra",
                 fuera.len()
+            )
+        }
+    })
+}
+
+/// Aviso del veredicto por los pedidos que cargo-mutants no corrió. `None` si no hubo ninguno.
+pub(crate) fn aviso_de_sin_correr(sin_correr: &[String]) -> Option<String> {
+    (!sin_correr.is_empty()).then(|| {
+        if sin_correr.len() == 1 {
+            "cargo-mutants no corrió 1 mutante pedido".to_string()
+        } else {
+            format!(
+                "cargo-mutants no corrió {} mutantes pedidos",
+                sin_correr.len()
             )
         }
     })
@@ -1000,6 +1020,7 @@ fn desde_sonda(sonda: ResultadoSonda) -> ResultadoMutacion {
         mutantes: Vec::new(),
         base_segundos: None,
         fuera_de_la_muestra: Vec::new(),
+        sin_correr: Vec::new(),
     }
 }
 
@@ -1309,10 +1330,10 @@ fn medir_mutantes(
                 correr_pedidos(ej, tarea, &pedidos, max, rojos, filtro)
             };
             // Los pedidos que cargo-mutants no corrió no entran a la muestra mezclada con la base: su
-            // estado no lo midió la corrida. `fuera_de_la_muestra` de la corrida se conserva.
+            // estado no lo midió la corrida. `sin_correr` y `fuera_de_la_muestra` de la corrida se conservan.
             let no_corridos: Vec<&String> = pedidos
                 .iter()
-                .filter(|p| corrida.fuera_de_la_muestra.contains(p))
+                .filter(|p| corrida.sin_correr.contains(p))
                 .collect();
             let medidos: Vec<String> = muestra
                 .iter()
@@ -3019,15 +3040,16 @@ mod tests {
     }
 
     #[test]
-    fn mutacion_pedido_que_falta_en_el_reporte_va_fuera_de_la_muestra() {
-        // `a` se mide. `falta1` y `falta2` no llegaron al reporte: quedan al final de lo que no se midió.
+    fn mutacion_pedido_que_falta_en_el_reporte_va_a_sin_correr() {
+        // `a` se mide. `falta1` y `falta2` no llegaron al reporte: van a `sin_correr`, no a `fuera_de_la_muestra`.
         let json = reporte_con(&[("a", "CaughtMutant"), ("u", "Unviable")]);
         let r =
             parsear_outcomes(&json, 60, &[], &strs(&["a", "falta1", "falta2"])).expect("parsea");
         assert_eq!(r.sonda.valor, Some(1.0));
         assert_eq!(r.sonda.motivo, None);
         assert_eq!((r.muestra, r.muertos, r.vivos), (1, 1, 0));
-        assert_eq!(r.fuera_de_la_muestra, strs(&["u", "falta1", "falta2"]));
+        assert_eq!(r.fuera_de_la_muestra, strs(&["u"]));
+        assert_eq!(r.sin_correr, strs(&["falta1", "falta2"]));
         // Si faltan todos los pedidos, no hay nada que medir: sin veredicto con el motivo de siempre.
         let r = parsear_outcomes(&json, 60, &[], &strs(&["falta1", "falta2"])).expect("parsea");
         assert_eq!(r.sonda.valor, None);
@@ -3036,6 +3058,7 @@ mod tests {
             Some("el reporte no trae el mutante pedido falta1")
         );
         assert_eq!(r.fuera_de_la_muestra, strs(&["a", "u"]));
+        assert_eq!(r.sin_correr, strs(&["falta1", "falta2"]));
         // Un `Unviable` cuenta como presente: no falta, aunque no entre en la muestra.
         let r = parsear_outcomes(&json, 60, &[], &strs(&["a", "u"])).expect("parsea");
         assert_eq!(r.sonda.valor, Some(1.0));
@@ -3065,7 +3088,7 @@ mod tests {
         include_str!("../../tests/fixtures/mutacion/chrono-557b/outcomes-1.json");
 
     #[test]
-    fn mutacion_chrono_pedido_que_cargo_mutants_no_corre_va_fuera_de_la_muestra() {
+    fn mutacion_chrono_pedido_que_cargo_mutants_no_corre_va_a_sin_correr() {
         // Está en el listado y en el `-F`, pero cargo-mutants no lo corrió: no está en el reporte.
         let sin_correr = "src/offset/local/unix.rs:108:5: replace fallback_timezone -> Option<TimeZone> with Some(Default::default())";
         let pedidos = strs(&[
@@ -3080,12 +3103,50 @@ mod tests {
         assert!((valor - 0.75).abs() < 1e-6, "valor {valor}");
         assert_eq!((r.muestra, r.muertos, r.vivos), (4, 3, 1));
         assert_eq!(r.sonda.motivo, None);
-        // 27 mutantes del reporte, menos los 4 pedidos que sí trae, más el faltante al final.
-        assert_eq!(r.fuera_de_la_muestra.len(), 24);
+        // 27 mutantes del reporte, menos los 4 pedidos que sí trae: los 23 que cargo-mutants corrió sin pedirlos.
+        assert_eq!(r.fuera_de_la_muestra.len(), 23);
+        // El pedido que no llegó al reporte va aparte, en `sin_correr`.
+        assert_eq!(r.sin_correr, strs(&[sin_correr]));
+        // Cada grupo tiene su aviso, con su cuenta.
         assert_eq!(
-            r.fuera_de_la_muestra.last().map(String::as_str),
-            Some(sin_correr)
+            aviso_de_mas(&r.fuera_de_la_muestra).as_deref(),
+            Some("cargo-mutants corrió 23 mutantes que no estaban en la muestra")
         );
+        assert_eq!(
+            aviso_de_sin_correr(&r.sin_correr).as_deref(),
+            Some("cargo-mutants no corrió 1 mutante pedido")
+        );
+    }
+
+    #[test]
+    fn mutacion_aviso_de_sin_correr_none_si_vacio() {
+        assert_eq!(aviso_de_sin_correr(&[]), None);
+    }
+
+    #[test]
+    fn mutacion_aviso_de_sin_correr_usa_singular_con_uno() {
+        assert_eq!(
+            aviso_de_sin_correr(&strs(&["x1"])).as_deref(),
+            Some("cargo-mutants no corrió 1 mutante pedido")
+        );
+    }
+
+    #[test]
+    fn mutacion_aviso_de_sin_correr_cuenta_en_plural() {
+        assert_eq!(
+            aviso_de_sin_correr(&strs(&["x1", "x2", "x3"])).as_deref(),
+            Some("cargo-mutants no corrió 3 mutantes pedidos")
+        );
+    }
+
+    #[test]
+    fn mutacion_resultado_sin_campo_sin_correr_se_lee_vacio() {
+        // Un veredicto viejo, de antes de `sin_correr`, sigue leyéndose: el campo queda vacío.
+        let mut viejo = serde_json::to_value(desde_sonda(sin_veredicto(DIMENSION, "x"))).unwrap();
+        viejo.as_object_mut().unwrap().remove("sin_correr");
+        let leido: ResultadoMutacion = serde_json::from_value(viejo).expect("lee");
+        assert!(leido.sin_correr.is_empty());
+        assert!(leido.fuera_de_la_muestra.is_empty());
     }
 
     #[test]
@@ -3430,7 +3491,7 @@ mod tests {
     }
 
     #[test]
-    fn mutacion_con_muestra_de_base_pedido_que_falta_va_fuera_de_la_muestra() {
+    fn mutacion_con_muestra_de_base_pedido_que_falta_va_a_sin_correr() {
         let nombres = catorce();
         let base = base_de_catorce(&nombres);
         // Se piden 2, 6 y 9 (el vencido). El reporte solo trae 2 y 6: el 9 no llegó.
@@ -3446,9 +3507,10 @@ mod tests {
         let valor = r.sonda.valor.expect("valor");
         assert!((valor - 2.0 / 13.0).abs() < 1e-6, "valor {valor}");
         assert_eq!(r.sonda.hallazgos.len(), 11);
-        // El faltante no está entre los medidos, y sí al final de lo que no se midió.
+        // El faltante no está entre los medidos, y va a `sin_correr`. No es un mutante de más.
         assert!(r.mutantes.iter().all(|m| m.nombre != nombres[9]));
-        assert_eq!(r.fuera_de_la_muestra, vec![nombres[9].clone()]);
+        assert_eq!(r.sin_correr, vec![nombres[9].clone()]);
+        assert!(r.fuera_de_la_muestra.is_empty());
     }
 
     #[test]
