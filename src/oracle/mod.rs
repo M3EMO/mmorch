@@ -1637,8 +1637,9 @@ fn medir(
         let (mutacion, avisos_evidencia) = mutacion::con_evidencia_de_mutacion(evidencia, || {
             mutacion::sonda_mutacion_con_rojos(ej, tarea, cambios.as_ref(), &rojos)
         });
-        // Los mutantes de más no cuentan en el puntaje. El veredicto avisa cuántos corrieron.
+        // Los mutantes de más y los pedidos que no corrieron no cuentan en el puntaje. El veredicto avisa cuántos son de cada grupo.
         avisos_de_mutacion.extend(mutacion::aviso_de_mas(&mutacion.fuera_de_la_muestra));
+        avisos_de_mutacion.extend(mutacion::aviso_de_sin_correr(&mutacion.sin_correr));
         avisos_de_mutacion.extend(avisos_evidencia);
         // Sin veredicto (o `no_aplica`), no hay muestra que el revisor pueda usar.
         if mutacion.sonda.valor.is_some() {
