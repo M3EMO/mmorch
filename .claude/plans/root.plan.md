@@ -25059,3 +25059,237 @@ También conté manifiestos y `Cargo.lock` de `pares/`. No corrí podman, `r00t`
   - Un par que vale en las dos cuenta una vez.
 - **b) Usar solo la carga.**
   - El estrato queda con un solo origen de marca. Pierde hasta 7 pares válidos.
+
+## Vuelta 164 (2026-12-23): la marca da 7 válidos, la carga arma 32 pares y Eficiencia va primero en la cola
+
+Fuentes: la vuelta 163, `informe-carga-164.md`, `brief-marca-gso-164.md`, `brief-tarea-204-163.md` e `informe-local-204.md`.
+También leí `calibra.rs` en Z20, `correr_root.py`, `medir_marca.py`, `cuenta-marca-164.py` y las últimas líneas de `registro.md`.
+No leí nada sellado, `oculto/`, `rastros.json`, la clave, los logs de la marca ni las respuestas crudas.
+No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API.
+
+**Hechos desde la vuelta 163, solo cifras:**
+- La marca del 22 frenó por hora a las 07:24. Tiene 42 filas: 7 válidas y 28 comparaciones limpias.
+- Las 35 filas que no valen se reparten así:
+  - 18 dicen "ningún benchmark mejora".
+  - 7 dicen "marca sin tiempo".
+  - 5 dicen "el benchmark vive fuera del workspace".
+  - 3 dicen "un benchmark mejora y otro empeora".
+  - 2 dicen "fallan todos los benchmarks".
+- La guardia no cortó. El piloto de Estructura no corrió.
+- Con 7 válidos, menos de 8, aplica P168 b con P170 a.
+- Z20 está mezclado: PR #25, commit `29501b5c`. La suite con podman dio 4838 verdes, 0 fallos y 5 ignorados.
+- Los esquemas `fila` y `validez` de Z20 son iguales a los de Z19.
+- El release de Z20 vive en `colab-pruebas/congelado-29501b5/r00t`, con sha256 `cc06f30d…8844`. Graft está avisado.
+- La guardia de calibrar Eficiencia se levantó.
+- La carga mandó 49 pedidos a Haiku 5.5. Costó 0,0811 USD reales, con 48 `end_turn` y 1 `max_tokens`.
+- `--respuestas` armó 32 pares y descartó 28. Los 28 se reparten así:
+  - 11 no tienen criterion en el paquete cambiado.
+  - 7 respuestas dicen "NO_SE_PUEDE".
+  - 10 salen por las reglas de forma: 3 sin la forma, 2 fuera del diff, 2 fuera del código, 1 `extern crate` y 2 otras.
+- `grep root_carga` en `pares/` y en `home-lentitud/` da 0. Root no ve la carga.
+- La marca 164 corre el 23 a las 23:00. Corta con 12 limpias y 0 válidas, o con menos de 10 posibles.
+
+### 1. Lo que dice la marca del 22
+
+- La marca del 22 da 7 válidos en 28 comparaciones limpias. Es un 25 %, justo la tasa que pedía la vuelta 163.
+- El medidor arreglado cambió el cuadro. La marca del 21 daba 0 de 4.
+- Con la misma tasa, 32 cargas darían cerca de 8 válidos, si todas compilan. Es una cuenta, no una medida.
+- Un par válido en las dos marcas cuenta una vez (P170 a). El total queda entre 7 y 39.
+- **El estrato pide 10 válidos.** El piloto usa los 8 primeros (vuelta 158).
+
+### 2. Las preguntas de `informe-carga-164.md`
+
+**El rojo vale, con una nota para los próximos briefs.**
+- Los 22 casos fallaron por `NameError`, no por su aserción. Ese rojo prueba que cada caso corre, no lo que afirma.
+- Acá alcanza. `--pedidos` y `--respuestas` ya corrieron sobre datos reales, y el `grep` dio 0.
+- **Nota para los briefs futuros:** el rojo se pide con un esqueleto que devuelve vacío. Así cada caso falla por su aserción.
+
+**Las 10 preguntas. Valen las 10 decisiones del builder:**
+1. **`Tipo::metodo` se compara por su último segmento.** Vale. Un diff muestra `fn metodo`, no la ruta completa.
+   - El riesgo es un nombre común, como `new`. La carga llamaría a otra función y daría "ningún benchmark mejora".
+   - Ese error gasta podman. No crea un válido falso, porque la regla de 1,10 sigue igual.
+2. **Los pares sin criterion dejan fila en `carga/descartados.jsonl`.** Vale. La cuenta completa queda en un solo archivo.
+   - `correr_root.py` lee el `descartados.jsonl` de la raíz, no el de `carga/`. Los dos archivos no se mezclan.
+3. **`descartados.jsonl` se reescribe entero.** Vale. Es un archivo derivado, y dos corridas dan los mismos bytes.
+   - Antes de una segunda ronda, el orquestador lo copia a `descartados.jsonl.v-ronda-1`.
+4. **El costo real suma todas las respuestas que existen.** Vale para la primera ronda.
+   - Una segunda ronda guarda sus respuestas en otra carpeta e imprime su costo aparte. Así su tope se lee solo.
+5. **Los dos lados de cada paquete cambiado pierden sus `[[bench]]`.** Vale. La medición del lado lento lo necesita.
+6. **Un archivo nuevo sale con 0644.** Vale. Un contenedor con otro uid debe leer los manifiestos.
+   - Ningún archivo de `carga/` guarda una clave.
+7. **Una palabra prohibida en un comentario saca el par.** Vale. La regla es más estricta y más simple.
+8. **`ruta` de `carga.json` es relativa a la raíz del repo.** Vale. Solo informa: la medición sigue al manifiesto.
+9. **`--medir` crea los enlaces si faltan.** Vale, y es importante.
+   - Un candado propio dejaría correr la marca junto a `correr_root.py`. El caso del 21 mostró ese ruido.
+10. **El clasificador no negó nada.** No es una pregunta. Queda anotado.
+
+**La marca de esta noche prueba lo que el informe dejó sin probar.**
+- Una carga que no compila con un manifiesto real da "fallan todos los benchmarks".
+- El orquestador cuenta esas filas aparte. Son la entrada de P169 b.
+
+### 3. La pregunta de la Tarea 204: la fila `no_aplica` queda así, sin tarea nueva
+
+- `juicios_base` guarda los niveles de cada juicio de la base. `extractos_base` guarda lo que leyó el juez.
+- Una base de Eficiencia con `no_aplica` no tiene línea de referencia. No hay niveles ni medidas que guardar.
+- El motivo de la base viaja en el campo `no_aplica`. Es el dato que necesita un lector.
+- `fila_no_aplica` ya da esa forma a las otras filas no aplicables. Los lectores aceptan listas vacías, por `serde(default)`.
+- La sonda de lastre se queda, como en la rama de base sin veredicto. Es determinista y no cuesta nada.
+- **No hace falta una tarea.** Si un lector futuro pide los niveles de la base en esas filas, se agrega entonces.
+
+### 4. Los válidos de la carga llegan a `correr_root.py` sin código nuevo
+
+**`correr_root.py` lee solo el `marca.jsonl` de la raíz.** Los válidos de la carga viven en `carga/marca.jsonl`.
+- El guion arma un diccionario por par. Si un par tiene dos filas, gana la última.
+- Las filas de `carga/marca.jsonl` traen `par`, `repo`, `vale` y `motivo`, como las de la raíz.
+- **Entonces alcanza con sumar filas.** Al terminar la marca 164, el orquestador copia `marca.jsonl` a `marca.jsonl.v-antes-165`.
+- Después agrega a `marca.jsonl` cada fila válida de la carga, con el campo `"origen": "carga"`. Es el origen que pide P170 a.
+- Agrega solo los pares que no valen ya en el 22. Así cada par cuenta una vez.
+- Las filas del 22 quedan sin el campo. Su origen es la marca del 22.
+- **Root sigue leyendo `pares/`, con el commit real.** La carga solo decide qué pares son lentos de verdad.
+- La marca de la raíz ya no corre. Un campo de más no rompe a `correr_root.py` ni a `medir_marca.py`.
+
+**El piloto de Eficiencia corre con Z20, no con Z16.**
+- `r00t.txt` apunta hoy a Z16. La Tarea 203 (Z19) cambió cómo Eficiencia lee la lista de tests.
+- El criterio 1 mide a Root final. Un kappa con Z16 mediría un Root que ya no existe.
+- El primer par del piloto es la prueba: `tiempo_tests` debe traer razón en los dos casos (vuelta 158, paso 8).
+- Si Root dice que Eficiencia no está calibrada con Z20, el orquestador frena y llama al planner.
+
+### 5. P169 b: cuándo corre la segunda ronda y qué lleva
+
+**Corre si el total con P170 a queda debajo de 10 válidos.** El estrato pide 10. P170 a suma las dos marcas.
+- Entran los pares con fila "fallan todos los benchmarks" en `carga/marca.jsonl`. Son las cargas que no compilaron.
+- El pedido suma las últimas 40 líneas del error de compilación, como dice P169 b.
+- El error es dato de un repo ajeno. El pedido lo marca como dato, igual que el diff.
+- **Pide código.** `escribir_carga.py` no tiene un modo de segunda ronda, y salta los pares ya armados.
+- El planner escribe el brief el 24, con la cuenta y la respuesta de P171. El brief tiene cuatro puntos:
+  1. Un modo `--pedidos-2` arma el pedido con el error, solo para los pares que entran.
+  2. Las respuestas van a `carga/respuestas-crudas-2/`. El costo sale aparte, con tope de 0,15 USD.
+  3. `--respuestas-2` reemplaza la carga de esos pares. Sus filas viejas de `carga/marca.jsonl` pasan a una copia.
+  4. Los tests de la primera ronda siguen en verde. Cada modo nuevo suma su caso en rojo.
+- **Si el total sigue debajo de 10, aplica P169 a.** Eficiencia cierra como "sin marca suficiente", con el límite escrito.
+- **Si ningún par entra en la segunda ronda, P169 a aplica directo.**
+- P169 b no cubre los 10 descartados por forma ni los 7 "NO_SE_PUEDE". Esa elección es del usuario: P171.
+
+### 6. La cola de podman, del 23 al 28
+
+Una sola tarea con podman por noche, de 23:00 a 07:30. Graft usa podman de día, cuando lo pide.
+
+| Noche | Tarea | Condición | Duración |
+|---|---|---|---|
+| 23 | 1. La marca 164 sobre la carga | Ya programada | Hasta el corte o las 07:30 |
+| 24 | 2. `validar` de D4 sin juez y con juez, con Z18, sin `--revisor-todo`, tope 1 USD | Siempre | Cerca de una noche |
+| 25 | 3a. Piloto de Eficiencia con Z20 | Total de 10 válidos o más | Cerca de 2 h, sin medir |
+| 25 | 3b. La marca de la segunda ronda (P169 b) | Total debajo de 10, builder en verde antes de las 22:30 | Cerca de una noche |
+| 25 | 3c. Piloto de Estructura | Si ni 3a ni 3b están listos | Cerca de 3,5 h |
+| 26 | 4. Piloto de Estructura, 8 pares, con Z16 | Si no corrió el 25 | Cerca de 3,5 h |
+| 27 | 5. El paso pendiente de Eficiencia: su piloto o su resto | Según el 25 | Una noche |
+| 28 en adelante | 6. El resto de Estructura | Si su piloto ve 5 o más | Cerca de 5,5 h |
+
+- **D4 va el 24, como prometió la vuelta 163.** Da la prueba fuerte de Funciona y Completitud.
+- **Eficiencia va antes que Estructura.** Su cadena es más larga: marca, segunda ronda, piloto y resto.
+- Estructura tiene dos pasos fijos y ningún builder. Ocupa la noche que Eficiencia deja libre.
+- **La segunda limpieza de disco no usa podman.** Va el 25 de día, después de D4 (vuelta 161, paso 15).
+  - Con P167 a, `mineria-seguridad/` entra en la lista. `mineria-lentitud/` no entra hasta cerrar Eficiencia.
+  - Los pares de Estructura entran solo si su piloto ya cerró el estrato.
+  - El borrado es irreversible. El orquestador lo confirma con el usuario antes de correrlo.
+- El disco no apura: hay 294 GB libres y 67 GiB sin asignar.
+
+### 7. Los cuatro criterios de "perfecto"
+
+| Criterio | Estado | Qué falta | Medición |
+|---|---|---|---|
+| 1. Root calibra las seis dimensiones con validez medida | **No cumple** | D4, Eficiencia, el piloto de Estructura, el acuerdo con paquetes nuevos y el informe de Root | Ver la lista de abajo |
+| 2. Graft pasa la rúbrica y Root exige un 10–25 % más | **No cumple** | La ronda de Graft con Z20 en L2, y L3 cuando exista la Tarea 200 | Las finalistas pasan todos los ocultos, y 1 − global medio con Z20 queda entre 10 y 25 % |
+| 3. Ninguna capacidad depende de mmorch | **Cumple** | Repetir la prueba con Z20, el binario final | `sin_mmorch.py` sale con 0 |
+| 4. Cada criterio tiene su medición en el plan | **Cumple** | Nada | Esta tabla. Eficiencia suma la marca de la carga |
+
+**Las mediciones del criterio 1:**
+- **D4:** pide exactitud de orden de 1,0 y recall de 0,8 o más. También pide kappa por dimensión con la clave ciega.
+- **Eficiencia:** pide kappa de 0,6 o más sobre 10 pares válidos o más. El piloto de 8 sigue con 3 vistas o más.
+- **Eficiencia sin 10 válidos:** cierra por P169 a como "sin marca suficiente". El límite va al informe de Root.
+- **Estructura:** con 4 vistas o menos de 8, cierra por P167 a. Queda como "medida, no cumple" (vuelta 161, sección 6).
+- **Seguridad:** ya cerró por P167 a. Ve como máximo 6 de 34 vulnerabilidades reales.
+- **Acuerdo de decisión:** Claude califica a ciegas los paquetes nuevos de la ronda de Graft con Z20. El corte es el del set gold.
+- **Informe de Root:** escribe cada límite con su cifra. Cumple cuando nombra los límites de Seguridad y Estructura.
+  También nombra el de Eficiencia, si cierra por P169 a.
+
+**Criterio 2:** con Z20, Eficiencia ya no distorsiona el global. La columna "sin Eficiencia" de la vuelta 159 deja de hacer falta.
+
+### 8. Preguntas para el usuario
+
+**P171. Si la carga deja menos de 10 válidos, ¿qué pares entran en la segunda ronda de Haiku?**
+
+P169 b cubre solo las cargas que no compilaron. Además, 10 respuestas salieron por reglas de forma, y 7 dijeron "NO_SE_PUEDE".
+
+- **a) Solo las cargas que no compilaron, como dice P169 b.**
+  - Cuesta menos de 0,15 USD. Puede no llegar a 10 si casi todas las cargas compilan.
+- **b) Las cargas que no compilaron y las 10 descartadas por forma.** *(recomendada)*
+  - El pedido de cada descartada lleva el motivo de su descarte.
+  - El motivo es una línea, como "falta criterion_main!". Suma cerca de 0,02 USD, dentro del tope de 0,15 USD.
+  - Cada par que vuelve pasa por la misma marca y la misma regla de 1,10.
+  - No suma una noche. Entra en la misma noche de podman.
+- **c) Como b, y además los 7 "NO_SE_PUEDE", con el pedido de buscar una API pública indirecta.**
+  - Suma cerca de 0,01 USD. Haiku ya dijo que ninguna API pública llega al cambio.
+  - Forzarlo da benchmarks que no tocan el cambio. Esos pares gastan podman y dan "ningún benchmark mejora".
+
+**P171 no frena nada hoy.** Aplica solo si la marca 164 deja el total debajo de 10.
+Sin respuesta para el 24, el orquestador sigue con lo que ya dice P169 b.
+
+### 9. Pasos del orquestador
+
+**El 23, de día:**
+
+1. Commitear esta vuelta.
+2. Anotar en el registro: "Vuelta 164: valen las 10 decisiones de la carga y la fila no_aplica de la 204. Los válidos de la carga entran a marca.jsonl con origen. P171 pendiente".
+3. Pasar P171 al usuario.
+
+**La noche del 23:**
+
+4. Correr `marca-164.sh` como está programada. No cambia nada.
+
+**El 24, de día:**
+
+5. Contar las filas de `carga/marca.jsonl` por motivo, solo cifras. Correr `cuenta-marca-164.py` y anotar limpias, válidas y posibles.
+6. Calcular el total con P170 a: los válidos del 22 unidos a los de la carga, cada par una vez.
+7. Copiar `marca.jsonl` a `marca.jsonl.v-antes-165`. Agregar las filas válidas de la carga, como dice la sección 4.
+8. **Con un total de 10 o más:** copiar `r00t.txt` a `r00t.txt.v-antes-165`. Escribir en `r00t.txt` la ruta y el sha256 de Z20.
+9. **Con un total debajo de 10:** llamar al planner con la cuenta y la respuesta de P171.
+   - El planner escribe el brief de la sección 5. Lanzar su builder por cupo. El builder no usa podman ni API.
+   - Si ningún par entra en la segunda ronda, aplicar P169 a. Anotar el límite para el informe de Root.
+
+**La noche del 24:**
+
+10. Correr el `validar` de D4 sin juez y con juez, con Z18. Sin `--revisor-todo`, con tope de 1 USD.
+
+**El 25, de día:**
+
+11. Leer D4: exactitud de orden, recall y kappa por dimensión, solo cifras. Llamar al planner con esas cifras.
+12. Con el builder de la segunda ronda en verde, correr `--pedidos-2` y leer la estimación.
+    - Mandar los pedidos a Haiku como en la vuelta 163, sección 7, paso 5, con la carpeta `respuestas-crudas-2/`.
+    - Correr `--respuestas-2` y anotar el costo real. Si pasa 0,15 USD, frenar y preguntar al usuario.
+13. Llamar al planner para la segunda tanda de disco. Confirmar el borrado con el usuario antes de correrlo.
+
+**La noche del 25, una sola de estas, en este orden:**
+
+14. **Con un total de 10 o más:** el piloto de Eficiencia con Z20.
+    - Primero, `correr_root.py --par <par>` con un par. Exigir `tiempo_tests` con razón en los dos casos.
+    - Sin eso, frenar y llamar al planner. Con eso, correr `correr_root.py --piloto`.
+15. **Con la segunda ronda lista antes de las 22:30:** correr su marca con `escribir_carga.py --medir --hasta 07:30`.
+    - La guardia es la de la 164.
+16. **Si ninguna está lista:** el piloto de Estructura del paso 17. La tarea de Eficiencia pasa al 26.
+
+**La noche del 26:**
+
+17. El piloto de Estructura con Z16, si no corrió el 25. Aplicar la regla de la vuelta 161, sección 6. Anotar vistas y falsas alarmas.
+    - Si corrió el 25, esta noche va la tarea de Eficiencia que quedó pendiente.
+
+**El 27 y después:**
+
+18. **Estructura:** con 4 vistas o menos, cerrar por P167 a. Escribir el límite para el informe de Root. Con 5 o más, el resto corre otra noche.
+19. **Segunda ronda terminada:** con el total debajo de 10, aplicar P169 a. Con 10 o más, seguir con los pasos 8 y 14.
+20. **Piloto de Eficiencia:** decidir como la vuelta 158, paso 10.
+    - Con 3 lentitudes vistas o más, seguir con todos los válidos, hasta 20. Con 2 o menos, frenar y llamar al planner.
+21. La noche del 27 corre el paso pendiente de Eficiencia. El resto de Estructura va después.
+22. Un día cualquiera, correr `sin_mmorch.py` con Z20. No usa podman.
+23. Cuando Graft pida podman de día, correr su ronda con Z20. Calificar a ciegas sus paquetes nuevos para el acuerdo.
+24. Con D4, Eficiencia y Estructura cerrados, llamar al planner para el informe de Root y la tabla final de criterios.
