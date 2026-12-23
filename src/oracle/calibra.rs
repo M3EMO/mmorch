@@ -1870,6 +1870,22 @@ fn calibrar_medida_con_defectos(
         (Err(error), None) => return Err(error),
         (Ok(veredicto), None) => veredicto,
     };
+    // Eficiencia: la base que dice `no_aplica` (sin línea de referencia) no mide nada. Sale como fila no aplicable,
+    // sin casos ni base repetida (Tarea 204).
+    if let Some(motivo) = puntaje_de(&base, dimension)
+        .and_then(|p| p.no_aplica.as_deref())
+        .filter(|_| dimension == Dimension::Eficiencia)
+    {
+        return Ok(Medida {
+            fila: Some(Fila {
+                sonda_lastre: sonda.clone(),
+                ..fila_no_aplica(tarea, &tarea_hash, dimension, semilla, motivo)
+            }),
+            detencion: None,
+            casos: Vec::new(),
+            no_aplicables: Vec::new(),
+        });
+    }
     // Base repetida (Tarea 83, punto 2): las dimensiones con ítems del juez juzgan la base dos veces más. Las
     // sondas no se repiten: `BaseRepetida` reusa las deterministas de la base. Sin juez (sin modelo), la base
     // no trae ítems del juez y no hay juicios que repetir.
@@ -4624,6 +4640,90 @@ mod tests {
         );
         assert_eq!(llamadas.load(Ordering::SeqCst), 0, "no llama al evaluador");
         assert!(medida.casos.is_empty() && medida.no_aplicables.is_empty());
+    }
+
+    /// Base de Eficiencia con `no_aplica` del puntaje: la fila sale no aplicable y no corre casos ni base repetida.
+    fn eficiencia_base_no_aplica(motivo: &str) -> Veredicto {
+        let mut base = eficiencia_base();
+        base.puntajes[0].no_aplica = Some(motivo.into());
+        base
+    }
+
+    /// Tarea 204: la base sin línea de referencia (no compila o sin tests) sale como fila no aplicable.
+    fn calibra_eficiencia_con_base_no_aplica(motivo: &str) {
+        let dir = copia_fixture();
+        let tarea = tarea_en(dir.path(), "");
+        let llamadas = AtomicUsize::new(0);
+        let base = eficiencia_base_no_aplica(motivo);
+        let evaluador = |_: &Path, _: TipoCaso, _: Target| -> Result<Veredicto, ErrorOraculo> {
+            llamadas.fetch_add(1, Ordering::SeqCst);
+            Ok(base.clone())
+        };
+        let medida = calibrar_medida_con_defectos(
+            &tarea,
+            Dimension::Eficiencia,
+            10,
+            42,
+            dir.path(),
+            &evaluador,
+            None,
+            &Vec::new,
+            &|| None,
+            1,
+            None,
+            None,
+            vec![Defecto::LastreDeMemoria],
+        )
+        .expect("hay fila");
+        let fila = medida.fila.expect("fila");
+        assert_eq!(fila.no_aplica.as_deref(), Some(motivo));
+        assert!(medida.casos.is_empty() && medida.no_aplicables.is_empty());
+        assert_eq!(llamadas.load(Ordering::SeqCst), 1, "solo la base");
+    }
+
+    #[test]
+    fn calibra_eficiencia_con_base_no_aplica_por_inicial_sin_tests_sale_no_aplica() {
+        calibra_eficiencia_con_base_no_aplica(crate::oracle::eficiencia::MOTIVO_INICIAL_SIN_TESTS);
+    }
+
+    #[test]
+    fn calibra_eficiencia_con_base_no_aplica_por_sin_linea_base_sale_no_aplica() {
+        calibra_eficiencia_con_base_no_aplica(crate::oracle::eficiencia::MOTIVO_SIN_LINEA_BASE);
+    }
+
+    /// Regresión: con la base con valor la calibración sigue y corre los casos.
+    #[test]
+    fn calibra_eficiencia_con_base_con_valor_corre_los_casos() {
+        let dir = copia_fixture();
+        let tarea = tarea_en(dir.path(), "");
+        let llamadas = AtomicUsize::new(0);
+        let base = eficiencia_base();
+        let evaluador = |_: &Path, _: TipoCaso, _: Target| -> Result<Veredicto, ErrorOraculo> {
+            llamadas.fetch_add(1, Ordering::SeqCst);
+            Ok(base.clone())
+        };
+        let medida = calibrar_medida_con_defectos(
+            &tarea,
+            Dimension::Eficiencia,
+            10,
+            42,
+            dir.path(),
+            &evaluador,
+            None,
+            &Vec::new,
+            &|| None,
+            1,
+            None,
+            None,
+            vec![Defecto::LastreDeMemoria],
+        )
+        .expect("hay fila");
+        let fila = medida.fila.expect("fila");
+        assert_eq!(fila.no_aplica, None);
+        assert!(
+            llamadas.load(Ordering::SeqCst) > 1,
+            "la base y los casos corren"
+        );
     }
 
     /// Tarea 132: el filtro quita el bucle de una tarea sin `[eficiencia]` y deja el lastre.
