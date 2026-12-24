@@ -1,18 +1,18 @@
-# Informe local de la Tarea 205 (INCOMPLETO: detenida en la Parte 1)
+# Informe local de la Tarea 205
 
 Rama `laptop/tarea-205`, base Z20 (`29501b5c`). `ROOT_SIN_PODMAN=1` en todo el trabajo.
 
 ## 1. Commits
 
-Ninguno. La tarea se detuvo antes del primer commit.
+| Parte | Commit | Contenido |
+|---|---|---|
+| 1 | `5d8ccf5` | Segunda lectura del revisor (`revisor.rs`, y `oracle/mod.rs` por dos tests) |
+| informe parcial | `e4bc65a` | Informe parcial |
+| 2 | `12f95d7` | Guarda `recall_par_severidad_3` (`validez.rs`, `lib.rs`) |
+| informe | (este) | Informe final |
 
-- **Causa:** el hook de pre-commit corre `cargo clippy --all-targets -- -D warnings`, y falla sobre la base Z20 con clippy 0.1.101 (2026-12-22). Lo comprobé con `git stash`, sin mis cambios.
-  - `src/oracle/calibra.rs:3449`: `unnecessary_lazy_evaluations` (`then(||` en vez de `then_some`).
-  - `src/oracle/descarga/inventario.rs:1864`: `items_after_test_module`.
-- Los dos archivos están fuera de la tabla de la tarea. El brief manda detenerse si algo falla sobre la base y no permite `--no-verify`. No los toqué.
-- Los tests `mcp::tests::mcp_unit_humano_por_mcp_lleva_origen_mcp` y `mcp_unit_plan_aprobado_por_mcp_lleva_origen_mcp` también fallan sobre la base ("sin ROOT_HOME fijado no se escribe eventos"). Es de entorno y no tiene relación con el revisor.
-- **Parte 1 construida y sin commit** en el árbol de trabajo: `src/oracle/revisor.rs` y `src/oracle/mod.rs`. El mensaje de commit previsto es "Tarea 205 parte 1: segunda lectura del revisor para los 3 no confirmados". El orquestador puede bajar el diff y commitearlo una vez que la base pase clippy.
-- **Parte 2 (`validez.rs`) no empezada.**
+- Con `RUSTUP_TOOLCHAIN=1.99.1` el hook de clippy pasa sobre la base. El freno de la corrida anterior (clippy 1.101) ya no aplica.
+- El commit de la Parte 2 pasó el hook al primer intento. No hubo reintento por tests de tiempo.
 
 ## 2. Rojo y verde (Parte 1)
 
@@ -48,27 +48,42 @@ Detalle de la Parte 1:
 - `HUELLA_HAIKU_RUTEO` pasa de `35f35e78a1e458b7` a `da3e4dc7639b3a46`.
 - El test `huella_con_ruteo_no_cambia_ni_un_byte` pasa a llamarse `huella_con_ruteo_2_es_la_fijada`.
 
+## 2b. Rojo y verde (Parte 2)
+
+Rojo, antes del código (con el campo y el parámetro como stub):
+| Test | Falla |
+|---|---|
+| `calibrar_falla_la_guarda_de_recall_en_severidad_3_si_el_revisor_da_solo_dos_en_los_bloques` | `assertion failed: !cal.recall_par_severidad_3.cumple` |
+
+`calibrar_pasa_los_cuatro_cortes_con_severidad_3_en_los_bloques` pasó ya en el rojo: con el stub la cota de severidad 3 copiaba la de 2. Es una guarda del caso que debe seguir pasando. Su verde real es con el código.
+
+Verde: `--lib oracle::validez` 135 ok. `caso_calibrado` suma `sev_bloque`. Los 9 llamadores existentes pasan 3, y conservan su conducta.
+
 ## 3. Llamadores revisados
 
 - `codegraph` no está instalado. Usé `grep -w` en todo el repo.
-- `pares_con_bloque_revisor` tiene un solo llamador, `calibrar_con`, en `validez.rs:1617`. Aún no cambié su firma.
+- `pares_con_bloque_revisor` tiene un solo llamador, `calibrar_con`. Ahora recibe `severidad_minima` y se llama con 2 y con 3.
+- `recall_par_severidad_2` se usa en `lib.rs::imprimir_calibracion` (que ahora suma la línea de severidad 3) y en tests de `validez.rs`.
+- `CalibracionRevisor` deriva `JsonSchema`, pero `esquema_de_cada_tipo_coincide_con_interfaces_md` pasa sin regenerar. `docs/interfaces.md` no cambió.
+- La compuerta lee `calibracion-revisor.json` solo por `huella` y `pasa`: un archivo viejo sin el campo nuevo no rompe nada.
 
 ## 4. Suite
 
-`tools/test-seguro.sh` no se corrió completo porque el hook se detiene en clippy. Se corrieron `cargo test --lib oracle::` y `cargo test --lib`, con los resultados de la sección 2.
+`tools/test-seguro.sh` completo, con `ROOT_SIN_PODMAN=1`: verde. Lib 4196 ok, 0 fallos, 1 ignorado. Todos los binarios de integración dan 0 fallos, incluido `interfaces` (12 ok). `cargo clippy --all-targets -- -D warnings` pasa con 1.99.1.
 
-## 5. Sin probar
+## 5. Qué quedó sin probar
 
-- Parte 2 completa: la guarda `recall_par_severidad_3`, la CLI y `docs/interfaces.md`.
-- La suite con podman, que corre el orquestador.
-- `r00t esquema fila` byte a byte: no toqué su esquema, pero no lo comparé con Z20.
+- La suite con podman: la corre el orquestador.
+- `r00t esquema fila` byte a byte contra Z20: no toqué su esquema y `interfaces` pasa, pero no hice la comparación directa.
+- Una calibración real: no se llamó a ninguna API.
 
 ## 6. Preguntas para el planner
 
-1. **Archivos fuera de la tabla.** Edité `src/oracle/mod.rs`. Los tests `con_revisor_el_hallazgo_llega_y_la_decision_no_cambia` y `solo_revisor_da_el_hallazgo_sin_correr_suites_ni_contenedores` esperaban 1 llamada. Su fixture tiene un 3 no previo, así que ahora hacen 2. Los pasé a 2.
-   - Decisión: la suite tenía que quedar verde y el invariante ("sin ningún 3, las mismas llamadas") no se rompe.
-   - También cambié en `revisor.rs` la aserción `hallazgo_valido_llega_con_fuente_revisor_y_dimension_funciona`, de 1 a 2 llamadas, por el mismo motivo.
-2. **La base no pasa clippy** con el toolchain actual. ¿Se arreglan los dos lints en otra tarea, o el orquestador commitea con otro toolchain? No los arreglé.
-3. **Plural del aviso.** Con N=1 queda "1 hallazgos de severidad 3 bajaron a 2". Lo dejé literal, como pide el brief.
-4. **Costo de la segunda lectura.** Cada 3 no previo relee todos los trozos con focos, no solo el del 3. Es lo que pide el brief, y el costo sube con cualquier 3.
-5. **Avisos "no cabe" duplicados** si un trozo no entra ni en la primera ni en la segunda lectura. Lo dejé así.
+1. **Archivos fuera de la tabla.** Edité `src/oracle/mod.rs`, autorizado por el orquestador. Dos tests esperaban 1 llamada y su fixture tiene un 3 no previo, así que ahora hacen 2. Los pasé a 2. También cambié esa aserción en `revisor.rs`. El invariante "sin ningún 3, las mismas llamadas" no se rompe.
+2. **Lints de la base.** Con clippy 1.101 la base Z20 falla en `calibra.rs:3449` y `descarga/inventario.rs:1864`. Con 1.99.1 no. No los toqué. Decisión: queda fijado el toolchain; ¿se arreglan en otra tarea?
+3. **Plural del aviso.** Con N=1 sale "1 hallazgos de severidad 3 bajaron a 2". Lo dejé literal, como pide el brief.
+4. **Costo de la segunda lectura.** Cada 3 no previo relee todos los trozos con focos, no solo el del 3. Es lo que pide el brief.
+5. **Avisos "no cabe" duplicados** si un trozo no entra en ninguna de las dos lecturas. Lo dejé así.
+6. **Fixture de calibración.** En los casos existentes de `caso_calibrado`, el hallazgo del peor de `A` pasó de severidad 2 a 3, también cuando cae fuera del bloque. No cambia ningún resultado. Decisión: lo dejé así por simpleza.
+7. **Rustfmt.** El subagente corrió `rustfmt` sobre `validez.rs` y `lib.rs` enteros. Revisé el diff completo y solo trae los cambios de la tarea.
+8. **Recall con guarda más estricta.** El corte de severidad 3 reutiliza `CORTE_RECALL_PAR_INFERIOR` (0.35), como pide el brief. Una calibración real que hoy pase puede dejar de pasar si el revisor da 2 en los bloques. Es la intención.
