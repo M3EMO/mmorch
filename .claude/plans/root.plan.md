@@ -25976,3 +25976,61 @@ Es un guion de Python en `mineria-d5/`. Sigue `CONTRATO.md` y `REGLAS_BUILDER.md
 **P173, respuesta textual del usuario:** "a) Sacar no sanos (Recommended)".
 - El examen nuevo pide 45 pares válidos, con el filtro de control sano.
 - La puerta corre sobre los pares abiertos que pasan el filtro.
+
+### 12. La segunda lectura por cupo: el brief de la Tarea 206
+
+**Decisión: se arregla antes de la puerta.** El defecto está en el cupo, no en la API.
+- La clave del cupo es el hash de `sistema` y `usuario` (`RevisorCupo::consultar`). Dos prompts iguales leen el mismo archivo.
+- Si un lado solo tiene foco general, las dos lecturas arman el mismo prompt. El hallazgo se confirma solo.
+- La API no tiene ese defecto. `JuezProveedor` llama a `proveedores::llamar_en` cada vez, y ese módulo no guarda respuestas.
+- **Es un error de este planner.** La sección 8 pidió un prompt idéntico al del modo `General` y no miró la clave.
+- El sesgo va en contra del revisor en los controles, y a su favor en el recall con severidad 3. Por eso no se acepta como margen.
+
+**Base:** `58e3f919`, la punta de `laptop/tarea-205`. La rama es `laptop/tarea-206`. Rigen las reglas de la sección 8. Es un solo commit de código.
+**La 205 y la 206 se mezclan juntas como Z21.** Así corre una sola suite con podman.
+
+**Qué se construye:**
+1. En `revisor.rs`, una constante `pub(crate) const FASE_SEGUNDA: &str = "revisor-segunda"`, al lado de `FASE`.
+2. `prompt_de` recibe la fase. La primera lectura pasa `FASE`. La segunda pasa `FASE_SEGUNDA`, por un campo de `Contexto` o un parámetro de `correr_grupos`.
+3. En `revisor_cupo.rs`, una función `clave_de(prompt)` calcula la clave. `consultar` la usa.
+   - Con cualquier otra fase, la clave es la de hoy, byte a byte.
+   - Con `FASE_SEGUNDA`, la clave es `calcular_hash("{sistema}\n{usuario}\nlectura=2")`.
+4. El texto del prompt no cambia. `VERSION_RUTEO` sigue en `ruteo-2`, y `tools/revisor-cupo.sh` no cambia.
+5. Por API, el evento de la segunda lectura sale con su propia fase. Es un efecto buscado: separa su costo.
+
+**Tests en rojo primero:**
+- Un trozo de impacto Medio con un 3 en la primera lectura deja un segundo pedido con otra clave. Hoy no deja ninguno.
+- En ese caso, si la segunda respuesta no trae el 3, el hallazgo baja a 2. Hoy queda en 3.
+- Si la segunda respuesta trae el 3, el hallazgo queda en 3 y no hay pendientes.
+
+**Tests que fijan lo que no cambia:**
+- La clave de un prompt con fase `revisor` es igual a un valor fijo. Ese valor sale del código de la base.
+- `sistema` y `usuario` de la segunda lectura siguen iguales a los del modo `General`.
+- La huella no cambia.
+- `el_cupo_pide_primero_el_ruteo_luego_la_general_y_termina_sin_pendientes` pasa a esperar la clave nueva en la segunda pasada.
+
+| Archivo | Cambio |
+|---|---|
+| `src/oracle/revisor.rs` | `FASE_SEGUNDA`, la fase en `prompt_de` y sus tests |
+| `src/oracle/revisor_cupo.rs` | `clave_de` y sus tests |
+| `docs/builds/informe-local-206.md` | El informe, con el rojo de cada test nuevo |
+
+**Terminado:** los tests nuevos se vieron en rojo y la suite sin podman está en verde. El diff toca solo esos archivos.
+
+**La comprobación del orquestador, a 0 USD y sin llamadas nuevas:**
+1. Copiar las respuestas de `cupo-ruteo` con su nombre actual. Son la primera lectura.
+2. Copiar las respuestas de `cupo-general` con la clave nueva. Son la segunda lectura.
+   - La clave nueva sale del `sistema` y el `usuario` de cada pedido guardado, con la fórmula del punto 3.
+   - Así las 2 claves repetidas ya no se pisan, y cada lectura usa su propia respuesta.
+3. El resultado esperado es el de la simulación: 4 controles de 18 y 12 pares encontrados con severidad 3. Con otro número, frenar.
+4. **No se piden respuestas nuevas para estos 18 pares.** Repetir una lectura hasta que guste sería ajustar al ruido.
+
+**Para los 45 pares:**
+- La primera lectura puede correr ya con el binario de la 205. Sus claves no cambian.
+- La segunda lectura espera el binario de la 206. No se corre con el de la 205.
+- La puerta se mide una vez, con el binario de la 206.
+
+**`sano: null` saca el par.** Un control que no se pudo comprobar no cuenta como sano.
+- El par sale de la puerta y del examen. El conteo se informa aparte, con su motivo.
+- Los `null` suman en el freno de la regla 6: si sale más de la mitad, se frena.
+- El filtro congelado ya da `null` en ese caso, así que su código no cambia. Hoy hay 0 en 63.
