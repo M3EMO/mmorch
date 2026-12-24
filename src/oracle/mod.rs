@@ -14474,8 +14474,8 @@ mod tests {
         let con = evaluar_con_revisor(con_base.path(), Some(&juez), true, false, None);
         assert_eq!(
             juez.llamadas(),
-            1,
-            "un trozo Medio que no alcanza la mutación: un foco"
+            2,
+            "un trozo Medio que no alcanza la mutación: un foco y la segunda lectura del 3"
         );
         let fuente = crate::tipos::Fuente::Revisor {
             modelo: NOMBRE_REVISOR.into(),
@@ -14676,7 +14676,11 @@ mod tests {
         let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
         let v =
             evaluar_solo_revisor_con(base.path(), Some(&juez)).expect("evalúa solo con el revisor");
-        assert_eq!(juez.llamadas(), 1, "un trozo: una llamada del revisor");
+        assert_eq!(
+            juez.llamadas(),
+            2,
+            "un trozo: una llamada del revisor y la segunda lectura del 3"
+        );
         let fuente = crate::tipos::Fuente::Revisor {
             modelo: NOMBRE_REVISOR.into(),
         };

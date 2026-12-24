@@ -14,6 +14,7 @@ use super::evidencia::cita_en_archivo;
 use super::juez::{LimitesPrompt, ModeloJuez, bytes_de_prompt};
 use super::mutacion::MutanteEstado;
 use super::perfiles::crear_hallazgo;
+use super::validez::TOLERANCIA_LINEAS;
 use crate::proveedores::Prompt;
 use crate::tipos::{Dimension, Fuente, Hallazgo, HallazgoDescartado};
 
@@ -588,7 +589,7 @@ Cada fila del código va numerada como `N: texto`. Un defecto es una línea camb
 Respondé SOLO un objeto JSON, sin texto antes ni después: {"hallazgos":[{"archivo":"...","linea":N,"cita":"...","severidad":1,"disparador":"...","detalle":"...","requisito":"..."}]}. Si no hay defectos, respondé {"hallazgos":[]}."#;
 
 /// Versión del ruteo y del revisor. Cambiarla cambia la huella: lo revisado con otra versión no se reusa.
-pub const VERSION_RUTEO: &str = "ruteo-1";
+pub const VERSION_RUTEO: &str = "ruteo-2";
 
 /// Bytes por token de entrada: `max_tokens_entrada` se mide en bytes del prompt con este factor.
 const BYTES_POR_TOKEN: usize = 3;
@@ -1075,28 +1076,33 @@ fn marcar_fallo(fallo: &mut [bool], bloques: &[Bloque]) {
     }
 }
 
-/// Revisa los trozos con el modelo y aplica el gate. Cada llamada es de un solo foco. Un trozo queda
-/// `Revisado` solo si todas sus llamadas tuvieron respuesta válida. El resto queda `SaltadoPorFallo` si
-/// alguna de sus llamadas falló por el modelo (error, pendiente del cupo, truncada o respuesta que no parsea),
-/// y `SaltadoPorTope` si no (tope por lado, o prompt que no se pudo armar).
-/// `peor_caso` estima el costo de un prompt en el peor caso; si el costo acumulado más esa estimación pasa
-/// `tope_usd_lado`, esa llamada no se envía y tampoco las que siguen.
-pub fn revisar(
-    entrada: &EntradaRevision,
-    trozos: &[Trozo],
-    decisiones: &[DecisionRuteo],
-    modelo: &dyn ModeloJuez,
-    peor_caso: &dyn Fn(&Prompt) -> f64,
-    marca: &dyn Fn() -> String,
-    revisar_todo: bool,
-) -> ResultadoRevision {
-    let mut avisos: Vec<String> = Vec::new();
-    let mut hallazgos: Vec<Hallazgo> = Vec::new();
-    let mut descartados: Vec<HallazgoDescartado> = Vec::new();
-    let mut costo_usd = 0.0;
-    let mut llamadas: u32 = 0;
+/// Baja a 2 los 3 que la segunda lectura no confirmó. Un hallazgo `!previo` de severidad 3 se queda en 3 si la
+/// segunda trae otro `!previo` de severidad 3 en el mismo archivo a `TOLERANCIA_LINEAS` líneas o menos.
+/// Devuelve cuántos bajó.
+pub fn bajar_sin_confirmar(hallazgos: &mut [Hallazgo], segunda: &[Hallazgo]) -> usize {
+    let confirmados: Vec<(&str, u32)> = segunda
+        .iter()
+        .filter(|h| !h.previo && h.severidad == 3)
+        .map(|h| (h.archivo.as_str(), h.linea))
+        .collect();
+    let mut bajados = 0;
+    for h in hallazgos
+        .iter_mut()
+        .filter(|h| !h.previo && h.severidad == 3)
+    {
+        let confirmado = confirmados.iter().any(|&(archivo, linea)| {
+            archivo == h.archivo && h.linea.abs_diff(linea) <= TOLERANCIA_LINEAS
+        });
+        if !confirmado {
+            h.severidad = 2;
+            bajados += 1;
+        }
+    }
+    bajados
+}
 
-    // Una unidad por trozo y foco. Alto primero; a igual impacto, el orden de los trozos.
+/// Una unidad por trozo y foco: alto primero; a igual impacto, el orden de los trozos.
+fn unidades_de(decisiones: &[DecisionRuteo]) -> Vec<Unidad> {
     let mut unidades: Vec<Unidad> = Vec::new();
     for (k, d) in decisiones.iter().enumerate() {
         for &foco in &d.focos {
@@ -1109,6 +1115,196 @@ pub fn revisar(
         }
     }
     unidades.sort_by_key(|u| (std::cmp::Reverse(u.impacto), u.k));
+    unidades
+}
+
+/// Una llamada: su foco, la cabecera del usuario y los bloques de sus trozos.
+type Grupo = (Foco, String, Vec<Bloque>);
+
+/// Lo que comparten las lecturas de una revisión: la entrada, los trozos, el contenido de cada archivo y los
+/// colaboradores del modelo.
+struct Contexto<'a> {
+    entrada: &'a EntradaRevision<'a>,
+    trozos: &'a [Trozo],
+    contenidos: &'a HashMap<String, String>,
+    modelo: &'a dyn ModeloJuez,
+    peor_caso: &'a dyn Fn(&Prompt) -> f64,
+    marca: &'a dyn Fn() -> String,
+    /// Bytes máximos de un prompt.
+    limite: usize,
+}
+
+/// Lo que las llamadas van dejando: avisos, hallazgos, descartes, costo, conteos y fallos por trozo.
+struct Estado {
+    avisos: Vec<String>,
+    hallazgos: Vec<Hallazgo>,
+    descartados: Vec<HallazgoDescartado>,
+    costo_usd: f64,
+    llamadas: u32,
+    /// Llamadas de cada trozo que tuvieron respuesta válida.
+    ok: Vec<usize>,
+    /// Trozos con alguna llamada que falló por culpa del modelo.
+    fallo: Vec<bool>,
+}
+
+impl Estado {
+    fn nuevo(trozos: usize) -> Self {
+        Estado {
+            avisos: Vec::new(),
+            hallazgos: Vec::new(),
+            descartados: Vec::new(),
+            costo_usd: 0.0,
+            llamadas: 0,
+            ok: vec![0; trozos],
+            fallo: vec![false; trozos],
+        }
+    }
+}
+
+/// Empaqueta las unidades en las llamadas de cada foco, con los focos en orden de aparición. Un trozo que no cabe
+/// ni con el contexto mínimo sale como aviso.
+fn armar_grupos(unidades: &[Unidad], ctx: &Contexto) -> (Vec<Grupo>, Vec<String>) {
+    let mut avisos = Vec::new();
+    let mut grupos: Vec<Grupo> = Vec::new();
+    let mut focos: Vec<Foco> = Vec::new();
+    for u in unidades {
+        if !focos.contains(&u.foco) {
+            focos.push(u.foco);
+        }
+    }
+    for foco in focos {
+        let propias: Vec<Unidad> = unidades
+            .iter()
+            .filter(|u| u.foco == foco)
+            .copied()
+            .collect();
+        let cabecera = encabezado(foco, ctx.entrada.enunciado, ctx.entrada.requisitos);
+        let presupuesto = ctx
+            .limite
+            .saturating_sub(PROMPT_REVISOR.len())
+            .saturating_sub(cabecera.len());
+        let (bloques_por_llamada, sin_caber) =
+            empaquetar(&propias, ctx.trozos, ctx.contenidos, presupuesto);
+        for u in &sin_caber {
+            let t = &ctx.trozos[u.indice];
+            avisos.push(format!(
+                "trozo {}:{}-{} ({}) no cabe en una llamada del revisor, ni con el contexto mínimo",
+                t.archivo,
+                t.desde,
+                t.hasta,
+                foco.texto()
+            ));
+        }
+        for bloques in bloques_por_llamada {
+            grupos.push((foco, cabecera.clone(), bloques));
+        }
+    }
+    (grupos, avisos)
+}
+
+/// Manda los grupos al modelo, en orden, y aplica el gate a cada respuesta. Se corta al pasar el tope por lado:
+/// el grupo que no cabe y los que siguen no se envían.
+fn correr_grupos(ctx: &Contexto, grupos: &[Grupo], estado: &mut Estado) {
+    let tope = ctx.entrada.config.tope_usd_lado;
+    let maximo = ctx.entrada.config.max_hallazgos_llamada as usize;
+    for (i, (foco, cabecera, bloques)) in grupos.iter().enumerate() {
+        let Some(prompt) = prompt_de(
+            cabecera,
+            bloques,
+            ctx.marca,
+            ctx.limite,
+            ctx.entrada.marca_determinista,
+        ) else {
+            estado.avisos.push(format!(
+                "llamada de {}: no se pudo armar el prompt (sin marca libre o fuera del presupuesto)",
+                foco.texto()
+            ));
+            continue;
+        };
+        let peor = (ctx.peor_caso)(&prompt);
+        let necesario = estado.costo_usd + peor;
+        if necesario > tope {
+            let mut aviso = format!(
+                "tope por lado de {tope:.4} USD: no se envían {} llamadas desde la de {}",
+                grupos.len() - i,
+                foco.texto()
+            );
+            if estado.llamadas == 0 {
+                aviso.push_str(&format!(
+                    "; el peor caso de una sola llamada ({peor:.4} USD) supera tope_usd_lado ({tope:.4} USD): subí el tope en [revisor] de root.toml"
+                ));
+            }
+            estado.avisos.push(aviso);
+            break;
+        }
+        estado.llamadas += 1;
+        let n = estado.llamadas;
+        let salida = match ctx.modelo.consultar(&prompt) {
+            Ok(salida) => salida,
+            Err(e) => {
+                estado.avisos.push(format!(
+                    "llamada {n} ({}): el modelo falló: {e}",
+                    foco.texto()
+                ));
+                marcar_fallo(&mut estado.fallo, bloques);
+                continue;
+            }
+        };
+        estado.costo_usd += salida.costo_usd;
+        if salida.truncada {
+            estado.avisos.push(format!(
+                "llamada {n} ({}): respuesta truncada por el tope de salida",
+                foco.texto()
+            ));
+            marcar_fallo(&mut estado.fallo, bloques);
+            continue;
+        }
+        let propuestas = match parsear_hallazgos(&salida.texto, *foco) {
+            Ok(propuestas) => propuestas,
+            Err(motivo) => {
+                estado
+                    .avisos
+                    .push(format!("llamada {n} ({}): {motivo}", foco.texto()));
+                marcar_fallo(&mut estado.fallo, bloques);
+                continue;
+            }
+        };
+        let gate = Gate {
+            foco: *foco,
+            visibles: visibles_de(bloques),
+            contenidos: ctx.contenidos,
+            trozos: ctx.trozos,
+            requisitos: ctx.entrada.requisitos,
+            modelo: ctx.entrada.modelo_nombre,
+        };
+        let validos = gate.aplicar(propuestas, &mut estado.descartados);
+        let aceptados = tope_por_llamada(validos, maximo, *foco, &mut estado.descartados);
+        estado.hallazgos.extend(aceptados);
+        for b in bloques {
+            estado.ok[b.k] += 1;
+        }
+    }
+}
+
+/// Revisa los trozos con el modelo y aplica el gate. Cada llamada es de un solo foco. Un trozo queda
+/// `Revisado` solo si todas sus llamadas tuvieron respuesta válida. El resto queda `SaltadoPorFallo` si
+/// alguna de sus llamadas falló por el modelo (error, pendiente del cupo, truncada o respuesta que no parsea),
+/// y `SaltadoPorTope` si no (tope por lado, o prompt que no se pudo armar).
+/// `peor_caso` estima el costo de un prompt en el peor caso; si el costo acumulado más esa estimación pasa
+/// `tope_usd_lado`, esa llamada no se envía y tampoco las que siguen.
+/// Con `FocosRevisor::Ruteo`, si queda un 3 no previo, todos los trozos revisados se releen con el foco general.
+/// Un 3 que esa segunda lectura no confirma (mismo archivo, a `TOLERANCIA_LINEAS` líneas o menos) baja a 2.
+pub fn revisar(
+    entrada: &EntradaRevision,
+    trozos: &[Trozo],
+    decisiones: &[DecisionRuteo],
+    modelo: &dyn ModeloJuez,
+    peor_caso: &dyn Fn(&Prompt) -> f64,
+    marca: &dyn Fn() -> String,
+    revisar_todo: bool,
+) -> ResultadoRevision {
+    let mut estado = Estado::nuevo(decisiones.len());
+    let unidades = unidades_de(decisiones);
 
     // Contenido real de cada archivo. Un archivo que no se lee no se revisa.
     let mut contenidos: HashMap<String, String> = HashMap::new();
@@ -1122,124 +1318,66 @@ pub fn revisar(
             Ok(texto) => {
                 contenidos.insert(archivo.to_string(), texto);
             }
-            Err(_) => avisos.push(format!(
+            Err(_) => estado.avisos.push(format!(
                 "no se pudo leer {archivo}: sus trozos no se revisan"
             )),
         }
     }
 
-    // Focos en el orden de aparición: los del Alto van primero.
-    let mut focos: Vec<Foco> = Vec::new();
-    for u in &unidades {
-        if !focos.contains(&u.foco) {
-            focos.push(u.foco);
-        }
-    }
+    let ctx = Contexto {
+        entrada,
+        trozos,
+        contenidos: &contenidos,
+        modelo,
+        peor_caso,
+        marca,
+        limite: entrada.config.max_tokens_entrada as usize * BYTES_POR_TOKEN,
+    };
 
-    let limite = entrada.config.max_tokens_entrada as usize * BYTES_POR_TOKEN;
-    let mut grupos: Vec<(Foco, String, Vec<Bloque>)> = Vec::new();
-    for foco in focos {
-        let propias: Vec<Unidad> = unidades
+    // Primera lectura: una llamada por foco de cada trozo.
+    let (grupos, avisos_armado) = armar_grupos(&unidades, &ctx);
+    estado.avisos.extend(avisos_armado);
+    correr_grupos(&ctx, &grupos, &mut estado);
+
+    // Esperadas: una llamada por foco de cada trozo. `ok` y `fallo` cuentan lo que pasó en cada una.
+    let mut esperadas: Vec<usize> = decisiones.iter().map(|d| d.focos.len()).collect();
+
+    // Segunda lectura: si algún 3 no previo quedó sin confirmar por nadie, se relee con el foco general. Solo con
+    // el modo de focos de siempre; con General o Cuatro no hay segunda lectura.
+    let hay_tres = estado
+        .hallazgos
+        .iter()
+        .any(|h| !h.previo && h.severidad == 3);
+    if entrada.focos == FocosRevisor::Ruteo && hay_tres {
+        let general: Vec<DecisionRuteo> = decisiones
             .iter()
-            .filter(|u| u.foco == foco)
-            .copied()
+            .map(|d| DecisionRuteo {
+                focos: if d.focos.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Foco::General]
+                },
+                ..d.clone()
+            })
             .collect();
-        let cabecera = encabezado(foco, entrada.enunciado, entrada.requisitos);
-        let presupuesto = limite
-            .saturating_sub(PROMPT_REVISOR.len())
-            .saturating_sub(cabecera.len());
-        let (bloques_por_llamada, sin_caber) =
-            empaquetar(&propias, trozos, &contenidos, presupuesto);
-        for u in &sin_caber {
-            let t = &trozos[u.indice];
-            avisos.push(format!(
-                "trozo {}:{}-{} ({}) no cabe en una llamada del revisor, ni con el contexto mínimo",
-                t.archivo,
-                t.desde,
-                t.hasta,
-                foco.texto()
-            ));
-        }
-        for bloques in bloques_por_llamada {
-            grupos.push((foco, cabecera.clone(), bloques));
-        }
-    }
-
-    // Esperadas: una llamada por foco de cada trozo. `ok` cuenta las que tuvieron respuesta válida; `fallo`
-    // marca los trozos con alguna llamada que falló por culpa del modelo (error, truncada o que no parsea).
-    let esperadas: Vec<usize> = decisiones.iter().map(|d| d.focos.len()).collect();
-    let mut ok: Vec<usize> = vec![0; decisiones.len()];
-    let mut fallo: Vec<bool> = vec![false; decisiones.len()];
-    let tope = entrada.config.tope_usd_lado;
-    let maximo = entrada.config.max_hallazgos_llamada as usize;
-
-    for (i, (foco, cabecera, bloques)) in grupos.iter().enumerate() {
-        let Some(prompt) = prompt_de(cabecera, bloques, marca, limite, entrada.marca_determinista)
-        else {
-            avisos.push(format!(
-                "llamada de {}: no se pudo armar el prompt (sin marca libre o fuera del presupuesto)",
-                foco.texto()
-            ));
-            continue;
-        };
-        let peor = peor_caso(&prompt);
-        let necesario = costo_usd + peor;
-        if necesario > tope {
-            let mut aviso = format!(
-                "tope por lado de {tope:.4} USD: no se envían {} llamadas desde la de {}",
-                grupos.len() - i,
-                foco.texto()
-            );
-            if llamadas == 0 {
-                aviso.push_str(&format!(
-                    "; el peor caso de una sola llamada ({peor:.4} USD) supera tope_usd_lado ({tope:.4} USD): subí el tope en [revisor] de root.toml"
-                ));
+        for (k, d) in general.iter().enumerate() {
+            if !d.focos.is_empty() {
+                esperadas[k] += 1;
             }
-            avisos.push(aviso);
-            break;
         }
-        llamadas += 1;
-        let n = llamadas;
-        let salida = match modelo.consultar(&prompt) {
-            Ok(salida) => salida,
-            Err(e) => {
-                avisos.push(format!(
-                    "llamada {n} ({}): el modelo falló: {e}",
-                    foco.texto()
-                ));
-                marcar_fallo(&mut fallo, bloques);
-                continue;
-            }
-        };
-        costo_usd += salida.costo_usd;
-        if salida.truncada {
-            avisos.push(format!(
-                "llamada {n} ({}): respuesta truncada por el tope de salida",
-                foco.texto()
+        let (grupos_2, avisos_2) = armar_grupos(&unidades_de(&general), &ctx);
+        estado.avisos.extend(avisos_2);
+        // Los hallazgos y descartes de la segunda no entran al resultado: solo confirman a los de la primera.
+        let primera = std::mem::take(&mut estado.hallazgos);
+        let descartados_antes = estado.descartados.len();
+        correr_grupos(&ctx, &grupos_2, &mut estado);
+        let segunda = std::mem::replace(&mut estado.hallazgos, primera);
+        estado.descartados.truncate(descartados_antes);
+        let bajados = bajar_sin_confirmar(&mut estado.hallazgos, &segunda);
+        if bajados > 0 {
+            estado.avisos.push(format!(
+                "{bajados} hallazgos de severidad 3 bajaron a 2: la segunda lectura no los confirmó"
             ));
-            marcar_fallo(&mut fallo, bloques);
-            continue;
-        }
-        let propuestas = match parsear_hallazgos(&salida.texto, *foco) {
-            Ok(propuestas) => propuestas,
-            Err(motivo) => {
-                avisos.push(format!("llamada {n} ({}): {motivo}", foco.texto()));
-                marcar_fallo(&mut fallo, bloques);
-                continue;
-            }
-        };
-        let gate = Gate {
-            foco: *foco,
-            visibles: visibles_de(bloques),
-            contenidos: &contenidos,
-            trozos,
-            requisitos: entrada.requisitos,
-            modelo: entrada.modelo_nombre,
-        };
-        let validos = gate.aplicar(propuestas, &mut descartados);
-        hallazgos.extend(tope_por_llamada(validos, maximo, *foco, &mut descartados));
-        for b in bloques {
-            ok[b.k] += 1;
         }
     }
 
@@ -1247,15 +1385,15 @@ pub fn revisar(
     // Si la causa fue un fallo del modelo, `SaltadoPorFallo`; si no (tope por lado, prompt sin armar), `SaltadoPorTope`.
     let mut cobertura = cobertura_inicial(trozos, decisiones, revisar_todo);
     for (k, fila) in cobertura.trozos.iter_mut().enumerate() {
-        if esperadas[k] > 0 && ok[k] < esperadas[k] {
-            fila.estado = if fallo[k] {
+        if esperadas[k] > 0 && estado.ok[k] < esperadas[k] {
+            fila.estado = if estado.fallo[k] {
                 EstadoTrozo::SaltadoPorFallo
             } else {
                 EstadoTrozo::SaltadoPorTope
             };
         }
     }
-    for h in &hallazgos {
+    for h in &estado.hallazgos {
         for fila in cobertura.trozos.iter_mut() {
             if fila.archivo == h.archivo && (fila.desde..=fila.hasta).contains(&h.linea) {
                 fila.hallazgos += 1;
@@ -1264,12 +1402,12 @@ pub fn revisar(
     }
 
     ResultadoRevision {
-        hallazgos,
-        descartados,
+        hallazgos: estado.hallazgos,
+        descartados: estado.descartados,
         cobertura,
-        costo_usd,
-        llamadas,
-        avisos,
+        costo_usd: estado.costo_usd,
+        llamadas: estado.llamadas,
+        avisos: estado.avisos,
         huella: huella_del_revisor_con(entrada.modelo_nombre, entrada.focos),
     }
 }
@@ -1279,6 +1417,7 @@ mod tests {
     use super::*;
     use crate::oracle::ErrorOraculo;
     use crate::oracle::mutacion::EstadoMutante;
+    use crate::oracle::revisor_cupo::RevisorCupo;
     use crate::proveedores::RespuestaJuez;
     use std::cell::{Cell, RefCell};
     use std::fs;
@@ -1863,6 +2002,23 @@ mod tests {
         peor: &dyn Fn(&Prompt) -> f64,
         focos: FocosRevisor,
     ) -> ResultadoRevision {
+        correr_det(
+            archivos, rangos, modelo, cfg, requisitos, peor, focos, false,
+        )
+    }
+
+    /// Como `correr_con_focos`, con `marca_determinista` como `--revisor-cupo`.
+    #[allow(clippy::too_many_arguments)]
+    fn correr_det(
+        archivos: &[(&str, &str)],
+        rangos: &[(&str, u32, u32)],
+        modelo: &ModeloFalso,
+        cfg: &crate::config::Revisor,
+        requisitos: &[(String, String)],
+        peor: &dyn Fn(&Prompt) -> f64,
+        focos: FocosRevisor,
+        determinista: bool,
+    ) -> ResultadoRevision {
         let repo = TempDir::new().expect("tempdir");
         for (ruta, contenido) in archivos {
             escribir(repo.path(), ruta, contenido);
@@ -1886,7 +2042,7 @@ mod tests {
             modelo_nombre: "modelo-x",
             config: cfg,
             focos,
-            marca_determinista: false,
+            marca_determinista: determinista,
         };
         revisar(
             &entrada,
@@ -1938,7 +2094,8 @@ mod tests {
         assert!(!h.previo);
         assert!(!h.id.is_empty());
         assert!(r.descartados.is_empty(), "{r:?}");
-        assert_eq!(r.llamadas, 1);
+        // El 3 pide segunda lectura (el mismo modelo lo repite en la línea): 1 llamada de la primera lectura, 1 de la segunda.
+        assert_eq!(r.llamadas, 2);
         assert_eq!(r.cobertura.trozos[0].estado, EstadoTrozo::Revisado);
         assert_eq!(r.cobertura.trozos[0].hallazgos, 1);
     }
@@ -2266,11 +2423,11 @@ mod tests {
         assert_eq!(a.len(), 16);
     }
 
-    /// Huella de `claude-haiku-5-5` con el ruteo de antes de `--revisor-focos`, leída antes de tocar el código.
-    const HUELLA_HAIKU_RUTEO: &str = "35f35e78a1e458b7";
+    /// Huella de `claude-haiku-5-5` con el ruteo `ruteo-2` (con la segunda lectura del 3).
+    const HUELLA_HAIKU_RUTEO: &str = "da3e4dc7639b3a46";
 
     #[test]
-    fn huella_con_ruteo_no_cambia_ni_un_byte() {
+    fn huella_con_ruteo_2_es_la_fijada() {
         assert_eq!(huella_del_revisor("claude-haiku-5-5"), HUELLA_HAIKU_RUTEO);
         assert_eq!(
             huella_del_revisor_con("claude-haiku-5-5", FocosRevisor::Ruteo),
@@ -2641,5 +2798,438 @@ mod tests {
             .and_then(|resto| resto.get(..16))
             .expect("el usuario trae la marca");
         assert!(marca.chars().all(|c| c.is_ascii_hexdigit()), "{marca}");
+    }
+
+    // ---- Parte 5: segunda lectura de los 3 sin confirmar ----
+
+    /// Archivo de la segunda lectura: la línea 2 tiene un unwrap (impacto Alto), la 3 es otra línea del mismo archivo.
+    const CODIGO_UNWRAP: &str = "fn f(s: Option<u32>) -> u32 {\n    let n = s.unwrap();\n    let m = s.len();\n    n + m\n}\n";
+    const CITA_L2: &str = "    let n = s.unwrap();";
+    const CITA_L3: &str = "    let m = s.len();";
+    const SIN_HALLAZGOS: &str = r#"{"hallazgos":[]}"#;
+
+    /// Respuesta con un hallazgo en `linea` (archivo `src/a.rs`) con `cita` y `severidad`.
+    fn hallazgo_json(linea: u32, cita: &str, severidad: u8) -> String {
+        format!(
+            r#"{{"hallazgos":[{{"archivo":"src/a.rs","linea":{linea},"cita":"{cita}","severidad":{severidad},"disparador":"s es None","detalle":"panica","requisito":""}}]}}"#
+        )
+    }
+
+    /// Modelo que responde `respuestas[n]` a la llamada `n` y ningún hallazgo a las demás.
+    fn modelo_por_llamada(respuestas: Vec<(usize, String)>) -> ModeloFalso {
+        ModeloFalso::con(move |n| {
+            let texto = respuestas
+                .iter()
+                .find(|(i, _)| *i == n)
+                .map_or(SIN_HALLAZGOS, |(_, t)| t.as_str());
+            Ok(respuesta(texto, 0.0))
+        })
+    }
+
+    /// Revisa la línea `desde..=hasta` de `CODIGO_UNWRAP`.
+    fn correr_unwrap(
+        modelo: &ModeloFalso,
+        (desde, hasta): (u32, u32),
+        cfg: &crate::config::Revisor,
+        peor: &dyn Fn(&Prompt) -> f64,
+    ) -> ResultadoRevision {
+        correr(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", desde, hasta)],
+            modelo,
+            cfg,
+            &[],
+            peor,
+        )
+    }
+
+    fn hallazgo_de(archivo: &str, linea: u32, severidad: u8, previo: bool) -> Hallazgo {
+        let mut h = crear_hallazgo(
+            Dimension::Funciona,
+            severidad,
+            archivo,
+            linea,
+            "cita",
+            "detalle",
+            "",
+            &[],
+        );
+        h.previo = previo;
+        h
+    }
+
+    #[test]
+    fn un_tres_que_la_segunda_repite_en_la_misma_linea_queda_en_tres() {
+        // Llamada 0: primer foco de la primera lectura (Alto = 4 focos). Llamada 4: primera de la segunda.
+        let modelo = modelo_por_llamada(vec![
+            (0, hallazgo_json(2, CITA_L2, 3)),
+            (4, hallazgo_json(2, CITA_L2, 3)),
+        ]);
+        let r = correr_unwrap(&modelo, (2, 2), &cfg(), &peor_cero);
+        assert_eq!(modelo.llamadas(), 5, "{r:?}");
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 3, "{r:?}");
+        assert!(!r.avisos.iter().any(|a| a.contains("bajaron")), "{r:?}");
+    }
+
+    #[test]
+    fn un_tres_que_la_segunda_no_repite_baja_a_dos_y_el_aviso_lo_cuenta() {
+        let modelo = modelo_por_llamada(vec![(0, hallazgo_json(2, CITA_L2, 3))]);
+        let r = correr_unwrap(&modelo, (2, 2), &cfg(), &peor_cero);
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 2, "{r:?}");
+        assert!(
+            r.avisos.iter().any(|a| a
+                == "1 hallazgos de severidad 3 bajaron a 2: la segunda lectura no los confirmó"),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn un_tres_se_confirma_a_tolerancia_de_lineas_y_no_mas_alla_ni_en_otro_archivo() {
+        let t = crate::oracle::validez::TOLERANCIA_LINEAS;
+        let mut a_tolerancia = [hallazgo_de("src/a.rs", 10, 3, false)];
+        let confirma = [hallazgo_de("src/a.rs", 10 + t, 3, false)];
+        assert_eq!(bajar_sin_confirmar(&mut a_tolerancia, &confirma), 0);
+        assert_eq!(a_tolerancia[0].severidad, 3);
+
+        let mut mas_alla = [hallazgo_de("src/a.rs", 10, 3, false)];
+        let lejos = [hallazgo_de("src/a.rs", 10 + t + 1, 3, false)];
+        assert_eq!(bajar_sin_confirmar(&mut mas_alla, &lejos), 1);
+        assert_eq!(mas_alla[0].severidad, 2);
+
+        let mut otro_archivo = [hallazgo_de("src/a.rs", 10, 3, false)];
+        let en_b = [hallazgo_de("src/b.rs", 10, 3, false)];
+        assert_eq!(bajar_sin_confirmar(&mut otro_archivo, &en_b), 1);
+        assert_eq!(otro_archivo[0].severidad, 2);
+
+        // Un 2 o un previo de la segunda no confirma.
+        let mut con_dos = [hallazgo_de("src/a.rs", 10, 3, false)];
+        let dos = [hallazgo_de("src/a.rs", 10, 2, false)];
+        assert_eq!(bajar_sin_confirmar(&mut con_dos, &dos), 1);
+        let mut con_previo = [hallazgo_de("src/a.rs", 10, 3, false)];
+        let previo = [hallazgo_de("src/a.rs", 10, 3, true)];
+        assert_eq!(bajar_sin_confirmar(&mut con_previo, &previo), 1);
+        // Un previo o un 2 de la primera no se toca.
+        let mut no_tocar = [
+            hallazgo_de("src/a.rs", 10, 2, false),
+            hallazgo_de("src/a.rs", 20, 3, true),
+        ];
+        assert_eq!(bajar_sin_confirmar(&mut no_tocar, &[]), 0);
+        assert_eq!(no_tocar[0].severidad, 2);
+        assert_eq!(no_tocar[1].severidad, 3);
+    }
+
+    #[test]
+    fn la_segunda_que_marca_la_linea_con_dos_baja_el_tres_a_dos() {
+        let modelo = modelo_por_llamada(vec![
+            (0, hallazgo_json(2, CITA_L2, 3)),
+            (4, hallazgo_json(2, CITA_L2, 2)),
+        ]);
+        let r = correr_unwrap(&modelo, (2, 2), &cfg(), &peor_cero);
+        assert_eq!(modelo.llamadas(), 5, "{r:?}");
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 2, "{r:?}");
+    }
+
+    #[test]
+    fn sin_ningun_tres_la_segunda_lectura_no_se_pide() {
+        let modelo = modelo_por_llamada(vec![(0, hallazgo_json(2, CITA_L2, 2))]);
+        let r = correr_unwrap(&modelo, (2, 2), &cfg(), &peor_cero);
+        assert_eq!(modelo.llamadas(), 4, "{r:?}");
+        assert_eq!(r.llamadas, 4);
+    }
+
+    #[test]
+    fn un_tres_previo_no_pide_segunda_lectura_y_queda_en_tres() {
+        let con_tres = ModeloFalso::que_responde(
+            r#"{"hallazgos":[{"archivo":"src/lib.rs","linea":1,"cita":"fn suma(a: u32, b: u32) -> u32 {","severidad":3,"disparador":"x","detalle":"y","requisito":""}]}"#,
+        );
+        let con_dos = ModeloFalso::que_responde(
+            r#"{"hallazgos":[{"archivo":"src/lib.rs","linea":1,"cita":"fn suma(a: u32, b: u32) -> u32 {","severidad":2,"disparador":"x","detalle":"y","requisito":""}]}"#,
+        );
+        let rangos = [("src/lib.rs", 2, 2)];
+        let r = correr(
+            &[("src/lib.rs", CODIGO_SUMA)],
+            &rangos,
+            &con_tres,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        correr(
+            &[("src/lib.rs", CODIGO_SUMA)],
+            &rangos,
+            &con_dos,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        assert_eq!(con_tres.llamadas(), con_dos.llamadas(), "{r:?}");
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert!(r.hallazgos[0].previo, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 3, "{r:?}");
+    }
+
+    #[test]
+    fn si_la_segunda_lectura_falla_el_tres_baja_y_el_trozo_queda_saltado_por_fallo() {
+        let modelo = ModeloFalso::con(|n| match n {
+            0 => Ok(respuesta(&hallazgo_json(2, CITA_L2, 3), 0.0)),
+            1..=3 => Ok(respuesta(SIN_HALLAZGOS, 0.0)),
+            _ => Err(ErrorOraculo::Infra(
+                "sin cupo para la segunda lectura".into(),
+            )),
+        });
+        let r = correr_unwrap(&modelo, (2, 2), &cfg(), &peor_cero);
+        assert_eq!(modelo.llamadas(), 5, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 2, "{r:?}");
+        assert_eq!(
+            estado_de(&r, "src/a.rs"),
+            EstadoTrozo::SaltadoPorFallo,
+            "{r:?}"
+        );
+        assert!(
+            r.avisos.iter().any(|a| a.contains("el modelo falló")),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn el_tope_por_lado_corta_la_segunda_lectura_y_el_trozo_queda_saltado_por_tope() {
+        let modelo = ModeloFalso::con(|n| {
+            let texto = if n == 0 {
+                hallazgo_json(2, CITA_L2, 3)
+            } else {
+                SIN_HALLAZGOS.to_string()
+            };
+            Ok(respuesta(&texto, 0.01))
+        });
+        let cfg = crate::config::Revisor {
+            tope_usd_lado: 0.05,
+            ..Default::default()
+        };
+        // La primera lectura (4 llamadas) cuesta 0.04; la segunda, con peor caso 1.0, no cabe.
+        let peor = |p: &Prompt| {
+            if p.usuario.contains("Foco de esta revisión: general") {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let r = correr_unwrap(&modelo, (2, 2), &cfg, &peor);
+        assert_eq!(modelo.llamadas(), 4, "{r:?}");
+        assert_eq!(r.llamadas, 4, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 2, "{r:?}");
+        assert_eq!(
+            estado_de(&r, "src/a.rs"),
+            EstadoTrozo::SaltadoPorTope,
+            "{r:?}"
+        );
+        assert!(
+            r.avisos.iter().any(|a| a.contains("tope por lado")),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn un_hallazgo_nuevo_de_la_segunda_lectura_no_aparece_en_el_resultado() {
+        // Trozo de las líneas 2 y 3: la segunda marca la 3 con severidad 3 y confirma el 3 de la 2.
+        let modelo = modelo_por_llamada(vec![
+            (0, hallazgo_json(2, CITA_L2, 3)),
+            (4, hallazgo_json(3, CITA_L3, 3)),
+        ]);
+        let r = correr(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", 2, 3)],
+            &modelo,
+            &cfg(),
+            &[],
+            &peor_cero,
+        );
+        assert_eq!(modelo.llamadas(), 5, "{r:?}");
+        let lineas: Vec<u32> = r.hallazgos.iter().map(|h| h.linea).collect();
+        assert_eq!(lineas, vec![2], "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 3, "{r:?}");
+    }
+
+    #[test]
+    fn la_segunda_con_marca_determinista_pide_el_mismo_prompt_que_el_modo_general() {
+        let ruteo = modelo_por_llamada(vec![(0, hallazgo_json(2, CITA_L2, 3))]);
+        correr_det(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", 2, 2)],
+            &ruteo,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::Ruteo,
+            true,
+        );
+        let general = ModeloFalso::que_responde(SIN_HALLAZGOS);
+        correr_det(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", 2, 2)],
+            &general,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::General,
+            true,
+        );
+        assert_eq!(ruteo.llamadas(), 5);
+        assert_eq!(general.llamadas(), 1);
+        let segunda = ruteo.prompt(4);
+        let unico = general.prompt(0);
+        assert_eq!(segunda.usuario, unico.usuario);
+        assert_eq!(segunda.sistema, unico.sistema);
+    }
+
+    #[test]
+    fn con_general_y_cuatro_un_tres_no_pide_segunda_lectura() {
+        let general = ModeloFalso::con(|_| Ok(respuesta(&hallazgo_json(2, CITA_L2, 3), 0.0)));
+        correr_con_focos(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", 2, 2)],
+            &general,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::General,
+        );
+        assert_eq!(general.llamadas(), 1);
+        let cuatro = ModeloFalso::con(|_| Ok(respuesta(&hallazgo_json(2, CITA_L2, 3), 0.0)));
+        correr_con_focos(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", 2, 2)],
+            &cuatro,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::Cuatro,
+        );
+        assert_eq!(cuatro.llamadas(), 4);
+    }
+
+    #[test]
+    fn el_cupo_pide_primero_el_ruteo_luego_la_general_y_termina_sin_pendientes() {
+        let repo = TempDir::new().expect("tempdir");
+        escribir(repo.path(), "src/a.rs", CODIGO_UNWRAP);
+        let base = TempDir::new().expect("tempdir");
+        let trozos = [trozo_de("src/a.rs", 2, 2, CODIGO_UNWRAP)];
+        let decisiones = rutear(&trozos, None, false, false, FocosRevisor::Ruteo);
+        let config = cfg();
+        let entrada = EntradaRevision {
+            repo: repo.path(),
+            enunciado: "Sumar dos números.",
+            requisitos: &[],
+            modelo_nombre: "modelo-x",
+            config: &config,
+            focos: FocosRevisor::Ruteo,
+            marca_determinista: true,
+        };
+        let pasada = |cupo: &RevisorCupo| {
+            revisar(
+                &entrada,
+                &trozos,
+                &decisiones,
+                cupo,
+                &peor_cero,
+                &marca_fija,
+                false,
+            )
+        };
+        let pedidos = || pedidos_de(base.path());
+
+        // Claves de la primera lectura, en orden de llamada: el primero es el foco de conducta.
+        let primera = ModeloFalso::que_responde(SIN_HALLAZGOS);
+        revisar(
+            &entrada,
+            &trozos,
+            &decisiones,
+            &primera,
+            &peor_cero,
+            &marca_fija,
+            false,
+        );
+        let claves_primera: Vec<String> = (0..primera.llamadas())
+            .map(|n| clave_de_prompt(&primera.prompt(n)))
+            .collect();
+
+        // 1ª pasada: sin respuestas, solo se piden los prompts de la primera lectura.
+        let cupo1 = RevisorCupo::nuevo(base.path(), "haiku");
+        pasada(&cupo1);
+        let esperados1: BTreeSet<String> = claves_primera.iter().cloned().collect();
+        assert_eq!(pedidos(), esperados1);
+        assert_eq!(cupo1.pendientes().len(), claves_primera.len());
+
+        // Respuestas de la 1ª lectura: un 3 en el primer foco.
+        let respuestas = base.path().join("respuestas");
+        fs::create_dir_all(&respuestas).expect("respuestas");
+        for (n, clave) in claves_primera.iter().enumerate() {
+            let texto = if n == 0 {
+                hallazgo_json(2, CITA_L2, 3)
+            } else {
+                SIN_HALLAZGOS.to_string()
+            };
+            fs::write(respuestas.join(format!("{clave}.txt")), texto).expect("respuesta");
+        }
+
+        // 2ª pasada: la primera lectura responde y la segunda pide la general.
+        let cupo2 = RevisorCupo::nuevo(base.path(), "haiku");
+        pasada(&cupo2);
+        let nuevos: Vec<String> = pedidos().difference(&esperados1).cloned().collect();
+        let general = ModeloFalso::que_responde(SIN_HALLAZGOS);
+        correr_det(
+            &[("src/a.rs", CODIGO_UNWRAP)],
+            &[("src/a.rs", 2, 2)],
+            &general,
+            &config,
+            &[],
+            &peor_cero,
+            FocosRevisor::General,
+            true,
+        );
+        assert_eq!(nuevos, vec![clave_de_prompt(&general.prompt(0))]);
+        assert_eq!(cupo2.pendientes(), nuevos);
+
+        // Respuesta de la general sin 3: el 3 de la primera baja a 2 y no quedan pendientes.
+        fs::write(respuestas.join(format!("{}.txt", nuevos[0])), SIN_HALLAZGOS).expect("respuesta");
+        let cupo3 = RevisorCupo::nuevo(base.path(), "haiku");
+        let r3 = pasada(&cupo3);
+        assert!(cupo3.pendientes().is_empty(), "{r3:?}");
+        assert_eq!(pedidos().len(), esperados1.len() + 1, "{r3:?}");
+        assert_eq!(r3.hallazgos.len(), 1, "{r3:?}");
+        assert_eq!(r3.hallazgos[0].severidad, 2, "{r3:?}");
+        assert_eq!(estado_de(&r3, "src/a.rs"), EstadoTrozo::Revisado, "{r3:?}");
+    }
+
+    /// Clave del cupo de un prompt: la misma fórmula que `RevisorCupo::consultar`.
+    fn clave_de_prompt(p: &Prompt) -> String {
+        let sistema = p.sistema.clone().unwrap_or_default();
+        crate::goal::calcular_hash(format!("{sistema}\n{}", p.usuario).as_bytes())
+    }
+
+    /// Claves de los pedidos de `base/pedidos`, sin la extensión.
+    fn pedidos_de(base: &Path) -> BTreeSet<String> {
+        let carpeta = base.join("pedidos");
+        let Ok(entradas) = fs::read_dir(&carpeta) else {
+            return BTreeSet::new();
+        };
+        entradas
+            .map(|e| {
+                let nombre = e
+                    .expect("entrada")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned();
+                nombre.trim_end_matches(".json").to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn huella_del_ruteo_dos_cambia_respecto_de_la_de_ruteo_uno() {
+        assert_eq!(VERSION_RUTEO, "ruteo-2");
+        assert_ne!(huella_del_revisor("claude-haiku-5-5"), "35f35e78a1e458b7");
     }
 }
