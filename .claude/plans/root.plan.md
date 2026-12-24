@@ -25386,3 +25386,258 @@ Del log `validar-d4-165.out`, solo cifras:
 3. Si la línea final no dice "completo", relanzar el guion otra noche libre. Salta lo ya medido.
 4. Si el log muestra contenedores vivos después de un corte, frenarlos antes de otra tarea con podman.
 5. Llamar al planner con las cifras, como dice el paso 11 de la vuelta 164.
+
+## Vuelta 166 (2026-12-24): por qué D4 ordena peor con Z18
+
+Fuentes: los veredictos y `validez.json` de `casos-z8`, `casos-z9` y `casos-z18`, con juez y sin juez.
+También leí las vueltas 141 a 146, 161, 164 y 165, `registro.md`, `validar-d4-165.out` y `piloto-eficiencia-166.sh`.
+Del código leí `validez.rs`, `mutacion.rs` e `informe.rs` de Z18 (`70f4573d`), y los commits `05f02c32` y `b39d8adc`.
+Leí los `listado.json` y `outcomes-*.json` de cargo-mutants en la evidencia de `home-d4`. Traen mutantes, no tests.
+No leí nada sellado, `oculto/`, `junit/`, `rastros.json`, la clave del gold ni `.env`.
+No corrí podman, `r00t`, `gh`, `claude` ni una API.
+
+**La respuesta corta:**
+- **Z18 no perdió capacidad de ver el bug.** Sin juez, los tres aciertos con señal real siguen iguales.
+- Z18 perdió dos aciertos falsos por la Tarea 192, parte 2 (R5), y uno por ruido de ripgrep.
+- **D4 no puede cumplir el criterio 1, con cualquier resultado de chrono.** El cierre va a P172.
+
+### 1. Las cifras, sobre los mismos 12 pares
+
+| Corrida | Orden | Orden sobre dimensiones comunes | Recall por par | Recall por bloque |
+|---|---|---|---|---|
+| Z9 sin juez | 6/12 | 4/12 | 5/12 | 6/17 |
+| Z18 sin juez | 3/12 | 3/12 | 5/12 | 6/17 |
+| Z9 con juez | 7/12 | 5/12 | 5/12 | 6/17 |
+| Z18 con juez | 5/12 | 5/12 | 5/12 | 6/17 |
+| Umbral | 1,0 | sin umbral | 0,8 | — |
+
+- "Dimensiones comunes" es `exactitud_orden_comun`. Compara solo lo que Root midió en los dos lados (L8, vuelta 143).
+- **Con esa medida, la caída es de 1 par sin juez y de 0 con juez.**
+
+**Corrección a la vuelta 165: la fila "Z9" no es una corrida de Z9.**
+- Los veredictos de `casos-z9` y `casos-z9-juez` son iguales, byte a byte, a los de Z8.
+- Z9 solo los leyó otra vez con `--reusar-veredictos`. La comparación real es Z8 contra Z18.
+- Entre los dos binarios entraron las Tareas 190 a 202. Por eso separo cada causa con la evidencia, no con la fecha.
+
+### 2. La causa por par
+
+**Los pares que Z9 acertaba y Z18 no:**
+
+| Par | Corrida | Qué cambió | Causa | Clase |
+|---|---|---|---|---|
+| clap-58b0c504d8 | sin juez | Pruebas del bug: `no_aplica` → 1,0. Global: 0,75 → 0,80 | R5 | Acierto falso perdido |
+| clap-58b0c504d8 | con juez | Lo mismo, y Estructura del bug: 0,19 → 0,29 | R5 y el juez. Cada una alcanza sola | Acierto falso perdido |
+| toml-9aacd69aa2 | las dos | Pruebas del bug: `no_aplica` → 1,0 | R5 | Acierto falso perdido |
+| ripgrep-c5e744cb43 | sin juez | Funciona: 0,838 y 0,820 → 0,755 y 0,760 | Tests inestables del repo (L6) | Ruido |
+| clap-e962ad8ce6 | con juez | Estructura del control: 0,19 → 0. Del bug: 0 → 0,19 | Un ítem del juez, `estructura.legibilidad` | Variación del juez |
+
+- **Un par va al revés.** Con juez, ripgrep-6d17b3ed68 pasa de fallo a acierto, por el mismo ítem del juez. Tampoco es señal.
+- **Los tres aciertos con señal siguen en las cuatro corridas:** clap-4a694f3592, clap-de89c050c9-a484f622de y tracing-37c2434f21.
+  En los tres, Pruebas del control supera a Pruebas del bug, con los mismos valores en Z8 y en Z18.
+
+**Cómo actúa R5. Está medido:**
+- R5 es el commit `05f02c32`. Cambia `medir_mutantes` y suma `mutantes_de_cuerpo`, en `src/oracle/mutacion.rs`.
+- Actúa si ningún mutante cae en una línea del cambio. Entonces Root prueba el mutante que reemplaza el cuerpo de la función.
+- La evidencia de Z18 trae esos mutantes, con género `FnValue`, en 6 lados de 5 pares:
+
+| Lado | Antes | Z18 | Mutantes de cuerpo |
+|---|---|---|---|
+| clap-58b0c504d8, bug | `no_aplica` | 1,0 | 2 muertos |
+| clap-e962ad8ce6, control | `no_aplica` | 1,0 | 1 muerto |
+| clap-e962ad8ce6, bug | `no_aplica` | 1,0 | 1 muerto |
+| clap-ec4735a44e, control | `no_aplica` | 1,0 | 1 muerto |
+| toml-9aacd69aa2, bug | `no_aplica` | 1,0 | 1 muerto |
+| tracing-5cd4b57142, control | `no_aplica` | 0,0 | 1 vivo, lejos del defecto |
+
+- **Por qué clap-58b0 y toml eran aciertos falsos.** El control medía Pruebas y el bug no.
+  El promedio del control sumaba una dimensión alta. La vuelta 143 ya los marcó "sin señal".
+- **R5 dio 0 bloques nuevos de recall.** Su meta era sumar hasta 2 pares.
+- Un mutante de cuerpo casi siempre muere, porque borra la función entera. Entonces Pruebas da 1,0 sin mirar la línea del bug.
+- **La cuenta sin R5:** recalculé el global de Z18 sin esos 6 valores. Da 5/12 sin juez y 6/12 con juez.
+  Los pares que vuelven son los aciertos falsos. No es una corrida: es una cuenta sobre los veredictos.
+
+**Lo que `[alcance]` cambió, y lo que no:**
+- El 11 de diciembre, 6 pares recibieron `[alcance]`. Solo dos sumaron features: clap-e962ad8ce6 y json-236cc8247d.
+- Los tests pasaron de 868 a 870 y de 136 a 146. Funciona, Pruebas y la decisión de json-236 no cambiaron.
+- **`[alcance]` no cambió el orden de ningún par.** En clap-e962, el valor nuevo de Pruebas sale de un mutante `FnValue`.
+
+**El ruido de ripgrep:**
+- Ningún test del contrato falla siempre. Los que no pasan son inestables, y bajan Funciona.
+- En ripgrep-c5e7, los dos lados difieren en 0,005 de Funciona. Dos corridas de Z18 del mismo lado difieren hasta en 0,033.
+- **Hay además una baja pareja, sin causa conocida.** En ripgrep-c5e7, Z18 da de 47 a 56 inestables por lado, contra 34 a 43 en Z8.
+  Afecta a los dos lados. Puede ser la carga del equipo o el código. No lo separé.
+
+**Medido y no medido:**
+- **Medido:** los valores por dimensión, los mutantes de cada muestra, los conteos de tests y la igualdad entre Z8 y Z9.
+- **Inferencia:** que el juez varía solo por azar. El prompt del juez también cambió entre Z8 y Z18, por R6 (`b39d8adc`).
+  Hay una corrida por binario, así que no puedo separar el prompt del azar.
+- **Inferencia:** que los inestables de ripgrep suben por la carga.
+
+### 3. Por qué el control sale `no_listo` en dos pares
+
+- Los pares son clap-ec4735a44e y json-236cc8247d. Pasa en las cuatro corridas, no solo con Z18.
+- El control falla 2 tests del contrato en el primero y 1 en el segundo. El bug los pasa todos.
+- La regla `test_contrato_falla` de `no_listo`, en `src/oracle/informe.rs`, da entonces `no_listo`.
+- **La causa es la etiqueta, no Root.** El contrato es la suite del commit con el bug. El arreglo cambió esos tests.
+  El control trae el código arreglado y los tests viejos. Eso lo estableció la vuelta 142, y no lo verifiqué de nuevo.
+- **Root hace lo correcto.** Un producto que rompe un test de su contrato no está listo.
+- La vuelta 143 pidió sacar esos tests del contrato de los dos lados. Ese paso no se aplicó: los tests siguen fallando.
+- **Aplicarlo ahora no da señal.** En json-236, el control seguiría abajo: Pruebas da 0,733 contra 0,767.
+  En clap-ec47, el control ganaría solo porque R5 le da Pruebas y el bug no la tiene.
+
+### 4. Por qué el recall queda en 5/12
+
+**De los 5 encontrados, 4 salen de mutantes vivos.** El quinto, ripgrep-6d17b3ed68, es un `unwrap()` cercano. La vuelta 143 ya lo llamó casual.
+
+| Par no encontrado | Causa |
+|---|---|
+| clap-58b0c504d8 | El defecto es un literal. cargo-mutants no muta literales, y el mutante de cuerpo muere |
+| clap-e962ad8ce6 | Ningún mutante cae en la línea. El mutante de cuerpo muere |
+| toml-9aacd69aa2 | Ningún mutante cae en la línea. El mutante de cuerpo muere |
+| clap-ec4735a44e | El defecto está en `examples/`, y la mutación no llega |
+| tracing-5cd4b57142 | El lado bug no tiene ningún mutante sobre el cambio |
+| json-e759c5b64e | Los mutantes del bloque mueren. El bug existe con la suite en verde |
+| ripgrep-c5e744cb43 | El único mutante del cambio no compila |
+
+- **ripgrep-c5e7 queda diagnosticado.** El mutante devuelve `Ok(Default::default())`, y cargo-mutants lo marca `Unviable`.
+  Es un límite de cargo-mutants, no de `[alcance]`.
+- **El juez leyó tres de esos bloques y no los marcó.** `en_evidencia` es verdadero en clap-58b0, json-e759 y toml.
+  Con R6, Root aceptó 9 hallazgos del juez, contra 0 en Z8. Ninguno cae en un bloque.
+
+**El techo con arreglos generales:**
+
+| Escenario | Recall por par |
+|---|---|
+| Hoy, sin chrono | 5/12 |
+| Más un mutante viable en ripgrep-c5e7 que quede vivo | 6/12 |
+| Más chrono | 7/13 = 0,54 |
+| Más los 3 bloques que el juez leyó, si los marcara todos | 10/13 = 0,77 |
+| Umbral de 0,8 | 11/13 |
+
+- **Ni el caso más optimista llega.** Cada fila supone que todo sale bien, y ninguna está medida.
+- El mutante de chrono sobre la línea del defecto no aparece en los reportes guardados. Por eso espero que chrono no sume.
+
+**D4 ya se usó para ajustar a Root. Eso limita lo que prueba:**
+- R1 a R6, V1 y L8 salieron de diagnosticar estos pares. R5 usa dos de ellos como fixture, y R4 usa chrono.
+- **Las cifras de D4 son de ajuste, no de examen.** Un número alto acá no probaría que Root acierta en repos nuevos.
+- Un número bajo sí vale: Root no llega ni en los pares que miró.
+- **Desde hoy, D4 sirve solo como prueba de regresión.** Ninguna tarea nueva sale de un par de D4.
+
+### 5. El umbral de orden de 1,0 no es alcanzable con la tarea a ciegas
+
+1. **Dos pares fallan por construcción.** El control rompe el contrato en clap-ec47 y json-236.
+   Con ese contrato, el máximo es 11/13, aunque Root vea todos los bugs.
+2. **Funciona no puede separar los lados.** La suite no ve el bug en ningún par, porque el test que lo ve sale del arreglo (L1).
+3. **Completitud no se mide.** Da `no_aplica` en todos los lados, porque estas tareas no traen requisitos.
+4. **Pruebas da señal en 3 de 12 pares.** En json-e759 da la señal inversa: castiga al control, que trae un arreglo sin tests (L2).
+5. **El juez no lo arregla.** Un solo nivel de un ítem mueve el global 0,019 y da vuelta pares.
+
+- **Entonces D4 no da "la prueba fuerte de Funciona y Completitud".** Las vueltas 159, 161 y 164 lo dijeron, y es un error de este planner.
+  D4 mide otra cosa: si Root ve un bug que ningún test ve.
+- **El umbral no cambia.** Ya vimos el dato, y mover la vara ahora sería ajustarla al resultado.
+
+### 6. Decisiones
+
+1. **No hay tarea de código nueva.** Ningún arreglo general llega a un umbral.
+2. **R5 se queda.** Sacarlo devuelve dos aciertos falsos y no agrega señal. Decidirlo con D4 sería otro ajuste sobre D4.
+   - Queda un límite escrito: con muestra solo de cuerpo, Pruebas 1,0 dice "la función se ejercita", no "la línea está probada".
+   - Con `[decision.minimo] pruebas = 0.25`, un solo mutante de cuerpo vivo puede dar `no_listo`. Es una inferencia del código.
+     Graft cuenta esos casos en su próxima ronda. Con uno o más, el orquestador llama al planner.
+3. **Los pasos 3 a 5 del armado de la vuelta 143 no se hacen.** No agregan señal, y las etiquetas cambiarían después del dato.
+4. **chrono corre igual esta noche.** Completa los 13 pares y no puede cambiar la conclusión.
+5. **D4 no se repite con Z20.** La vuelta 161 dice que la 203 no cambia sus medidas.
+6. **Todo informe da las dos cifras de orden:** la del criterio y la de dimensiones comunes.
+
+### 7. Pregunta para el usuario
+
+**P172. D4 no puede cumplir el criterio 1. ¿Cómo queda?**
+
+Root ordena bien 3 de 12 pares sin juez, y encuentra el bug en 5 de 12. Los umbrales son 1,0 y 0,8.
+Estos bugs no hacen fallar ningún test visible. Root mide con tests y mutantes, y no los ve.
+Ninguna opción cambia un umbral. En las tres, D4 queda como "medida, no cumple".
+
+- **a) Cerrar D4 como "medida, no cumple", con el límite escrito en el informe de Root.** *(recomendada)*
+  - Cuesta 0 USD y 0 noches. Es la misma salida de P167 a, para Seguridad y Estructura.
+  - Funciona y Completitud quedan con el kappa del set gold: 0,997 y 1,0. El informe dice que esa evidencia es débil.
+  - El criterio 1 cierra con límites escritos, no con todas sus medidas en verde.
+- **b) Como a, y además armar una prueba nueva para Funciona, con pares nuevos.**
+  - Root ve la mitad de los tests del arreglo. La otra mitad pone la etiqueta.
+  - Pide pares con 2 tests o más, y solo 3 de los 13 de D4 los tienen. Para 10 pares harían falta cerca de 100 intentos.
+  - No gasta API. Pide un builder y varias semanas de noches con podman. No cubre Completitud.
+- **c) Como a, y además reabrir el revisor del cambio (P166 b).**
+  - Es la única pieza que puede leer un bug que ningún test ve. Hoy es informativo, porque no pasó su examen.
+  - La vuelta 161 estimó 2 o 3 noches de podman, 20 GB, cerca de 1 USD y semanas de trabajo. Pide pares nuevos.
+  - Puede no pasar otra vez. Tampoco asegura el orden de 1,0.
+
+**P172 no frena la cola.** Hasta la respuesta, D4 queda como "medido, cierre pendiente".
+
+### 8. La cola de podman
+
+| Noche | Tarea | Condición | Duración |
+|---|---|---|---|
+| 24, 23:00 | 1. chrono sin juez y con juez, con Z18 (`validar-d4-165b`) | Ya programada | Cerca de 3,5 h |
+| 24, al terminar chrono | 2. Piloto de Eficiencia con Z20 (`piloto-eficiencia-166.sh`) | Encadenada. Arranca solo antes de las 05:00 y frena a las 07:10 | Cerca de 2 h, sin medir |
+| 25 | 3a. Piloto de Estructura, 8 pares, con Z16 | El piloto de Eficiencia terminó | Cerca de 3,5 h |
+| 25 | 3b. Lo que falte del piloto de Eficiencia | El piloto no terminó | Hasta 2 h |
+| 26 | 4. El resto de Eficiencia, hasta los 10 válidos | El piloto vio 3 lentitudes o más | Menos de 1 h, sin medir |
+| 26 | 5. Piloto de Estructura | No corrió el 25 | Cerca de 3,5 h |
+| 27 en adelante | 6. El resto de Estructura | Su piloto ve 5 o más | Cerca de 5,5 h |
+
+- Las tareas 4 y 5 pueden compartir la noche, una después de la otra. Nunca corren juntas.
+- **Ningún commit corre durante una medición de tiempo.** El hook corre la suite de Root y mete ruido, como pasó el 22.
+  Esta vuelta se commitea antes de las 22:30. Si no, espera a la línea "fin:" del piloto.
+- La segunda limpieza de disco sigue de día, después de D4. El usuario confirma el borrado.
+
+### 9. El criterio 1 después de esta vuelta
+
+| Pieza | Estado |
+|---|---|
+| D4 | Medida en 12 de 13 pares. No cumple. Cierre en P172 |
+| Eficiencia | 10 pares válidos. Falta su piloto y el kappa de 0,6 |
+| Estructura | Falta su piloto. Con 4 vistas o menos, cierra por P167 a |
+| Seguridad | Cerrada por P167 a |
+| Pruebas | Kappa de 0,874 en el set gold. En D4 da señal en 3 de 12 pares |
+| Funciona y Completitud | Kappa de 0,997 y 1,0 en el set gold, con evidencia débil. D4 no las prueba |
+| Acuerdo de decisión | Falta la ronda de Graft con Z20 |
+
+**El criterio 1 sigue en "no cumple".** Los criterios 2 a 4 no cambian en esta vuelta.
+El criterio 3 ya se midió con Z20: `sin_mmorch.py` salió con 0 el 24.
+
+### 10. Pasos del orquestador
+
+**Hoy, antes de las 22:30:**
+
+1. Commitear esta vuelta.
+2. Anotar en el registro: "Vuelta 166: Z18 pierde dos aciertos falsos por R5 y uno por ruido. D4 no puede cumplir. P172 pendiente".
+3. Pasar P172 al usuario.
+
+**Esta noche:**
+
+4. Dejar correr los dos timers. No commitear, no compilar y no lanzar builders hasta la línea "fin:" del piloto.
+
+**El 25 a la mañana:**
+
+5. Leer chrono, solo cifras: orden, recall y las dos exactitudes. Anotar el total sobre 13.
+   - El orden puede quedar en 3/13 o 4/13 sin juez. El recall puede quedar en 5/13 o 6/13.
+   - Con otro número, llamar al planner. Con esos, no hace falta.
+6. Leer `piloto-eficiencia-166.out`:
+   - **Con 3 lentitudes vistas o más,** seguir con los válidos que falten.
+   - **Con 2 o menos,** frenar Eficiencia y llamar al planner.
+   - **Con "el primer par no trae tiempo_tests",** frenar Eficiencia y llamar al planner.
+   - **Sin terminar,** relanzar la noche del 25 (tarea 3b).
+7. Si chrono no terminó, no gastar otra noche solo en él. Corre en un hueco, después de Eficiencia y Estructura.
+
+**La noche del 25:**
+
+8. Correr la tarea 3a o la 3b. Para Estructura, aplicar la regla de la vuelta 161, sección 6.
+
+**Con la respuesta de P172:**
+
+9. **Con a:** escribir en el informe de Root el límite de D4, con las cifras de las secciones 1, 4 y 5.
+10. **Con b o c:** llamar al planner para el brief. Ningún par de D4 entra en el ajuste ni en el examen.
+11. Con Eficiencia y Estructura cerradas, llamar al planner para el informe de Root y la tabla final de criterios.
+
+**P172, respuesta textual del usuario:** "c) Reabrir el revisor".
+- D4 queda como "medida, no cumple", con el límite escrito en el informe de Root.
+- El revisor del cambio se reabre con pares nuevos. La vuelta 167 trae el plan.
+- P166 a sigue en vigor hasta que el revisor pase su examen: sus hallazgos no deciden.
