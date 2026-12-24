@@ -25293,3 +25293,96 @@ Sin respuesta para el 24, el orquestador sigue con lo que ya dice P169 b.
 22. Un día cualquiera, correr `sin_mmorch.py` con Z20. No usa podman.
 23. Cuando Graft pida podman de día, correr su ronda con Z20. Calificar a ciegas sus paquetes nuevos para el acuerdo.
 24. Con D4, Eficiencia y Estructura cerrados, llamar al planner para el informe de Root y la tabla final de criterios.
+
+## Vuelta 165 (2026-12-24): el validar de D4 con Z18
+
+Fuentes: la vuelta 164, las vueltas 141 a 146, `registro.md`, `casos_d4.py`, `validar-serie-z8.out` y `validar-juez-z8.out`.
+También leí `validez.rs`, `cli.rs`, `config.rs`, `uso.rs` y `proveedores/mod.rs` de Z18 (70f4573d).
+No leí nada sellado, `oculto/`, `junit/`, la clave del gold ni `.env`.
+No corrí podman, `r00t`, `gh`, `claude` ni una API.
+
+P171, respuesta textual del usuario: 'b) No compiladas + forma (Recommended)'. No aplica: la marca 164 llevó el total a 10.
+
+### 1. Los casos
+
+- El `validar` usa los 13 pares de D4, los mismos de Z8 y Z9.
+- **Los casos se copian de `d4/casos-z9`, sin `veredictos/` ni `validez.json`.** No se rearman con `casos_d4.py --por-par`.
+- La copia va a `d4/casos-z18` (sin juez) y a `d4/casos-z18-juez` (con juez). Usa reflink, y cada carpeta pesa 77 MB.
+- Cada par lleva `orden.toml`, `defectos.toml`, `casos.json` y `repos/`.
+
+**Por qué alcanza la copia:**
+1. Comparé los 26 repos de `casos-z9` con el bootstrap de hoy más su diff. Los 26 son iguales.
+2. `casos_d4.py` no escribe `desde` ni `hasta`. Sus claves de defecto son fijas. Rearmar perdería el rango de V1.
+3. `[alcance]` vive en el `tarea.toml` de `home-d4`. `validar` lo lee al evaluar, así que la copia no lo pierde.
+4. Con los mismos casos, las cifras de Z18 se comparan directo con las de Z8 y Z9.
+
+### 2. Cómo corre
+
+El guion es `orquestador/validar-d4-165.sh`. Escribe `orquestador/validar-d4-165.out`, que termina con una línea "fin: ...".
+
+1. Frena si el binario no tiene el sha256 de Z18 (`c3c7a680…ea9`).
+2. Frena si `home-d4/root.toml` no trae `[balance.api] tope_usd` de 1,0 o menos.
+3. Frena si corre otro `r00t`, `medir_marca`, `escribir_carga` o `correr_root`, o si podman tiene contenedores vivos.
+4. Frena con menos de 20 GiB sin asignar en btrfs o menos de 40 GB libres, como `marca-164.sh`.
+5. Copia los casos si faltan. Un par ya copiado no se toca.
+6. Corre cada par dos veces: primero sin juez, después con juez.
+   - Sin juez usa `env -u ANTHROPIC_API_KEY -u DEEPSEEK_API_KEY`.
+   - Con juez carga `.env` solo dentro de una subshell y quita `DEEPSEEK_API_KEY`. Nada imprime la clave.
+7. Antes de cada par, frena con menos de 8 GiB sin asignar o menos de 20 GB libres.
+8. No arranca una corrida con menos de 15 minutos antes de las 07:30. El `timeout` de cada corrida termina a las 07:30.
+9. Frena si un par sin juez sale con 0 dimensiones calibradas.
+10. Al final, corre `resumen_validez_d4.py` sobre las dos carpetas.
+
+**El orden por par mantiene la comparación.** Un corte por hora deja las dos corridas sobre los mismos pares.
+- chrono va último, porque tardó 1,5 h por corrida en Z8.
+- Un par con `validez.json` se salta. Relanzar el guion otra noche completa lo que falte.
+- No corre `--revisor` ni `--revisor-todo`. `home-d4` no tiene `[ruteo.revisa]`, así que el revisor queda apagado.
+
+**Duración esperada:**
+- Z8 tardó 4 h sin juez y cerca de 4 h 15 con juez, sin contar la suspensión.
+- El total da cerca de 8 h 15, dentro de una ventana de 8 h 30.
+- chrono puede quedar fuera. Entonces el resumen lo nombra como sin medir.
+
+**Lanzamiento:**
+- `systemd-run --user --unit=validar-d4-165 --on-calendar='2026-12-24 23:00' /bin/bash /home/mpera/.cache/root-wt/orquestador/validar-d4-165.sh`.
+- La tapa queda abierta toda la noche. En Z8, una suspensión de 2 h 17 frenó un par.
+
+### 3. El freno de API
+
+- El tope de `home-d4` es mensual, de 1,0 USD. Root lo revisa antes de enviar cada llamada.
+- Diciembre ya lleva 0,3971 USD en `home-d4`, sin reservas abiertas. El margen de esta noche es 0,60 USD.
+- Z8 con juez gastó 0,198 USD en 13 pares. El margen alcanza.
+- El guion suma el gasto de la corrida después de cada par. Si llega a 1 USD, corta.
+- Con el tope mensual, la corrida no puede pasar 0,61 USD. El corte del guion es una segunda barrera.
+- Si el tope rechaza una llamada, el log muestra `rechazos_tope` mayor que 0. Esos pares quedan con juez parcial.
+
+### 4. Las cifras para leer el 25
+
+Del log `validar-d4-165.out`, solo cifras:
+1. La línea "fin: ...". "completo" dice que corrieron los 13 pares en las dos corridas.
+2. Por par: `exit`, `calibrada_true` y la hora. Un `exit=124` dice que el par cortó por hora.
+3. La última línea `gasto_api`: `corrida`, `mes` y `rechazos_tope`.
+4. El resumen de `casos-z18` y el de `casos-z18-juez`:
+   - exactitud de orden, con aciertos sobre 13;
+   - recall por par y recall por bloque;
+   - bloques con `en_evidencia` y con `descartado_cerca`;
+   - lados bug con `sonda_sin_veredicto`, y avisos.
+
+**Contra qué se compara:**
+
+| Corrida | Orden | Recall por par | Recall por bloque |
+|---|---|---|---|
+| Z9 sin juez | 0,462 (6/13) | 5/13 | 0,333 |
+| Z9 con juez | 0,538 (7/13) | 5/13 | 0,333 |
+| Umbral | 1,0 | 0,8 | — |
+
+- D4 no tiene `ciego/clave.toml`. Por eso `validar` imprime el kappa por dimensión como "sin medir".
+- Eso no es un fallo. El kappa de Z18 sale del set gold (vuelta 159).
+
+### 5. Pasos del orquestador
+
+1. El 24 de día, programar el guion con el comando de la sección 2.
+2. El 25 a la mañana, leer las cifras de la sección 4.
+3. Si la línea final no dice "completo", relanzar el guion otra noche libre. Salta lo ya medido.
+4. Si el log muestra contenedores vivos después de un corte, frenarlos antes de otra tarea con podman.
+5. Llamar al planner con las cifras, como dice el paso 11 de la vuelta 164.
