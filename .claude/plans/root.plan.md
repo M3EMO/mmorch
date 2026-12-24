@@ -25972,3 +25972,7 @@ Es un guion de Python en `mineria-d5/`. Sigue `CONTRATO.md` y `REGLAS_BUILDER.md
 - No sé si el filtro se comporta igual en repos nuevos.
 - No probé que los 45 pares del final viejo se puedan correr por cupo sin rearmarlos.
 - El uso de la segunda lectura con el camino de la API no está medido. El ajuste usó cupo.
+
+**P173, respuesta textual del usuario:** "a) Sacar no sanos (Recommended)".
+- El examen nuevo pide 45 pares válidos, con el filtro de control sano.
+- La puerta corre sobre los pares abiertos que pasan el filtro.
