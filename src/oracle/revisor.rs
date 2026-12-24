@@ -601,6 +601,8 @@ const CONTEXTOS: [u32; 5] = [40, 20, 10, 5, 0];
 const INTENTOS_MARCA: usize = 16;
 /// Fase del flujo que va al `Evento` de cada llamada.
 const FASE: &str = "revisor";
+/// Fase de la segunda lectura: da otra clave al cupo y separa su costo en los eventos.
+pub(crate) const FASE_SEGUNDA: &str = "revisor-segunda";
 
 /// Huella del revisor: prompt de sistema, modelo y versión. Cambia si cambia cualquiera de los tres.
 pub fn huella_del_revisor(modelo: &str) -> String {
@@ -762,6 +764,7 @@ fn prompt_de(
     marca: &dyn Fn() -> String,
     limite: usize,
     determinista: bool,
+    fase: &str,
 ) -> Option<Prompt> {
     let sin_marca = determinista.then(|| {
         format!(
@@ -789,7 +792,7 @@ fn prompt_de(
             sistema: Some(PROMPT_REVISOR.into()),
             usuario,
             max_tokens: LimitesPrompt::default().max_tokens,
-            fase: FASE.into(),
+            fase: fase.into(),
             reintento_juez: false,
         };
         let cabe = usize::try_from(bytes_de_prompt(&prompt)).is_ok_and(|b| b <= limite);
@@ -1204,7 +1207,7 @@ fn armar_grupos(unidades: &[Unidad], ctx: &Contexto) -> (Vec<Grupo>, Vec<String>
 
 /// Manda los grupos al modelo, en orden, y aplica el gate a cada respuesta. Se corta al pasar el tope por lado:
 /// el grupo que no cabe y los que siguen no se envían.
-fn correr_grupos(ctx: &Contexto, grupos: &[Grupo], estado: &mut Estado) {
+fn correr_grupos(ctx: &Contexto, grupos: &[Grupo], estado: &mut Estado, fase: &str) {
     let tope = ctx.entrada.config.tope_usd_lado;
     let maximo = ctx.entrada.config.max_hallazgos_llamada as usize;
     for (i, (foco, cabecera, bloques)) in grupos.iter().enumerate() {
@@ -1214,6 +1217,7 @@ fn correr_grupos(ctx: &Contexto, grupos: &[Grupo], estado: &mut Estado) {
             ctx.marca,
             ctx.limite,
             ctx.entrada.marca_determinista,
+            fase,
         ) else {
             estado.avisos.push(format!(
                 "llamada de {}: no se pudo armar el prompt (sin marca libre o fuera del presupuesto)",
@@ -1337,7 +1341,7 @@ pub fn revisar(
     // Primera lectura: una llamada por foco de cada trozo.
     let (grupos, avisos_armado) = armar_grupos(&unidades, &ctx);
     estado.avisos.extend(avisos_armado);
-    correr_grupos(&ctx, &grupos, &mut estado);
+    correr_grupos(&ctx, &grupos, &mut estado, FASE);
 
     // Esperadas: una llamada por foco de cada trozo. `ok` y `fallo` cuentan lo que pasó en cada una.
     let mut esperadas: Vec<usize> = decisiones.iter().map(|d| d.focos.len()).collect();
@@ -1370,7 +1374,7 @@ pub fn revisar(
         // Los hallazgos y descartes de la segunda no entran al resultado: solo confirman a los de la primera.
         let primera = std::mem::take(&mut estado.hallazgos);
         let descartados_antes = estado.descartados.len();
-        correr_grupos(&ctx, &grupos_2, &mut estado);
+        correr_grupos(&ctx, &grupos_2, &mut estado, FASE_SEGUNDA);
         let segunda = std::mem::replace(&mut estado.hallazgos, primera);
         estado.descartados.truncate(descartados_antes);
         let bajados = bajar_sin_confirmar(&mut estado.hallazgos, &segunda);
@@ -3189,7 +3193,12 @@ mod tests {
             FocosRevisor::General,
             true,
         );
-        assert_eq!(nuevos, vec![clave_de_prompt(&general.prompt(0))]);
+        // La segunda lectura va con fase `FASE_SEGUNDA`: su clave es la de la general con esa fase.
+        let segunda = Prompt {
+            fase: FASE_SEGUNDA.into(),
+            ..general.prompt(0)
+        };
+        assert_eq!(nuevos, vec![clave_de_prompt(&segunda)]);
         assert_eq!(cupo2.pendientes(), nuevos);
 
         // Respuesta de la general sin 3: el 3 de la primera baja a 2 y no quedan pendientes.
@@ -3203,10 +3212,9 @@ mod tests {
         assert_eq!(estado_de(&r3, "src/a.rs"), EstadoTrozo::Revisado, "{r3:?}");
     }
 
-    /// Clave del cupo de un prompt: la misma fórmula que `RevisorCupo::consultar`.
+    /// Clave del cupo de un prompt: la que calcula `RevisorCupo::consultar` (`revisor_cupo::clave_de`).
     fn clave_de_prompt(p: &Prompt) -> String {
-        let sistema = p.sistema.clone().unwrap_or_default();
-        crate::goal::calcular_hash(format!("{sistema}\n{}", p.usuario).as_bytes())
+        crate::oracle::revisor_cupo::clave_de(p)
     }
 
     /// Claves de los pedidos de `base/pedidos`, sin la extensión.
@@ -3231,5 +3239,137 @@ mod tests {
     fn huella_del_ruteo_dos_cambia_respecto_de_la_de_ruteo_uno() {
         assert_eq!(VERSION_RUTEO, "ruteo-2");
         assert_ne!(huella_del_revisor("claude-haiku-5-5"), "35f35e78a1e458b7");
+    }
+
+    /// Trozo Medio: `let m = "chau";` en la línea 2 de `src/m.rs`, sin mutación (impacto Medio, foco general).
+    const CODIGO_MEDIO: &str = "fn g() {\n    let m = \"chau\";\n}\n";
+    /// Cita de la línea 2 de `CODIGO_MEDIO`, escapada para el JSON de `hallazgo_json`.
+    const CITA_MEDIO: &str = r#"    let m = \"chau\";"#;
+
+    /// Revisa la línea 2 de `CODIGO_MEDIO` con el ruteo, la marca fija y `modelo`.
+    fn revisar_medio(modelo: &dyn ModeloJuez) -> ResultadoRevision {
+        let repo = TempDir::new().expect("tempdir");
+        escribir(repo.path(), "src/m.rs", CODIGO_MEDIO);
+        let trozos = [trozo_de("src/m.rs", 2, 2, CODIGO_MEDIO)];
+        let decisiones = rutear(&trozos, None, false, false, FocosRevisor::Ruteo);
+        let config = cfg();
+        let entrada = EntradaRevision {
+            repo: repo.path(),
+            enunciado: "Sumar dos números.",
+            requisitos: &[],
+            modelo_nombre: "modelo-x",
+            config: &config,
+            focos: FocosRevisor::Ruteo,
+            marca_determinista: true,
+        };
+        revisar(
+            &entrada,
+            &trozos,
+            &decisiones,
+            modelo,
+            &peor_cero,
+            &marca_fija,
+            false,
+        )
+    }
+
+    /// Claves del trozo Medio: la de la primera lectura y la de la segunda (mismo prompt, fase `FASE_SEGUNDA`).
+    fn claves_medio() -> (String, String) {
+        let falso = ModeloFalso::que_responde(SIN_HALLAZGOS);
+        revisar_medio(&falso);
+        assert_eq!(falso.llamadas(), 1);
+        let primera = falso.prompt(0);
+        let segunda = Prompt {
+            fase: FASE_SEGUNDA.into(),
+            ..primera.clone()
+        };
+        (clave_de_prompt(&primera), clave_de_prompt(&segunda))
+    }
+
+    /// Respuesta con un 3 en la línea 2 de `src/m.rs` (`CODIGO_MEDIO`). `hallazgo_json` es para `src/a.rs`.
+    fn hallazgo_medio(severidad: u8) -> String {
+        format!(
+            r#"{{"hallazgos":[{{"archivo":"src/m.rs","linea":2,"cita":"{cita}","severidad":{severidad},"disparador":"siempre","detalle":"chau","requisito":""}}]}}"#,
+            cita = CITA_MEDIO
+        )
+    }
+
+    /// Escribe en `base/respuestas` el texto `texto` para la clave `clave`.
+    fn responder(base: &Path, clave: &str, texto: &str) {
+        let respuestas = base.join("respuestas");
+        fs::create_dir_all(&respuestas).expect("respuestas");
+        fs::write(respuestas.join(format!("{clave}.txt")), texto).expect("respuesta");
+    }
+
+    #[test]
+    fn tres_de_medio_con_segunda_lectura_pide_una_clave_nueva() {
+        let (clave1, clave2) = claves_medio();
+        assert_ne!(clave1, clave2);
+        let base = TempDir::new().expect("tempdir");
+        responder(base.path(), &clave1, &hallazgo_medio(3));
+
+        let cupo = RevisorCupo::nuevo(base.path(), "haiku");
+        revisar_medio(&cupo);
+
+        // La primera lectura tiene respuesta: lo único que se pide es la segunda.
+        assert_eq!(pedidos_de(base.path()), BTreeSet::from([clave2]));
+    }
+
+    #[test]
+    fn si_la_segunda_no_repite_el_tres_de_medio_baja_a_dos_sin_pendientes() {
+        let (clave1, clave2) = claves_medio();
+        let base = TempDir::new().expect("tempdir");
+        responder(base.path(), &clave1, &hallazgo_medio(3));
+        responder(base.path(), &clave2, SIN_HALLAZGOS);
+
+        let cupo = RevisorCupo::nuevo(base.path(), "haiku");
+        let r = revisar_medio(&cupo);
+
+        assert!(cupo.pendientes().is_empty(), "{r:?}");
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 2, "{r:?}");
+        assert_eq!(estado_de(&r, "src/m.rs"), EstadoTrozo::Revisado, "{r:?}");
+    }
+
+    #[test]
+    fn si_la_segunda_repite_el_tres_de_medio_queda_en_tres_sin_pendientes() {
+        let (clave1, clave2) = claves_medio();
+        let base = TempDir::new().expect("tempdir");
+        responder(base.path(), &clave1, &hallazgo_medio(3));
+        responder(base.path(), &clave2, &hallazgo_medio(3));
+
+        let cupo = RevisorCupo::nuevo(base.path(), "haiku");
+        let r = revisar_medio(&cupo);
+
+        assert!(cupo.pendientes().is_empty(), "{r:?}");
+        assert_eq!(r.hallazgos.len(), 1, "{r:?}");
+        assert_eq!(r.hallazgos[0].severidad, 3, "{r:?}");
+        assert_eq!(estado_de(&r, "src/m.rs"), EstadoTrozo::Revisado, "{r:?}");
+    }
+
+    #[test]
+    fn la_segunda_de_medio_repite_sistema_y_usuario_del_general_y_la_huella_no_cambia() {
+        let ruteo = modelo_por_llamada(vec![(0, hallazgo_medio(3))]);
+        revisar_medio(&ruteo);
+        assert_eq!(ruteo.llamadas(), 2);
+        let general = ModeloFalso::que_responde(SIN_HALLAZGOS);
+        correr_det(
+            &[("src/m.rs", CODIGO_MEDIO)],
+            &[("src/m.rs", 2, 2)],
+            &general,
+            &cfg(),
+            &[],
+            &peor_cero,
+            FocosRevisor::General,
+            true,
+        );
+        assert_eq!(general.llamadas(), 1);
+        let segunda = ruteo.prompt(1);
+        let unico = general.prompt(0);
+        assert_eq!(segunda.sistema, unico.sistema);
+        assert_eq!(segunda.usuario, unico.usuario);
+        assert_eq!(segunda.fase, FASE_SEGUNDA);
+        assert_eq!(unico.fase, FASE);
+        assert_eq!(huella_del_revisor("m"), "b57d37f2b3d5af52");
     }
 }

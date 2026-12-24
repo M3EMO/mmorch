@@ -45,3 +45,9 @@ La suite con podman (la corre el orquestador). Nada contra API ni `colab` real.
 
 1. `cupo_segunda_pasada_con_respuestas_da_el_hallazgo` (en `src/oracle/mod.rs`, fuera de la tabla) asume que una sola tanda de respuestas cierra la evaluación. Con la clave nueva, el 3 de esa tanda dispara una segunda lectura con otra clave, que queda pendiente. Es el efecto buscado, no un defecto del código. **Decisión del organizador:** no toqué `mod.rs` y no hice commit del código. Arreglo propuesto: tras `responder_pedidos` llamar otra vez a `evaluar_con_cupo` y volver a `responder_pedidos` con la respuesta que corresponda (la segunda debe repetir el 3 para que la aserción de severidad 3 siga valiendo), luego pedir el veredicto. Habría que autorizar `src/oracle/mod.rs` para esa Tarea.
 2. Un tercer test del mismo archivo con 2 pasadas podría comportarse igual con otros datos; solo este falló.
+
+## 7. Cierre del orquestador (2026-12-24)
+
+- Autoricé `src/oracle/mod.rs` para un solo test. Pasa a tres pasadas y comprueba que la segunda lectura deja un pedido propio.
+- El test se llama ahora `cupo_con_las_dos_lecturas_respondidas_da_el_hallazgo`.
+- El código se commiteó con la suite sin podman en verde.
