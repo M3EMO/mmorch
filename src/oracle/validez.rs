@@ -198,11 +198,13 @@ pub struct CalibracionRevisor {
     pub n: u32,
     /// Controles con severidad 3: la cota superior debe ser <= `CORTE_FP_CONTROL_SUPERIOR`.
     pub fp_control_severidad_3: CotaMedida,
-    /// Pares con bloque: la cota inferior debe ser >= `CORTE_RECALL_PAR_INFERIOR`.
+    /// Pares con bloque, con severidad >= 2: la cota inferior debe ser >= `CORTE_RECALL_PAR_INFERIOR`.
     pub recall_par_severidad_2: CotaMedida,
+    /// Pares con bloque, con severidad 3: la cota inferior debe ser >= `CORTE_RECALL_PAR_INFERIOR`.
+    pub recall_par_severidad_3: CotaMedida,
     /// Pares bien o invertidos: la cota inferior debe ser > `CORTE_ORDEN_INFERIOR`.
     pub orden: CotaMedida,
-    /// `true` si los tres cortes cumplen y hay una sola huella.
+    /// `true` si los cuatro cortes cumplen y hay una sola huella.
     pub pasa: bool,
     /// Por qué no pasa. `None` si pasa.
     pub motivo: Option<String>,
@@ -1524,11 +1526,12 @@ fn cuenta_revisor(v: &Veredicto) -> u32 {
 }
 
 /// Pares de `orden.toml` cuyo `peor` tiene bloques: `(k, n)`, con `k` los que tienen un hallazgo del revisor
-/// dentro de alguno de sus bloques, y `n` los que tienen bloques.
+/// válido de severidad >= `severidad_minima` dentro de alguno de sus bloques, y `n` los que tienen bloques.
 fn pares_con_bloque_revisor(
     casos: &Path,
     pares: Option<&[ParOrden]>,
     defectos: Option<&[DefectoReal]>,
+    severidad_minima: u8,
     ev: &mut Evaluaciones,
 ) -> Result<(u32, u32), ErrorOraculo> {
     let (Some(pares), Some(defectos)) = (pares, defectos) else {
@@ -1548,10 +1551,11 @@ fn pares_con_bloque_revisor(
         let mut con_hallazgo = false;
         for bloque in bloques {
             let v = ev.veredicto(&bloque.tarea, &casos.join(&bloque.repo))?;
-            con_hallazgo |= v
-                .hallazgos
-                .iter()
-                .any(|h| es_revisor_valido(h) && dentro_del_bloque(h, bloque));
+            con_hallazgo |= v.hallazgos.iter().any(|h| {
+                es_revisor_valido(h)
+                    && h.severidad >= severidad_minima
+                    && dentro_del_bloque(h, bloque)
+            });
         }
         k += u32::from(con_hallazgo);
     }
@@ -1614,23 +1618,27 @@ fn calibrar_con(
     let pares = leer_orden(casos)?;
     let defectos = leer_defectos(casos)?;
     let (k_par, n_par) =
-        pares_con_bloque_revisor(casos, pares.as_deref(), defectos.as_deref(), &mut ev)?;
+        pares_con_bloque_revisor(casos, pares.as_deref(), defectos.as_deref(), 2, &mut ev)?;
+    let (k_par_3, n_par_3) =
+        pares_con_bloque_revisor(casos, pares.as_deref(), defectos.as_deref(), 3, &mut ev)?;
     cerrar_pendientes(&ev)?;
 
     let fp = fp_control_medida(
         validez.fp_control_revisor.con_severidad_3,
         validez.fp_control_revisor.controles,
     );
-    let recall_par = {
-        let cota = wilson_inferior(k_par, n_par);
+    let recall_par_medida = |k: u32, n: u32| {
+        let cota = wilson_inferior(k, n);
         CotaMedida {
-            k: k_par,
-            n: n_par,
+            k,
+            n,
             cota,
             corte: CORTE_RECALL_PAR_INFERIOR,
             cumple: cota >= CORTE_RECALL_PAR_INFERIOR,
         }
     };
+    let recall_par = recall_par_medida(k_par, n_par);
+    let recall_par_3 = recall_par_medida(k_par_3, n_par_3);
     let orden = {
         let bien = validez.orden_revisor.bien;
         let n = bien + validez.orden_revisor.invertidos;
@@ -1701,6 +1709,12 @@ fn calibrar_con(
             recall_par.cota
         ));
     }
+    if !recall_par_3.cumple {
+        motivos.push(format!(
+            "recall_par_severidad_3: cota inferior {:.3} no llega a {CORTE_RECALL_PAR_INFERIOR}",
+            recall_par_3.cota
+        ));
+    }
     if !orden.cumple {
         motivos.push(format!(
             "orden: cota inferior {:.3} no supera {CORTE_ORDEN_INFERIOR}",
@@ -1713,6 +1727,7 @@ fn calibrar_con(
         n: pares.as_ref().map_or(0, |p| p.len() as u32),
         fp_control_severidad_3: fp,
         recall_par_severidad_2: recall_par,
+        recall_par_severidad_3: recall_par_3,
         orden,
         pasa,
         motivo: (!pasa).then(|| motivos.join("; ")),
@@ -5991,13 +6006,15 @@ fuente = "fixture"
     /// Caso de calibración de 24 pares. `A` (12 pares): el peor tiene un bloque, y el hallazgo del revisor cae
     /// dentro (`en_bloque`) o fuera. `B` (12 pares): sin bloque; el peor tiene un hallazgo y el mejor ninguno,
     /// salvo los `invertidos` primeros, que tienen dos. Los `sev3` primeros de `A` llevan un hallazgo de
-    /// severidad 3 en el mejor, y su peor, dos más. Todos los veredictos llevan `huella`.
+    /// severidad 3 en el mejor, y su peor, dos más. El hallazgo del peor de `A` tiene severidad `sev_bloque`.
+    /// Todos los veredictos llevan `huella`.
     fn caso_calibrado(
         casos: &Path,
         huella: Option<&str>,
         en_bloque: bool,
         invertidos: usize,
         sev3: usize,
+        sev_bloque: u8,
     ) {
         let a: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
         let pa: Vec<String> = (0..12).map(|i| format!("pa{i}")).collect();
@@ -6027,7 +6044,7 @@ fuente = "fixture"
                 Vec::new()
             };
             let linea = if en_bloque { 11 } else { 50 };
-            let mut peor = vec![del_revisor("src/a.rs", linea, 2)];
+            let mut peor = vec![del_revisor("src/a.rs", linea, sev_bloque)];
             if i < sev3 {
                 peor.push(del_revisor("src/y.rs", 60, 2));
                 peor.push(del_revisor("src/y.rs", 61, 2));
@@ -6054,7 +6071,7 @@ fuente = "fixture"
         let dir = TempDir::new().expect("temporal");
         let home = TempDir::new().expect("temporal");
         let casos = dir.path();
-        caso_calibrado(casos, Some("h1"), true, 0, 0);
+        caso_calibrado(casos, Some("h1"), true, 0, 0, 3);
         // Con los veredictos guardados, no llama al evaluador: el de producción nunca corre.
         let cal = calibrar_con(casos, &evaluador_que_entra_en_panico(), true, false, None)
             .expect("calibra sin evaluar");
@@ -6076,7 +6093,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_falla_el_corte_de_fp_control_severidad_3() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), Some("h1"), true, 0, 5);
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 5, 3);
         let cal = calibrar_con(
             dir.path(),
             &evaluador_que_entra_en_panico(),
@@ -6100,7 +6117,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_falla_el_corte_de_recall_por_par() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), Some("h1"), false, 0, 0);
+        caso_calibrado(dir.path(), Some("h1"), false, 0, 0, 3);
         let cal = calibrar_con(
             dir.path(),
             &evaluador_que_entra_en_panico(),
@@ -6118,9 +6135,49 @@ fuente = "fixture"
     }
 
     #[test]
+    fn calibrar_falla_la_guarda_de_recall_en_severidad_3_si_el_revisor_da_solo_dos_en_los_bloques()
+    {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0, 2);
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
+        assert!(cal.recall_par_severidad_2.cumple);
+        assert!(!cal.recall_par_severidad_3.cumple);
+        assert!(!cal.pasa);
+        let motivo = cal.motivo.expect("hay motivo");
+        assert!(motivo.contains("recall_par_severidad_3"), "{motivo}");
+    }
+
+    #[test]
+    fn calibrar_pasa_los_cuatro_cortes_con_severidad_3_en_los_bloques() {
+        let dir = TempDir::new().expect("temporal");
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0, 3);
+        let cal = calibrar_con(
+            dir.path(),
+            &evaluador_que_entra_en_panico(),
+            true,
+            false,
+            None,
+        )
+        .expect("calibra");
+        assert!(cal.pasa, "{cal:?}");
+        assert!(cal.fp_control_severidad_3.cumple);
+        assert!(cal.recall_par_severidad_2.cumple);
+        assert!(cal.recall_par_severidad_3.cumple);
+        assert!(cal.orden.cumple);
+        assert_eq!(cal.motivo, None);
+    }
+
+    #[test]
     fn calibrar_falla_el_corte_de_orden() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), Some("h1"), true, 12, 0);
+        caso_calibrado(dir.path(), Some("h1"), true, 12, 0, 3);
         let cal = calibrar_con(
             dir.path(),
             &evaluador_que_entra_en_panico(),
@@ -6139,7 +6196,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_huellas_distintas_no_pasa() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), Some("h1"), true, 0, 0);
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0, 3);
         guardar_veredicto(
             &dir.path().join("veredictos"),
             &dir.path().join("a0"),
@@ -6162,7 +6219,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_sin_huella_no_pasa() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), None, true, 0, 0);
+        caso_calibrado(dir.path(), None, true, 0, 0, 3);
         let cal = calibrar_con(
             dir.path(),
             &evaluador_que_entra_en_panico(),
@@ -6179,7 +6236,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_con_trozo_saltado_por_fallo_no_pasa() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), Some("h1"), true, 0, 0);
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0, 3);
         let mut con_fallo = cobertura(true, &[(10, 12, false)]);
         con_fallo.trozos[0].estado = EstadoTrozo::SaltadoPorFallo;
         let mut v = con_hallazgos(Vec::new(), Some("h1"));
@@ -6202,7 +6259,7 @@ fuente = "fixture"
     #[test]
     fn calibrar_con_trozo_saltado_por_tope_no_pasa() {
         let dir = TempDir::new().expect("temporal");
-        caso_calibrado(dir.path(), Some("h1"), true, 0, 0);
+        caso_calibrado(dir.path(), Some("h1"), true, 0, 0, 3);
         let mut con_tope = cobertura(true, &[(10, 12, false)]);
         con_tope.trozos[0].estado = EstadoTrozo::SaltadoPorTope;
         let mut v = con_hallazgos(Vec::new(), Some("h1"));
@@ -6229,7 +6286,7 @@ fuente = "fixture"
     fn calibrar_con_huella_de_cupo_no_pasa() {
         let dir = TempDir::new().expect("temporal");
         let huella = huella_del_revisor_con("cupo:haiku", FocosRevisor::Ruteo);
-        caso_calibrado(dir.path(), Some(&huella), true, 0, 0);
+        caso_calibrado(dir.path(), Some(&huella), true, 0, 0, 3);
         let cal = calibrar_con(
             dir.path(),
             &evaluador_que_entra_en_panico(),

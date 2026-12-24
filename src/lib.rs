@@ -455,6 +455,10 @@ fn imprimir_calibracion(cal: &oracle::validez::CalibracionRevisor) {
             &cal.recall_par_severidad_2,
         ),
         (
+            "recall por par, severidad 3 (cota inferior)",
+            &cal.recall_par_severidad_3,
+        ),
+        (
             "orden bien sobre bien + invertidos (cota inferior)",
             &cal.orden,
         ),
