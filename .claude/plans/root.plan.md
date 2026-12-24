@@ -25641,3 +25641,334 @@ El criterio 3 ya se midió con Z20: `sin_mmorch.py` salió con 0 el 24.
 - D4 queda como "medida, no cumple", con el límite escrito en el informe de Root.
 - El revisor del cambio se reabre con pares nuevos. La vuelta 167 trae el plan.
 - P166 a sigue en vigor hasta que el revisor pase su examen: sus hallazgos no deciden.
+
+## Vuelta 167 (2026-12-24): se reabre el revisor del cambio
+
+Fuentes: las vueltas 144, 152, 161, 164 y 166, `registro.md` y el código de Z20 (`29501b5c`).
+Del código leí `revisor.rs`, `revisor_cupo.rs`, `validez.rs`, `track/stats.rs`, `config.rs` y `tools/revisor-cupo.sh`.
+De D5 leí solo el ajuste abierto: los veredictos de los tres brazos, sus diffs y la historia git de sus clones.
+Del final usé solo las cifras del registro. No abrí `d5/final-api-160/`, `home-d5/oraculos` ni nada sellado.
+No corrí podman, `r00t`, Colab, `gh`, `claude` ni una API. Mis cuentas corrieron con `python3 -I` sobre datos guardados.
+
+**Decisión del usuario, P172, textual:** "c) Reabrir el revisor".
+
+**La respuesta corta:**
+- **El control falla por dos causas: el revisor afirma de más, y varios controles no están sanos.**
+- En el ajuste, 8 de 18 controles tienen un hallazgo de severidad 3. En 4 de esos 8, el proyecto original corrigió después ese mismo defecto.
+- **El cambio elegido es una segunda lectura general.** Un hallazgo de severidad 3 que ella no repite baja a 2.
+- Con datos ya guardados, ese cambio baja los controles marcados de 8 a 4. El recall con severidad 3 baja de 13 a 12.
+- **El cambio solo no alcanza.** Los 4 controles que quedan recibieron un arreglo posterior en líneas de su cambio.
+- El examen nuevo pide 45 pares nuevos. Cuesta cerca de 0,70 USD y de 3 a 4 noches. P173 pregunta cómo se eligen los controles.
+- P166 a sigue en vigor: los hallazgos del revisor no deciden hasta que pase el examen.
+
+### 1. Por qué falla el control
+
+**Las cifras del ajuste, sobre 18 pares.** "Encuentra" significa un hallazgo dentro del bloque del defecto.
+
+| Brazo | Controles con severidad 3 | Encuentra con severidad 3 | Encuentra con severidad 2 o más |
+|---|---|---|---|
+| Ruteo (el de hoy) | 8 | 13 | 15 |
+| General | 5 | 13 | 14 |
+| Cuatro focos | 6 | 13 | 14 |
+
+**Causa 1. Varios controles tienen un defecto real, distinto del que el par estudia.** Está medido en el ajuste.
+- El control de un par es "el cambio más el arreglo de su defecto". Nadie comprobó que no tenga otros defectos.
+- Comparé cada hallazgo con la historia posterior del proyecto. En 4 de 8 controles, un commit o el registro de cambios describe el mismo defecto.
+- En uno, el arreglo del par es parcial. El mismo error sigue en otros lugares del cambio, y el revisor marcó varios de ellos.
+- **Corrección a la vuelta 161.** Llamó afirmación falsa a dos de esos casos: el hallazgo repetido y el de los dos bits iguales. Los dos son ciertos.
+- En los otros 4 controles no hay prueba. Pueden ser errores del revisor o defectos sin corregir.
+
+**Causa 2. El revisor pone severidad 3 sin una segunda señal.** También está medido.
+- El impacto alto recibe cuatro focos. Cada foco es otra oportunidad de marcar algo.
+- El gate revisa la cita y el disparador. No revisa si la afirmación es cierta.
+- De los 8 controles marcados por el ruteo, 4 no se repiten en la lectura general.
+
+**Lo que no arregla nada:**
+- **Juntar repetidos no baja la cifra.** La métrica cuenta controles, no hallazgos.
+- **Más pares con el mismo revisor tampoco.** La tasa medida es 15,6 %, y la vuelta 161 ya hizo esa cuenta.
+
+**Lo que no sé:** cuántos de los 7 controles marcados en el final tienen un defecto real. No los miré. La sección 3 dice cómo se mide.
+
+**Un hueco del examen, que hay que cerrar.** El corte de falsos positivos mira severidad 3. El recall y el orden miran severidad 2 o más.
+- Un revisor que nunca pone 3 pasa los tres cortes y no sirve: `revisor_defecto` solo dispara con 3.
+- El cambio de esta vuelta baja severidades. Por eso suma una guarda: el recall con severidad 3 también debe cumplir 0,35.
+- **Los tres umbrales no cambian.** La guarda solo hace el examen más estricto.
+
+### 2. Qué cambio va primero
+
+| Candidato | Efecto esperado en el control | Costo por lado | Riesgo para el recall |
+|---|---|---|---|
+| **A. Segunda lectura general** | De 8 a 4 de 18, medido con respuestas guardadas | 1 llamada más, cerca de 0,001 USD, solo si hay severidad 3 | Con severidad 3, de 13 a 12. Con 2 o más, ninguno |
+| B. Un verificador que intenta refutar cada hallazgo | Sin medir. En la literatura, un prompt simple saca del 26 al 52 % | 1 llamada más y un prompt nuevo | Alto: en ese estudio encuentra del 62 al 84 % de los defectos reales |
+| C. Un test que falla por cada hallazgo | El más firme | Podman por hallazgo y varias tareas | Medio: un defecto sin test posible no decide |
+
+**Elijo A.** Las razones:
+1. **Es el único con efecto medido hoy, a 0 USD.** Las respuestas de los dos brazos ya existen.
+2. **No escribe un prompt nuevo.** Usa el foco general, que ya existe.
+3. **No toca el recall ni el orden del examen.** Bajar de 3 a 2 conserva el hallazgo en esas dos medidas.
+4. **Mejora lo que decide.** Los pares con severidad 3 solo en el lado con bug pasan de 6 a 10 de 18.
+
+**Dónde va:** `src/oracle/revisor.rs`, función `revisar`, con una función nueva, `bajar_sin_confirmar`.
+
+**Los límites de A:**
+- La regla sale de 18 pares, y 15 son inyectados. Falta confirmarla en pares que no miré.
+- Las dos lecturas usan el mismo modelo. Un error que el modelo repite siempre queda igual.
+- C sigue siendo el paso más firme. Queda fuera por costo, y P173 no lo ofrece.
+
+**Lo que dice la literatura:**
+- [Are LLMs Reliable Code Reviewers?](https://arxiv.org/html/2603.00539v1) Pedir explicación y arreglo sube el rechazo de código correcto. Su filtro con ejecución lo baja. Leí la mayor parte, con un extractor.
+- [Reducing False Positives in Static Bug Detection with LLMs](https://arxiv.org/html/2601.18844v1). De ahí salen las cifras de B. Son alarmas de análisis estático, casi todas de C y C++. Leí la mayor parte, con un extractor.
+- [SWR-Bench](https://arxiv.org/html/2509.01494v1). La precisión baja es el límite principal, y dos corridas del mismo modelo marcan cosas distintas. Unir corridas sube sobre todo el recall. Lo leí con un extractor.
+- [When Does a Second Model Help?](https://arxiv.org/abs/2610.01471) Un segundo modelo no supera de forma significativa a otra sesión del mismo modelo. Leí solo el resumen.
+- [AnyPoC](https://arxiv.org/abs/2604.11950). Un test ejecutable rechaza 9,7 veces más reportes falsos que un agente común. Apoya C. Leí solo el resumen.
+- [AACR-Bench](https://arxiv.org/abs/2601.19494). Los bancos de revisión tienen etiquetas incompletas. Coincide con la causa 1. Leí solo un extracto del buscador.
+
+### 3. El examen nuevo
+
+**La cuenta de pares.** El código usa la cota de Wilson con z = 1,2816 (`src/track/stats.rs`) y el corte de 0,165:
+
+`cota superior = 1 − [p + z²/2n − z·√(p(1−p)/n + z²/4n²)] / (1 + z²/n)`, con `p = (n − k)/n`.
+
+| Pares | Controles marcados que tolera | Cota | Pasa con tasa real 3 % / 5 % / 7 % / 10 % |
+|---|---|---|---|
+| **45** | **4** | **0,159** | **0,99 / 0,93 / 0,80 / 0,53** |
+| 52 | 5 | — | 1,00 / 0,96 / 0,85 / 0,58 |
+| 60 | 6 | 0,161 | 1,00 / 0,97 / 0,88 / 0,61 |
+
+- **Hacen falta 45 pares válidos.** El mínimo para tolerar 4 es 44, así que 44 también vale.
+- 60 pares suman 4 puntos con una tasa de 5 %, y piden cerca de una noche más.
+- Recall: pide 20 de 45. Con un recall real de 0,55, pasa 94 de cada 100 veces.
+- **La tasa real debe bajar a cerca de 5 %.** Los pares no reemplazan esa mejora.
+
+**Los 63 pares ya abiertos pasan a ser el ajuste.** Son los 18 del ajuste y los 45 del final viejo.
+- El final viejo ya no sirve como examen. Usarlo para ajustar no pierde nada y cuesta 0 USD por cupo.
+- Desde esta vuelta se pueden mirar sus casos, pero solo después de anotar el cambio en el registro.
+- Ninguno de esos 63 pares entra en el examen nuevo.
+
+**El filtro de control sano.** Es lo que pregunta P173.
+- **La regla:** un par sale si un commit posterior de arreglo cambia una línea de producción que el control aportó.
+- "Arreglo" se lee del asunto del commit, con una lista fija de palabras. Los de lint, formato, tipeo y documentación no cuentan.
+- "Aportó" se lee con `git blame`, como ya hace `szz.py`. La línea debe venir del cambio o del arreglo del par.
+- **La regla no lee ningún hallazgo del revisor.** Corre antes de sellar y antes de podman.
+- La probé en el ajuste: saca 6 de 18 pares. En los 12 que quedan:
+
+| Medida, 12 pares sanos | Ruteo de hoy | Con la segunda lectura |
+|---|---|---|
+| Controles con severidad 3 | 3 | **0** (cota 0,120) |
+| Encuentra con severidad 3 | 8 | 8 |
+| Encuentra con severidad 2 o más | 10 | 10 |
+| Orden: bien e invertidos | 10 y 0 | 10 y 0 |
+
+- **Esa cifra es optimista.** Vi los casos antes de escribir la regla. Vale como hipótesis, y los 45 pares abiertos la prueban.
+- La regla también saca pares por un arreglo que no toca lo que marcó el revisor. Eso cuesta pares y no favorece al revisor.
+- La regla no ve un defecto que nadie corrigió. Ese caso sigue contando en contra del revisor.
+
+**De dónde salen los pares:**
+1. **Repos:** los 5 de `reserva_final_2_resto`, que están sin usar, y de 8 a 12 crates nuevos de Rust.
+2. Los criterios son los del brief de D5: licencia, estrellas, tests propios y sin servicios externos.
+3. **Fuentes:** minados e inyectados, con 8 minados o más. Tope de 8 pares por repo y por fuente.
+4. **Embudo:** unos 141 candidatos, 94 después del filtro sano y 45 válidos en podman.
+   - Supone que el filtro saca un tercio de los candidatos.
+   - Supone que valida 0,55 de los inyectados y 0,3 de los minados (vuelta 152).
+5. **Ataque:** 8 pares derivados con `ataque_d5.py`. La vuelta 144 los pide. No encontré su cifra anterior en el registro.
+
+**Cómo se evita la fuga:**
+- Ningún repo del examen nuevo aparece en D4, en V3 ni en los 25 repos de D5.
+- El filtro, el prompt, el ruteo y la huella se congelan antes de clonar un repo nuevo.
+- Los guiones imprimen solo conteos del examen. Los nombres no salen de los archivos.
+- `fuga_d5.py` revisa las Fichas, y cada lado arranca sin historia git, como en D5.
+
+**Cómo se sella:** con `sellar_d5.py`. El registro guarda el sha256 del tar, la huella del revisor y el sha256 del binario, antes de abrir.
+
+### 4. Reglas fijadas antes de medir
+
+1. **Los umbrales no cambian:**
+   - La cota de falsos positivos es 0,165 o menos.
+   - La cota de recall es 0,35 o más.
+   - La cota de orden es mayor que 0,5.
+2. **Se suma una guarda:** el recall con severidad 3 cumple también una cota de 0,35 o más.
+3. **Como máximo dos cambios del revisor.** El primero es A. El segundo es B, y solo si A falla la puerta.
+4. **La puerta para armar el examen,** sobre los pares abiertos que pasan el filtro. Se esperan cerca de 42. Pide las cinco cosas:
+   - La tasa de controles con severidad 3 es 5 % o menos.
+   - Su cota es 0,165 o menos.
+   - Las cotas de recall cumplen con severidad 2 y con severidad 3.
+   - La cota de orden cumple.
+   - Ningún lado queda cortado por tope o por fallo.
+   - Con P173 b, la puerta usa los 63 pares, sin filtro. La puerta y el examen siempre eligen pares igual.
+5. **Los 45 pares que no miré se informan aparte.** Si su tasa supera 10 %, la puerta queda cerrada aunque el total cumpla.
+6. **El filtro no cambia después de la primera medición.** Si saca más de la mitad de los pares, se frena y se llama al planner.
+7. **El examen se abre una vez.** Una corrida con 0 llamadas no cuenta como apertura (vuelta 161, sección 2).
+8. **Abandono.** El revisor queda informativo de forma definitiva si pasa una de estas cosas:
+   - A y B fallan la puerta. En ese caso no se gasta ninguna noche de podman.
+   - El examen nuevo falla cualquier corte.
+   - Después de 4 noches hay menos de 44 pares válidos. En ese caso el examen no se abre.
+   - Con P173 c, el límite es 5 noches y 59 pares válidos.
+
+### 5. El costo
+
+| Recurso | Puerta, con pares abiertos | Examen nuevo | Total |
+|---|---|---|---|
+| USD de API | 0 | cerca de 0,70. Tope: 1 | **cerca de 0,70** |
+| Noches de podman | 0 | de 22 a 25 h: 3 noches, quizás 4 | **3 o 4** |
+| Disco | menos de 1 GB | cerca de 20 GB, sin medir. Hay 286 GB libres | cerca de 20 GB |
+| Tandas de builder | 2: Tarea 205 y `control_sano_d5.py` | de 6 a 8: repos nuevos y Fichas | de 8 a 10 |
+| Cupo de Claude | cerca de 2 h de Haiku | Fichas, cerca de 8 USD de lista | Sin USD de API |
+
+**De dónde salen las cifras:**
+- **API:** el final viejo costó 0,4466 USD por 90 lados. La segunda lectura suma hasta 0,11 y los ataques cerca de 0,10.
+- **Podman:** la noche del 15 verificó 71 pares en 17 h, 14 minutos por par. Son 94 pares, y hasta 105 con más minados.
+- **Colab:** solo compila la Tarea 205, sin A100. La verificación de pares usa podman y se queda en la laptop.
+
+**Comparado con lo que aceptó el usuario** (2 o 3 noches, 20 GB, cerca de 1 USD y semanas):
+- USD y disco quedan dentro.
+- **Las noches pueden pasar: 3 es lo esperado y 4 es posible.** P173 lo dice.
+- **Las noches se gastan solo si la puerta pasa.** Antes de eso, el costo es 0 USD y 0 noches.
+
+### 6. Pregunta para el usuario
+
+**P173. ¿Con qué controles se examina otra vez al revisor?**
+
+El revisor falló porque marcó como grave un problema en códigos que creíamos sanos. En el ajuste, la mitad de esos códigos sí tenía el defecto, y el proyecto lo corrigió después.
+Ninguna opción cambia un umbral. Todas empiezan con una prueba a 0 USD, y sin pasarla no se gasta ninguna noche.
+
+- **a) Sacar los pares cuyo código sano recibió un arreglo posterior.** *(recomendada)*
+  - Una regla automática los saca antes de sellar, sin mirar qué dice el revisor.
+  - Cuesta cerca de 0,70 USD, 20 GB y 3 noches. Pueden ser 4, una más de lo que aceptaste.
+  - En los 12 pares sanos del ajuste, el revisor mejorado da 0 errores graves. La cifra es optimista: vi esos casos antes.
+- **b) Usar los controles como hasta ahora.**
+  - Cuesta lo mismo en podman y pide menos candidatos. El examen queda igual al anterior.
+  - Lo más probable es que no pase: en el ajuste, el revisor mejorado todavía marca 4 de 18.
+- **c) Como a, con 60 pares en vez de 45.**
+  - Con una tasa real de 5 %, pasa 97 de cada 100 veces, contra 93.
+  - Pide de 4 a 5 noches y cerca de 0,90 USD. Supera lo que aceptaste.
+
+**P173 no frena la Tarea 205 ni la medición con pares abiertos.** Frena los repos nuevos.
+
+### 7. La cola
+
+| Cuándo | Tarea | Podman |
+|---|---|---|
+| 24, antes de las 21:00 | Lanzar el builder de la Tarea 205 en Colab | No |
+| 24, 23:00 | chrono y después el piloto de Eficiencia | Sí |
+| 25, de día | `control_sano_d5.py`. Suite con podman de la 205 y mezcla como Z21 | De día, sola |
+| 25, 23:00 | Piloto de Estructura, o lo que falte de Eficiencia | Sí |
+| 26, de día | La puerta, por cupo, sobre los pares abiertos | No |
+| 26, 23:00 | El resto: Eficiencia o Estructura | Sí |
+| 27, de día | Repos nuevos, filtro sano, Fichas y armado, si la puerta pasa y P173 tiene respuesta | No |
+| 27, 23:00 | El resto de Estructura, si su piloto lo pide | Sí |
+| Desde el 28, 23:00 | Verificación de los pares nuevos, 3 o 4 noches | Sí |
+| Al terminar | Sellar, abrir una vez y correr el examen por API | No |
+
+- Corre una sola tarea con podman por vez, de 23:00 a 07:30.
+- **Ningún builder ni commit corre entre las 22:30 y la línea "fin:" del piloto.** Si la 205 no sale antes de las 21:00, sale el 25.
+- Las fechas desde el 28 son una estimación. Las Fichas pueden correrlas.
+
+### 8. La primera tarea: el brief de la Tarea 205
+
+**Título: la segunda lectura del revisor.** El orquestador copia esta sección a `docs/builds/brief-tarea-205-167.md`.
+
+**Base y reglas:**
+- La base es Z20, el commit `29501b5c`. La rama es `laptop/tarea-205`.
+- Se construye en Colab, con `builder-colab.sh`, como la 204. No usa podman ni una API.
+- Cada parte empieza con un test en rojo y termina en un commit, con `git commit -- <rutas>`.
+- No uses `--no-verify`. No cambies `PROMPT_REVISOR`, `rutear`, `impacto_de` ni ningún corte de `validez.rs`.
+- Una duda de producto va a "Preguntas para el planner" del informe.
+
+**Por qué:** el revisor pone severidad 3 con una sola lectura. En el ajuste, la mitad de los controles marcados no se repite en otra lectura.
+
+**Parte 1. La segunda lectura, en `src/oracle/revisor.rs`:**
+1. Sacá el cuerpo del bucle de llamadas de `revisar` a una función propia. Las dos lecturas la usan. La conducta de hoy no cambia.
+2. Después de la primera lectura, mirá si hay un hallazgo no previo con severidad 3.
+   - Si no hay, no mandes ninguna llamada más.
+   - Si hay, y `entrada.focos` es `FocosRevisor::Ruteo`, corré la segunda lectura.
+   - Con `General` o `Cuatro`, no hay segunda lectura. Esos modos son brazos de medición.
+3. La segunda lectura revisa con `Foco::General` todos los trozos cuya decisión tiene focos.
+   - El orden y el empaquetado son los del modo `General`. Así el prompt sale igual, byte a byte, con marca determinista.
+4. Escribí `bajar_sin_confirmar(hallazgos: &mut [Hallazgo], segunda: &[Hallazgo]) -> usize`.
+   - Un hallazgo no previo con severidad 3 baja a 2 si la segunda lectura no lo confirma.
+   - Lo confirma un hallazgo no previo con severidad 3, en el mismo archivo y a `TOLERANCIA_LINEAS` líneas o menos.
+   - Usá la constante de `validez.rs`. No la copies.
+   - La función devuelve cuántos bajó.
+5. Los hallazgos y los descartes de la segunda lectura no entran al resultado. Su costo y sus llamadas sí se suman.
+6. Si bajó alguno, sumá un aviso: "N hallazgos de severidad 3 bajaron a 2: la segunda lectura no los confirmó".
+7. **Una segunda lectura incompleta no confirma.** El hallazgo sin confirmar baja a 2.
+   - Sus trozos quedan `SaltadoPorFallo` o `SaltadoPorTope`, con la regla que ya existe. Así la calibración no pasa en silencio.
+8. Subí `VERSION_RUTEO` a `ruteo-2`. La huella cambia, y una calibración vieja no abre la compuerta.
+
+**Parte 2. La guarda, en `src/oracle/validez.rs`:**
+1. `pares_con_bloque_revisor` recibe la severidad mínima. Revisá sus llamadores con `codegraph callers` y `grep -w`.
+2. `CalibracionRevisor` suma `recall_par_severidad_3: CotaMedida`, con el corte `CORTE_RECALL_PAR_INFERIOR`.
+3. `calibrar_con` suma un motivo si esa cota no cumple. Entonces `pasa` queda en `false`.
+4. Actualizá la salida de la CLI y el esquema, si muestran las otras medidas.
+
+**Tests en rojo, con `ModeloFalso`:**
+- Un 3 que la segunda lectura repite en la misma línea queda en 3.
+- Un 3 que la segunda lectura no repite baja a 2, y el aviso lo cuenta.
+- Un 3 repetido a 3 líneas queda en 3. A 4 líneas, o en otro archivo, baja a 2.
+- La segunda lectura marca la línea con severidad 2. El hallazgo baja a 2.
+- Sin ningún 3, el modelo recibe las mismas llamadas que hoy.
+- Un 3 con `previo` no pide segunda lectura y no cambia.
+- La segunda lectura falla. El hallazgo baja, y el trozo queda `SaltadoPorFallo`.
+- El tope por lado corta la segunda lectura. El hallazgo baja, y el trozo queda `SaltadoPorTope`.
+- Un hallazgo nuevo de la segunda lectura no aparece en el resultado.
+- Con marca determinista, los prompts de la segunda lectura son iguales a los del modo `General`.
+- Con `General` y `Cuatro`, el número de llamadas no cambia.
+- La huella del ruteo cambia. Reemplazá el valor fijo de `HUELLA_HAIKU_RUTEO` y el nombre de su test.
+- Con cupo, la primera pasada pide solo el ruteo. La segunda pide la lectura general. La tercera termina.
+- Un revisor que solo da severidad 2 en los bloques no pasa la calibración, y el motivo nombra la guarda.
+- Un caso que cumple los cuatro cortes pasa.
+
+**Qué significa terminado:**
+1. Cada test se vio en rojo antes del código, y el informe muestra ese rojo.
+2. La suite sin podman queda en verde. La suite con podman la corre el orquestador el 25, de día.
+3. El diff toca solo `revisor.rs`, `validez.rs`, sus tests y, si hace falta, la CLI y el esquema.
+4. El informe queda en `docs/builds/informe-local-205.md`, con las decisiones y las preguntas.
+
+**La comprobación del orquestador, a 0 USD, con el ajuste viejo:**
+1. Copiar las respuestas de `cupo-ruteo` y `cupo-general`, de `ajuste-cupo-160/`, a una carpeta nueva.
+2. Correr `validar --solo-revisor --revisor-focos ruteo --revisor-cupo` con el binario nuevo.
+3. **El resultado esperado es 4 controles de 18, y 12 pares encontrados con severidad 3, sin pedidos nuevos.**
+4. Con otro número, frenar y llamar al planner.
+
+### 9. La segunda tarea: `control_sano_d5.py`
+
+Es un guion de Python en `mineria-d5/`. Sigue `CONTRATO.md` y `REGLAS_BUILDER.md`. No usa red, podman ni una API.
+- **Entrada:** `pares.json` y los clones. **Salida:** `control-sano.jsonl`, con el par, `sano` y el número de arreglos que tocan el cambio.
+- **Reusa** `partir_diff` y `lineas_culpables` de `comun_d4.py`, y `_duenos` de `szz.py`.
+- **La lista que cuenta:** fix, fixes, fixed, bug, panic, incorrect, wrong, overflow, regression, unsound, correct, correctly.
+- **La lista que descarta:** clippy, lint, rustfmt, warning, typo, doc, documentation, grammar.
+- Mira los commits sin merge hasta la punta del clon.
+- En un minado empieza después del arreglo. En un inyectado empieza después del cambio.
+- Un objeto git que falta da `sano: null`. Ese par no entra al examen, y el guion lo cuenta.
+- **Autoprueba en rojo primero, con cinco casos:** un arreglo que toca el cambio y uno que no lo toca.
+  Los otros tres son un arreglo de lint, uno solo de tests y un objeto que falta.
+- **Terminado:** la autoprueba sale con 0, y el ajuste viejo da 6 de 18 pares no sanos. Del final viejo imprime solo conteos.
+
+### 10. Pasos del orquestador
+
+**Hoy, el 24:**
+1. Sumar esta vuelta al plan y commitear antes de las 22:30. Pasar P173 al usuario.
+2. Anotar en el registro: "Revisor reabierto. Los 45 pares del final viejo pasan a ajuste. Reglas en la vuelta 167, sección 4".
+3. Lanzar la Tarea 205 antes de las 21:00. Si no se puede, lanzarla el 25, después de "fin:".
+
+**El 25, de día:**
+4. Lanzar el builder de `control_sano_d5.py`.
+5. Correr la comprobación de la sección 8 con el binario de la rama. Si da lo esperado, correr la suite con podman y mezclar como Z21.
+
+**El 26, de día:**
+6. Correr `control_sano_d5.py` sobre los 63 pares abiertos. Anotar cuántos quedan.
+7. Correr la puerta por cupo sobre los 63 pares, con Z21. Informar tres grupos: 18 viejos, 45 nuevos en el ajuste y total sano.
+8. Llamar al planner con las cifras. Si la puerta falla, el planner escribe el brief de B.
+
+**Con la puerta en verde y P173 respondida:**
+9. Con a o c, armar los repos nuevos con el filtro sano. Con b, sin el filtro.
+10. Verificar de noche. Frenar en la meta de pares válidos o a las 4 noches. Con c, el tope es 5 noches.
+11. Sellar, anotar los tres sha y la huella, abrir una vez y correr `validar --calibrar-revisor` por API.
+12. **Si pasa,** la compuerta se abre solo para esa huella. **Si no pasa,** aplicar el abandono de la sección 4.
+
+### 11. Lo que no verifiqué
+
+- No sé cuántos controles del final viejo tienen un defecto real.
+- No sé si el filtro se comporta igual en repos nuevos.
+- No probé que los 45 pares del final viejo se puedan correr por cupo sin rearmarlos.
+- El uso de la segunda lectura con el camino de la API no está medido. El ajuste usó cupo.
