@@ -14474,8 +14474,8 @@ mod tests {
         let con = evaluar_con_revisor(con_base.path(), Some(&juez), true, false, None);
         assert_eq!(
             juez.llamadas(),
-            1,
-            "un trozo Medio que no alcanza la mutación: un foco"
+            2,
+            "un trozo Medio que no alcanza la mutación: un foco y la segunda lectura del 3"
         );
         let fuente = crate::tipos::Fuente::Revisor {
             modelo: NOMBRE_REVISOR.into(),
@@ -14676,7 +14676,11 @@ mod tests {
         let juez = JuezFalso::con(RESPUESTA_REVISOR, 0.01);
         let v =
             evaluar_solo_revisor_con(base.path(), Some(&juez)).expect("evalúa solo con el revisor");
-        assert_eq!(juez.llamadas(), 1, "un trozo: una llamada del revisor");
+        assert_eq!(
+            juez.llamadas(),
+            2,
+            "un trozo: una llamada del revisor y la segunda lectura del 3"
+        );
         let fuente = crate::tipos::Fuente::Revisor {
             modelo: NOMBRE_REVISOR.into(),
         };
@@ -14885,7 +14889,7 @@ mod tests {
     }
 
     #[test]
-    fn cupo_segunda_pasada_con_respuestas_da_el_hallazgo() {
+    fn cupo_con_las_dos_lecturas_respondidas_da_el_hallazgo() {
         let base = tempfile::tempdir().expect("base");
         let repo = repo_del_revisor(base.path(), None);
         let cupo = base.path().join("cupo");
@@ -14893,6 +14897,14 @@ mod tests {
             evaluar_con_cupo(base.path(), &repo, &cupo),
             Err(ErrorOraculo::Pendientes { .. })
         ));
+        responder_pedidos(&cupo, RESPUESTA_REVISOR);
+
+        // El 3 de la primera lectura pide la segunda, con otra clave: no se confirma con su propia respuesta.
+        assert!(matches!(
+            evaluar_con_cupo(base.path(), &repo, &cupo),
+            Err(ErrorOraculo::Pendientes { .. })
+        ));
+        assert_eq!(claves_de_pedidos(&cupo).len(), 2, "un pedido por lectura");
         responder_pedidos(&cupo, RESPUESTA_REVISOR);
 
         let v = evaluar_con_cupo(base.path(), &repo, &cupo).expect("con respuestas hay veredicto");

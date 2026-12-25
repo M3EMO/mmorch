@@ -13,6 +13,7 @@ use tempfile::NamedTempFile;
 
 use super::ErrorOraculo;
 use super::juez::ModeloJuez;
+use super::revisor::FASE_SEGUNDA;
 use crate::goal::calcular_hash;
 use crate::proveedores::{Prompt, RespuestaJuez};
 
@@ -79,10 +80,21 @@ impl RevisorCupo {
     }
 }
 
+/// Clave del cupo de un prompt. La segunda lectura del revisor lleva `lectura=2` para no leer la respuesta
+/// de la primera cuando ambas arman el mismo texto; con cualquier otra fase es el hash de sistema y usuario.
+pub(crate) fn clave_de(prompt: &Prompt) -> String {
+    let sistema = prompt.sistema.clone().unwrap_or_default();
+    if prompt.fase == FASE_SEGUNDA {
+        calcular_hash(format!("{sistema}\n{}\nlectura=2", prompt.usuario).as_bytes())
+    } else {
+        calcular_hash(format!("{sistema}\n{}", prompt.usuario).as_bytes())
+    }
+}
+
 impl ModeloJuez for RevisorCupo {
     fn consultar(&self, prompt: &Prompt) -> Result<RespuestaJuez, ErrorOraculo> {
         let sistema = prompt.sistema.clone().unwrap_or_default();
-        let clave = calcular_hash(format!("{sistema}\n{}", prompt.usuario).as_bytes());
+        let clave = clave_de(prompt);
         let respuesta = self.dir.join("respuestas").join(format!("{clave}.txt"));
         match fs::read_to_string(&respuesta) {
             Ok(texto) => {
@@ -129,10 +141,59 @@ mod tests {
         }
     }
 
-    /// La clave que la especificación fija: hash de sistema, salto de línea y usuario.
-    fn clave_de(p: &Prompt) -> String {
+    /// La clave de antes de la segunda lectura: hash de sistema, salto de línea y usuario.
+    fn clave_de_hoy(p: &Prompt) -> String {
         let sistema = p.sistema.clone().unwrap_or_default();
         calcular_hash(format!("{sistema}\n{}", p.usuario).as_bytes())
+    }
+
+    #[test]
+    fn con_fase_revisor_la_clave_es_la_de_hoy_y_el_literal_fijo() {
+        let p = prompt(Some("S"), "U");
+
+        assert_eq!(clave_de(&p), clave_de_hoy(&p));
+        assert_eq!(clave_de(&p), "729b7c94ffa5f8f3");
+    }
+
+    #[test]
+    fn con_fase_segunda_la_clave_difiere_y_lleva_lectura_2() {
+        let p = Prompt {
+            fase: FASE_SEGUNDA.into(),
+            ..prompt(Some("S"), "U")
+        };
+
+        assert_ne!(clave_de(&p), clave_de_hoy(&p));
+        assert_eq!(clave_de(&p), calcular_hash("S\nU\nlectura=2".as_bytes()));
+    }
+
+    #[test]
+    fn con_fase_segunda_consultar_pide_la_clave_nueva_y_no_lee_la_vieja() {
+        let base = TempDir::new().expect("temporal");
+        let cupo = RevisorCupo::nuevo(base.path().join("cupo"), "haiku");
+        let p = Prompt {
+            fase: FASE_SEGUNDA.into(),
+            ..prompt(Some("S"), "U")
+        };
+        let vieja = calcular_hash("S\nU".as_bytes());
+        let nueva = clave_de(&p);
+        // Hay respuesta para la clave vieja: la segunda lectura no debe leerla.
+        let respuestas = base.path().join("cupo/respuestas");
+        fs::create_dir_all(&respuestas).expect("respuestas");
+        fs::write(respuestas.join(format!("{vieja}.txt")), "vieja").expect("respuesta");
+
+        let error = cupo
+            .consultar(&p)
+            .expect_err("sin respuesta de la clave nueva hay pendiente");
+
+        assert!(
+            matches!(&error, ErrorOraculo::Infra(m) if *m == format!("pendiente: {nueva}")),
+            "{error:?}"
+        );
+        assert_eq!(
+            nombres(&base.path().join("cupo/pedidos")),
+            vec![format!("{nueva}.json")]
+        );
+        assert_eq!(cupo.pendientes(), vec![nueva]);
     }
 
     /// Nombres de los archivos de `carpeta`, ordenados.
@@ -158,7 +219,7 @@ mod tests {
         let respuestas = base.path().join("cupo/respuestas");
         fs::create_dir_all(&respuestas).expect("respuestas");
         fs::write(
-            respuestas.join(format!("{}.txt", clave_de(&p))),
+            respuestas.join(format!("{}.txt", clave_de_hoy(&p))),
             r#"{"hallazgos":[]}"#,
         )
         .expect("respuesta");
@@ -183,7 +244,7 @@ mod tests {
         let base = TempDir::new().expect("temporal");
         let cupo = RevisorCupo::nuevo(base.path().join("cupo"), "haiku");
         let p = prompt(Some("sistema del revisor"), "el usuario");
-        let clave = clave_de(&p);
+        let clave = clave_de_hoy(&p);
 
         let error = cupo.consultar(&p).expect_err("sin respuesta hay pendiente");
 
@@ -209,7 +270,7 @@ mod tests {
         let base = TempDir::new().expect("temporal");
         let cupo = RevisorCupo::nuevo(base.path().join("cupo"), "haiku");
         let p = prompt(None, "solo usuario");
-        let clave = clave_de(&p);
+        let clave = clave_de_hoy(&p);
 
         assert!(cupo.consultar(&p).is_err());
 
@@ -229,10 +290,10 @@ mod tests {
         assert!(cupo.consultar(&p).is_err());
 
         // Una sola clave: el conjunto no repite y el archivo es el mismo.
-        assert_eq!(cupo.pendientes(), vec![clave_de(&p)]);
+        assert_eq!(cupo.pendientes(), vec![clave_de_hoy(&p)]);
         assert_eq!(nombres(&base.path().join("cupo/pedidos")).len(), 1);
         // Otra entrada da otra clave.
-        assert_ne!(clave_de(&p), clave_de(&prompt(Some("s"), "u2")));
+        assert_ne!(clave_de_hoy(&p), clave_de_hoy(&prompt(Some("s"), "u2")));
     }
 
     #[test]
@@ -245,7 +306,7 @@ mod tests {
         assert!(cupo.consultar(&b).is_err());
         assert!(cupo.consultar(&a).is_err());
 
-        let mut esperadas = vec![clave_de(&a), clave_de(&b)];
+        let mut esperadas = vec![clave_de_hoy(&a), clave_de_hoy(&b)];
         esperadas.sort();
         assert_eq!(cupo.pendientes(), esperadas);
     }
